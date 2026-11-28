@@ -71,8 +71,9 @@ class ProfileScreenInteractor @Inject constructor(
 
     private fun usernameChanged(action: ProfileScreenAction.UsernameChanged) = flow {
         val normalized = action.username.lowercase()
+        val trimmed = normalized.trim()
         emit(ProfileScreenResult.EditUsernameUpdated(normalized))
-        if (normalized.trim() == action.currentUsername.trim().lowercase()) {
+        if (trimmed == action.currentUsername.trim().lowercase()) {
             emit(
                 ProfileScreenResult.EditUsernameChecked(
                     checkedUsername = normalized,
@@ -80,9 +81,9 @@ class ProfileScreenInteractor @Inject constructor(
                     isUnchanged = true
                 )
             )
-        } else if (normalized.trim().isNotEmpty()) {
+        } else if (trimmed.isNotEmpty()) {
             delay(USERNAME_CHECK_DEBOUNCE_MS.milliseconds)
-            val availability = userRepository.checkUsernameAvailable(normalized)
+            val availability = userRepository.checkUsernameAvailable(trimmed)
             emit(
                 ProfileScreenResult.EditUsernameChecked(
                     checkedUsername = normalized,

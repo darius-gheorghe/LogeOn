@@ -173,77 +173,81 @@ class ProfileScreenViewModelTest {
         }
 
     @Test
-    fun `matching EditUsernameChecked with CORRECT and isUnchanged false marks username available`() = runTest {
-        val viewModel = ProfileScreenViewModel(interactor)
-        testDispatcher.scheduler.advanceUntilIdle()
+    fun `matching EditUsernameChecked with CORRECT and isUnchanged false marks username available`() =
+        runTest {
+            val viewModel = ProfileScreenViewModel(interactor)
+            testDispatcher.scheduler.advanceUntilIdle()
 
-        val action = ProfileScreenAction.UsernameChanged("alex_new", "alex")
-        every { interactor.actionToResult(action) } returns flowOf(
-            ProfileScreenResult.EditUsernameUpdated("alex_new"),
-            ProfileScreenResult.EditUsernameChecked(
-                checkedUsername = "alex_new",
-                validationResult = UsernameValidationResult.CORRECT,
-                isUnchanged = false
+            val action = ProfileScreenAction.UsernameChanged("alex_new", "alex")
+            every { interactor.actionToResult(action) } returns flowOf(
+                ProfileScreenResult.EditUsernameUpdated("alex_new"),
+                ProfileScreenResult.EditUsernameChecked(
+                    checkedUsername = "alex_new",
+                    validationResult = UsernameValidationResult.CORRECT,
+                    isUnchanged = false
+                )
             )
-        )
 
-        viewModel.processUiAction(action)
-        testDispatcher.scheduler.advanceUntilIdle()
+            viewModel.processUiAction(action)
+            testDispatcher.scheduler.advanceUntilIdle()
 
-        val state = viewModel.uiState.value
-        assertEquals("alex_new", state.editUsername)
-        assertNull(state.usernameError)
-        assertTrue(state.isUsernameAvailable)
-    }
+            val state = viewModel.uiState.value
+            assertEquals("alex_new", state.editUsername)
+            assertNull(state.usernameError)
+            assertTrue(state.isUsernameAvailable)
+        }
 
     @Test
-    fun `matching EditUsernameChecked with isUnchanged true clears error and sets isUsernameAvailable false`() = runTest {
-        val viewModel = ProfileScreenViewModel(interactor)
-        testDispatcher.scheduler.advanceUntilIdle()
+    fun `matching EditUsernameChecked with isUnchanged true clears error and sets isUsernameAvailable false`() =
+        runTest {
+            val viewModel = ProfileScreenViewModel(interactor)
+            testDispatcher.scheduler.advanceUntilIdle()
 
-        val action = ProfileScreenAction.UsernameChanged("alex", "alex")
-        every { interactor.actionToResult(action) } returns flowOf(
-            ProfileScreenResult.EditUsernameUpdated("alex"),
-            ProfileScreenResult.EditUsernameChecked(
-                checkedUsername = "alex",
-                validationResult = UsernameValidationResult.CORRECT,
-                isUnchanged = true
+            val action = ProfileScreenAction.UsernameChanged("alex", "alex")
+            every { interactor.actionToResult(action) } returns flowOf(
+                ProfileScreenResult.EditUsernameUpdated("alex"),
+                ProfileScreenResult.EditUsernameChecked(
+                    checkedUsername = "alex",
+                    validationResult = UsernameValidationResult.CORRECT,
+                    isUnchanged = true
+                )
             )
-        )
 
-        viewModel.processUiAction(action)
-        testDispatcher.scheduler.advanceUntilIdle()
+            viewModel.processUiAction(action)
+            testDispatcher.scheduler.advanceUntilIdle()
 
-        val state = viewModel.uiState.value
-        assertEquals("alex", state.editUsername)
-        assertNull(state.usernameError)
-        assertFalse(state.isUsernameAvailable)
-    }
+            val state = viewModel.uiState.value
+            assertEquals("alex", state.editUsername)
+            assertNull(state.usernameError)
+            assertFalse(state.isUsernameAvailable)
+        }
 
     @Test
-    fun `matching EditUsernameChecked with error sets usernameError and marks unavailable`() = runTest {
-        val viewModel = ProfileScreenViewModel(interactor)
-        testDispatcher.scheduler.advanceUntilIdle()
+    fun `matching EditUsernameChecked with error sets usernameError and marks unavailable`() =
+        runTest {
+            val viewModel = ProfileScreenViewModel(interactor)
+            testDispatcher.scheduler.advanceUntilIdle()
 
-        val action = ProfileScreenAction.UsernameChanged("taken_name", "alex")
-        val expectedError = UsernameValidationResult.ALREADY_TAKEN // Replace with your actual enum value
-        every { interactor.actionToResult(action) } returns flowOf(
-            ProfileScreenResult.EditUsernameUpdated("taken_name"),
-            ProfileScreenResult.EditUsernameChecked(
-                checkedUsername = "taken_name",
-                validationResult = expectedError,
-                isUnchanged = false
+            val action = ProfileScreenAction.UsernameChanged("taken_name", "alex")
+            val expectedError =
+                UsernameValidationResult.ALREADY_TAKEN // Replace with your actual enum value
+            every { interactor.actionToResult(action) } returns flowOf(
+                ProfileScreenResult.EditUsernameUpdated("taken_name"),
+                ProfileScreenResult.EditUsernameChecked(
+                    checkedUsername = "taken_name",
+                    validationResult = expectedError,
+                    isUnchanged = false
+                )
             )
-        )
 
-        viewModel.processUiAction(action)
-        testDispatcher.scheduler.advanceUntilIdle()
+            viewModel.processUiAction(action)
+            testDispatcher.scheduler.advanceUntilIdle()
 
-        val state = viewModel.uiState.value
-        assertEquals("taken_name", state.editUsername)
-        assertEquals(expectedError, state.usernameError)
-        assertFalse(state.isUsernameAvailable)
-    }
+            val state = viewModel.uiState.value
+            assertEquals("taken_name", state.editUsername)
+            assertEquals(expectedError, state.usernameError)
+            assertFalse(state.isUsernameAvailable)
+        }
 
     @Test
     fun `initResults ProfileLoaded updates profile and age and clears loading`() = runTest {
@@ -351,34 +355,41 @@ class ProfileScreenViewModelTest {
     }
 
     @Test
-    fun `SaveSuccess exits editing clears saving and emits ShowProfileUpdatedMessage effect`() = runTest {
-        val viewModel = ProfileScreenViewModel(interactor)
-        testDispatcher.scheduler.advanceUntilIdle()
+    fun `SaveSuccess exits editing clears saving and emits ShowProfileUpdatedMessage effect`() =
+        runTest {
+            val viewModel = ProfileScreenViewModel(interactor)
+            testDispatcher.scheduler.advanceUntilIdle()
 
-        val effects = mutableListOf<ProfileScreenEffect>()
-        val collectJob = launch(UnconfinedTestDispatcher(testScheduler)) {
-            viewModel.uiEffect.toList(effects)
+            val effects = mutableListOf<ProfileScreenEffect>()
+            val collectJob = launch(UnconfinedTestDispatcher(testScheduler)) {
+                viewModel.uiEffect.toList(effects)
+            }
+
+            val saveAction = ProfileScreenAction.SaveProfileClick(
+                "",
+                "",
+                "",
+                "",
+                ""
+            ) // Adjust if action takes parameters
+            every { interactor.actionToResult(saveAction) } returns flowOf(
+                ProfileScreenResult.Saving,
+                ProfileScreenResult.SaveSuccess
+            )
+
+            viewModel.processUiAction(saveAction)
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            val state = viewModel.uiState.value
+            assertFalse(state.isSaving)
+            assertFalse(state.isEditing)
+            assertNull(state.usernameError)
+            assertFalse(state.countryError)
+            assertNull(state.saveError)
+            assertEquals(listOf(ProfileScreenEffect.ShowProfileUpdatedMessage), effects)
+
+            collectJob.cancel()
         }
-
-        val saveAction = ProfileScreenAction.SaveProfileClick("", "", "", "", "") // Adjust if action takes parameters
-        every { interactor.actionToResult(saveAction) } returns flowOf(
-            ProfileScreenResult.Saving,
-            ProfileScreenResult.SaveSuccess
-        )
-
-        viewModel.processUiAction(saveAction)
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        val state = viewModel.uiState.value
-        assertFalse(state.isSaving)
-        assertFalse(state.isEditing)
-        assertNull(state.usernameError)
-        assertFalse(state.countryError)
-        assertNull(state.saveError)
-        assertEquals(listOf(ProfileScreenEffect.ShowProfileUpdatedMessage), effects)
-
-        collectJob.cancel()
-    }
 
     @Test
     fun `SaveCountryError stops saving and sets countryError true`() = runTest {
@@ -416,5 +427,87 @@ class ProfileScreenViewModelTest {
         val state = viewModel.uiState.value
         assertFalse(state.isSaving)
         assertEquals("Failed to save profile", state.saveError)
+    }
+
+    @Test
+    fun `DisplayNameChanged updates editDisplayName and clears saveError`() = runTest {
+        val viewModel = ProfileScreenViewModel(interactor)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val action = ProfileScreenAction.DisplayNameChanged("Alex Popescu")
+        every { interactor.actionToResult(action) } returns flowOf(
+            ProfileScreenResult.EditDisplayNameUpdated("Alex Popescu")
+        )
+
+        viewModel.processUiAction(action)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals("Alex Popescu", state.editDisplayName)
+        assertNull(state.saveError)
+    }
+
+    @Test
+    fun `BioChanged updates editBio and clears saveError`() = runTest {
+        val viewModel = ProfileScreenViewModel(interactor)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val action = ProfileScreenAction.BioChanged("Android Developer")
+        every { interactor.actionToResult(action) } returns flowOf(
+            ProfileScreenResult.EditBioUpdated("Android Developer")
+        )
+
+        viewModel.processUiAction(action)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals("Android Developer", state.editBio)
+        assertNull(state.saveError)
+    }
+
+    @Test
+    fun `CountrySelected updates editCountry and clears countryError and saveError`() = runTest {
+        val viewModel = ProfileScreenViewModel(interactor)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val action = ProfileScreenAction.CountrySelected("RO")
+        every { interactor.actionToResult(action) } returns flowOf(
+            ProfileScreenResult.EditCountryUpdated("RO")
+        )
+
+        viewModel.processUiAction(action)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals("RO", state.editCountry)
+        assertFalse(state.countryError)
+        assertNull(state.saveError)
+    }
+
+    @Test
+    fun `SaveUsernameError stops saving sets usernameError and marks unavailable`() = runTest {
+        val viewModel = ProfileScreenViewModel(interactor)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val saveAction = ProfileScreenAction.SaveProfileClick(
+            "",
+            "",
+            "",
+            "",
+            ""
+        ) // Adjust if action takes parameters
+        val expectedError = UsernameValidationResult.ALREADY_TAKEN // Replace with your actual enum value
+        every { interactor.actionToResult(saveAction) } returns flowOf(
+            ProfileScreenResult.Saving,
+            ProfileScreenResult.SaveUsernameError(expectedError)
+        )
+
+        viewModel.processUiAction(saveAction)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertFalse(state.isSaving)
+        assertEquals(expectedError, state.usernameError)
+        assertFalse(state.isUsernameAvailable)
     }
 }

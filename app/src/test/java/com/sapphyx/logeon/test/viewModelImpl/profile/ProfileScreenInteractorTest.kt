@@ -17,6 +17,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceTimeBy
@@ -211,5 +212,138 @@ class ProfileScreenInteractorTest {
         }
 
         coVerify(exactly = 1) { navigationManager.navigate(LogeOnDestinations.Settings) }
+    }
+
+    @Test
+    fun `UsernameChanged emits only EditUsernameUpdated and skips check when blank`() = runTest {
+        interactor.actionToResult(
+            ProfileScreenAction.UsernameChanged(username = "   ", currentUsername = "alex")
+        ).test {
+            assertEquals(ProfileScreenResult.EditUsernameUpdated("   "), awaitItem())
+            awaitComplete()
+        }
+
+        coVerify(exactly = 0) { userRepository.checkUsernameAvailable(any()) }
+    }
+
+    @Test
+    fun `SaveProfileClick emits SaveError when currentUser is null`() = runTest {
+        every { authRepository.currentUser } returns null
+
+        interactor.actionToResult(
+            ProfileScreenAction.SaveProfileClick(
+                oldUsername = "alex",
+                newUsername = "alex_new",
+                displayName = "Alex",
+                bio = "Hello",
+                country = "Romania"
+            )
+        ).test {
+            assertEquals(ProfileScreenResult.SaveError("User session expired."), awaitItem()) // Match your exact message
+            awaitComplete()
+        }
+
+        verify(exactly = 0) {
+            userRepository.updateUserProfile(any(), any(), any(), any(), any(), any())
+        }
+    }
+
+    @Test
+    fun `simple UI actions map to expected results`() = runTest {
+        interactor.actionToResult(ProfileScreenAction.EditClick).test {
+            assertEquals(ProfileScreenResult.EditModeStarted, awaitItem())
+            awaitComplete()
+        }
+
+        interactor.actionToResult(ProfileScreenAction.CancelEditClick).test {
+            assertEquals(ProfileScreenResult.EditModeCancelled, awaitItem())
+            awaitComplete()
+        }
+
+        interactor.actionToResult(ProfileScreenAction.DisplayNameChanged("New Name")).test {
+            assertEquals(ProfileScreenResult.EditDisplayNameUpdated("New Name"), awaitItem())
+            awaitComplete()
+        }
+
+        interactor.actionToResult(ProfileScreenAction.BioChanged("New Bio")).test {
+            assertEquals(ProfileScreenResult.EditBioUpdated("New Bio"), awaitItem())
+            awaitComplete()
+        }
+
+        interactor.actionToResult(ProfileScreenAction.CountrySelected("Germany")).test {
+            assertEquals(ProfileScreenResult.EditCountryUpdated("Germany"), awaitItem())
+            awaitComplete()
+        }
+    }
+
+    @Test
+    fun `initResults sets age to null when dateOfBirthMillis is zero or negative`() = runTest {
+        val mockUser: FirebaseUser = mockk { every { uid } returns "uid-1" }
+        val profile = UserProfile(
+            uid = "uid-1",
+            username = "alex",
+            displayName = "Alex",
+            bio = "Bio",
+            country = "Romania",
+            dateOfBirthMillis = 0L
+        )
+
+        every { authRepository.currentUser } returns mockUser
+        every { userRepository.observeUserProfile("uid-1") } returns flowOf(
+            UserProfileState.Success(profile)
+        )
+
+        interactor.initResults().test {
+            assertEquals(ProfileScreenResult.ProfileLoaded(profile = profile, age = null), awaitItem())
+            awaitComplete()
+        }
+    }
+
+    @Test
+    fun `initResults clamps age to 0 when dateOfBirthMillis is in the future`() = runTest {
+        val mockUser: FirebaseUser = mockk { every { uid } returns "uid-1" }
+        val futureBirthMillis = utcMillis(2030, Calendar.JANUARY, 1)
+        val profile = UserProfile(
+            uid = "uid-1",
+            username = "alex",
+            displayName = "Alex",
+            bio = "Bio",
+            country = "Romania",
+            dateOfBirthMillis = futureBirthMillis
+        )
+
+        every { authRepository.currentUser } returns mockUser
+        every { userRepository.observeUserProfile("uid-1") } returns flowOf(
+            UserProfileState.Success(profile)
+        )
+        interactor.currentTimeMillisProvider = { utcMillis(2026, Calendar.NOVEMBER, 28) }
+
+        interactor.initResults().test {
+            assertEquals(ProfileScreenResult.ProfileLoaded(profile = profile, age = 0), awaitItem())
+            awaitComplete()
+        }
+    }
+
+    @Test
+    fun `UsernameChanged trims whitespace before checking availability`() = runTest {
+        coEvery { userRepository.checkUsernameAvailable("alex_new") } returns UsernameValidationResult.CORRECT
+
+        interactor.actionToResult(
+            ProfileScreenAction.UsernameChanged(username = "  Alex_New  ", currentUsername = "alex")
+        ).test {
+            assertEquals(ProfileScreenResult.EditUsernameUpdated("  alex_new  "), awaitItem())
+            advanceTimeBy(400L.milliseconds)
+            assertEquals(
+                ProfileScreenResult.EditUsernameChecked(
+                    checkedUsername = "  alex_new  ",
+                    validationResult = UsernameValidationResult.CORRECT,
+                    isUnchanged = false
+                ),
+                awaitItem()
+            )
+            awaitComplete()
+        }
+
+        coVerify(exactly = 1) { userRepository.checkUsernameAvailable("alex_new") }
     }
 }
