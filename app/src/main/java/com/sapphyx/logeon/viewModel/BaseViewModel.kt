@@ -16,7 +16,7 @@ import kotlinx.coroutines.launch
 interface IBaseViewModel<STATE, ACTION, EFFECT> {
 
     val uiState: StateFlow<STATE>
-    val effect: SharedFlow<EFFECT>
+    val uiEffect: SharedFlow<EFFECT>
     fun processUiAction(action: ACTION)
 }
 
@@ -29,13 +29,13 @@ abstract class BaseViewModel<STATE, ACTION, EFFECT, RESULT>(
     private val _effect: MutableSharedFlow<EFFECT> = MutableSharedFlow(extraBufferCapacity = 64)
     private val _actionToResultFlow: MutableSharedFlow<RESULT> = MutableSharedFlow()
 
-    abstract suspend fun handleResult(previousState: STATE, result: RESULT): STATE
-
     override val uiState = merge(_actionToResultFlow, interactor.initResults())
         .scan(initialUiState, ::handleResult)
         .stateIn(viewModelScope, SharingStarted.Eagerly, initialUiState)
 
-    override val effect = _effect.asSharedFlow()
+    override val uiEffect = _effect.asSharedFlow()
+
+    abstract suspend fun handleResult(previousState: STATE, result: RESULT): STATE
 
     override fun processUiAction(action: ACTION) {
         viewModelScope.launch {

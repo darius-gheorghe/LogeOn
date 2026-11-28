@@ -34,7 +34,7 @@ class MainViewModelTest {
             val viewModel = MainViewModel(interactor)
             assertEquals(MainScreenState.Loading, viewModel.uiState.value)
 
-            viewModel.effect.test {
+            viewModel.uiEffect.test {
                 resultsFlow.tryEmit(MainScreenResult.OnboardingRequired)
                 assertEquals(MainScreenState.OnboardingRequired, viewModel.uiState.value)
                 expectNoEvents()
@@ -55,7 +55,7 @@ class MainViewModelTest {
 
         val viewModel = MainViewModel(interactor)
 
-        viewModel.effect.test {
+        viewModel.uiEffect.test {
             // Initial transition from Loading -> NotLoggedIn (no effect)
             resultsFlow.tryEmit(MainScreenResult.NotLoggedIn)
             assertEquals(MainScreenState.NotLoggedIn, viewModel.uiState.value)
@@ -105,7 +105,7 @@ class MainViewModelTest {
 
             val viewModel = MainViewModel(interactor)
 
-            viewModel.effect.test {
+            viewModel.uiEffect.test {
                 resultsFlow.tryEmit(MainScreenResult.ProfileError("Network timeout"))
                 assertEquals(MainScreenState.Error("Network timeout"), viewModel.uiState.value)
                 expectNoEvents()
@@ -132,7 +132,7 @@ class MainViewModelTest {
 
         val viewModel = MainViewModel(interactor)
 
-        viewModel.effect.test {
+        viewModel.uiEffect.test {
             resultsFlow.tryEmit(MainScreenResult.NavigateWithDestination(LogeOnDestinations.SignUp))
             assertEquals(
                 MainScreenEffect.NavigateWithDestination(LogeOnDestinations.SignUp.route),

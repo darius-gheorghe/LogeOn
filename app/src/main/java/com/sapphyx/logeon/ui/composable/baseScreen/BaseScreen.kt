@@ -13,7 +13,7 @@ abstract class BaseScreen<STATE : Any, ACTION : Any, EFFECT : Any, VIEW_MODEL>
     @Composable
     fun Content(viewModel: VIEW_MODEL) {
         val state = viewModel.uiState.collectAsState().value
-        val effect = viewModel.effect
+        val effect = viewModel.uiEffect
         val processUiAction: (ACTION) -> Unit = { action -> viewModel.processUiAction(action) }
 
         LogeOnTheme {
