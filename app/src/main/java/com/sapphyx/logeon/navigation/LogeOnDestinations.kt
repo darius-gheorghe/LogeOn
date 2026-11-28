@@ -53,6 +53,11 @@ enum class LogeOnDestinations(
         route = DestinationRoutes.PROFILE_ROUTE,
         hasBottomNavigation = true,
         content = { ProfileScreen.Content(hiltViewModel()) }),
+    Settings(
+        route = DestinationRoutes.SETTINGS_ROUTE,
+        hasBottomNavigation = false,
+        content = {  }
+    )
 }
 
 private object DestinationRoutes {
@@ -65,4 +70,5 @@ private object DestinationRoutes {
     const val PULSE_ROUTE = "pulse"
     const val ADD_ROUTE = "add"
     const val PROFILE_ROUTE = "profile"
+    const val SETTINGS_ROUTE = "settings"
 }
