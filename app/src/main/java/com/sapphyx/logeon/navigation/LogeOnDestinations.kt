@@ -9,6 +9,7 @@ import com.sapphyx.logeon.ui.composable.screens.login.LoginScreen
 import com.sapphyx.logeon.ui.composable.screens.onboarding.OnboardingScreen
 import com.sapphyx.logeon.ui.composable.screens.profile.ProfileScreen
 import com.sapphyx.logeon.ui.composable.screens.pulse.PulseScreen
+import com.sapphyx.logeon.ui.composable.screens.settings.SettingsScreen
 import com.sapphyx.logeon.ui.composable.screens.signUp.SignUpScreen
 import com.sapphyx.logeon.ui.composable.screens.verifyEmail.VerifyEmailScreen
 
@@ -56,8 +57,7 @@ enum class LogeOnDestinations(
     Settings(
         route = DestinationRoutes.SETTINGS_ROUTE,
         hasBottomNavigation = false,
-        content = {  }
-    )
+        content = { SettingsScreen.Content(hiltViewModel()) }),
 }
 
 private object DestinationRoutes {

@@ -285,11 +285,11 @@ object ProfileScreen :
                 },
                 isError = state.usernameError != null,
                 supportingText = when {
-                    state.usernameError != null -> {
+                    state.usernameError != null ->
                         state.usernameError.toErrorMessage()?.let { error ->
                             { Text(error) }
                         }
-                    }
+
 
                     state.isUsernameAvailable -> {
                         {
