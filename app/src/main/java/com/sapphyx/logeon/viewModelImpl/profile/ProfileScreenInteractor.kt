@@ -8,8 +8,11 @@ import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
 import com.sapphyx.logeon.navigation.LogeOnDestinations
 import com.sapphyx.logeon.navigation.NavigationManager
 import com.sapphyx.logeon.viewModel.BaseInteractor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -35,8 +38,10 @@ class ProfileScreenInteractor @Inject constructor(
                 is UserProfileState.Loading -> ProfileScreenResult.Loading
                 is UserProfileState.Success -> ProfileScreenResult.ProfileLoaded(
                     profile = profileState.profile,
-                    age = profileState.profile.dateOfBirthMillis.takeIf { it > 0L }?.let(::calculateAge)
+                    age = profileState.profile.dateOfBirthMillis.takeIf { it > 0L }
+                        ?.let(::calculateAge)
                 )
+
                 is UserProfileState.NotFound -> ProfileScreenResult.LoadError("Profile not found.")
                 is UserProfileState.Error -> ProfileScreenResult.LoadError(profileState.message)
             }
@@ -61,6 +66,12 @@ class ProfileScreenInteractor @Inject constructor(
 
             is ProfileScreenAction.CountrySelected ->
                 flowOf(ProfileScreenResult.EditCountryUpdated(action.country))
+
+            is ProfileScreenAction.PhotoSelected ->
+                action.uri?.let { flowOf(ProfileScreenResult.EditPhotoUpdated(it)) } ?: emptyFlow()
+
+            is ProfileScreenAction.RemovePhotoClick ->
+                flowOf(ProfileScreenResult.EditPhotoRemoved)
 
             is ProfileScreenAction.SaveProfileClick -> saveProfileClick(action)
 
@@ -94,32 +105,60 @@ class ProfileScreenInteractor @Inject constructor(
         }
     }
 
-    private fun saveProfileClick(action: ProfileScreenAction.SaveProfileClick): Flow<ProfileScreenResult> {
-        val uid = authRepository.currentUser?.uid
-        return if (uid == null) {
-            flowOf(ProfileScreenResult.SaveError("User session expired."))
-        } else {
-            userRepository.updateUserProfile(
-                uid = uid,
-                oldUsername = action.oldUsername,
-                newUsername = action.newUsername,
-                displayName = action.displayName,
-                bio = action.bio,
-                country = action.country
-            ).map { response ->
-                when (response) {
-                    is UpdateProfileResponse.Loading -> ProfileScreenResult.Saving
-                    is UpdateProfileResponse.Success -> ProfileScreenResult.SaveSuccess
-                    is UpdateProfileResponse.UsernameError ->
-                        ProfileScreenResult.SaveUsernameError(response.error)
-                    is UpdateProfileResponse.CountryRequired ->
-                        ProfileScreenResult.SaveCountryError
-                    is UpdateProfileResponse.Error ->
-                        ProfileScreenResult.SaveError(response.message)
-                }
+    private fun saveProfileClick(action: ProfileScreenAction.SaveProfileClick): Flow<ProfileScreenResult> =
+        flow {
+            val uid = authRepository.currentUser?.uid
+            if (uid == null) {
+                emit(ProfileScreenResult.SaveError("User session expired."))
+                return@flow
             }
+
+            emit(ProfileScreenResult.Saving)
+
+            val resolvedPhotoUrl = try {
+                when {
+                    action.selectedPhotoUri != null ->
+                        userRepository.uploadProfilePhoto(uid, action.selectedPhotoUri)
+
+                    action.removePhoto -> {
+                        userRepository.deleteProfilePhoto(uid)
+                        null
+                    }
+
+                    else -> action.currentPhotoUrl
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emit(ProfileScreenResult.SaveError(e.message ?: DEFAULT_PHOTO_UPLOAD_ERROR))
+                return@flow
+            }
+
+            emitAll(
+                userRepository.updateUserProfile(
+                    uid = uid,
+                    oldUsername = action.oldUsername,
+                    newUsername = action.newUsername,
+                    displayName = action.displayName,
+                    bio = action.bio,
+                    country = action.country,
+                    photoUrl = resolvedPhotoUrl
+                ).map { response ->
+                    when (response) {
+                        is UpdateProfileResponse.Loading -> ProfileScreenResult.Saving
+                        is UpdateProfileResponse.Success -> ProfileScreenResult.SaveSuccess
+                        is UpdateProfileResponse.UsernameError ->
+                            ProfileScreenResult.SaveUsernameError(response.error)
+
+                        is UpdateProfileResponse.CountryRequired ->
+                            ProfileScreenResult.SaveCountryError
+
+                        is UpdateProfileResponse.Error ->
+                            ProfileScreenResult.SaveError(response.message)
+                    }
+                }
+            )
         }
-    }
 
     private fun calculateAge(dateOfBirthMillis: Long): Int {
         val utc = TimeZone.getTimeZone("UTC")
@@ -145,5 +184,6 @@ class ProfileScreenInteractor @Inject constructor(
 
     private companion object {
         const val USERNAME_CHECK_DEBOUNCE_MS = 400L
+        const val DEFAULT_PHOTO_UPLOAD_ERROR = "Failed to update profile photo"
     }
 }

@@ -1,5 +1,6 @@
 package com.sapphyx.logeon.viewModelImpl.profile
 
+import android.net.Uri
 import com.sapphyx.logeon.data.model.UserProfile
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
 import com.sapphyx.logeon.viewModel.BaseViewModel
@@ -44,6 +45,8 @@ class ProfileScreenViewModel @Inject constructor(
                     editDisplayName = profile.displayName.orEmpty(),
                     editBio = profile.bio.orEmpty(),
                     editCountry = profile.country,
+                    selectedPhotoUri = null,
+                    isPhotoRemoved = false,
                     isUsernameAvailable = false,
                     usernameError = null,
                     countryError = false,
@@ -53,6 +56,8 @@ class ProfileScreenViewModel @Inject constructor(
 
             is ProfileScreenResult.EditModeCancelled -> previousState.copy(
                 isEditing = false,
+                selectedPhotoUri = null,
+                isPhotoRemoved = false,
                 usernameError = null,
                 countryError = false,
                 saveError = null
@@ -97,6 +102,18 @@ class ProfileScreenViewModel @Inject constructor(
                 saveError = null
             )
 
+            is ProfileScreenResult.EditPhotoUpdated -> previousState.copy(
+                selectedPhotoUri = result.uri,
+                isPhotoRemoved = false,
+                saveError = null
+            )
+
+            is ProfileScreenResult.EditPhotoRemoved -> previousState.copy(
+                selectedPhotoUri = null,
+                isPhotoRemoved = true,
+                saveError = null
+            )
+
             is ProfileScreenResult.Saving -> previousState.copy(
                 isSaving = true,
                 saveError = null
@@ -107,6 +124,8 @@ class ProfileScreenViewModel @Inject constructor(
                 previousState.copy(
                     isSaving = false,
                     isEditing = false,
+                    selectedPhotoUri = null,
+                    isPhotoRemoved = false,
                     usernameError = null,
                     countryError = false,
                     saveError = null
@@ -143,6 +162,8 @@ data class ProfileScreenState(
     val editDisplayName: String = "",
     val editBio: String = "",
     val editCountry: String = "",
+    val selectedPhotoUri: Uri? = null,
+    val isPhotoRemoved: Boolean = false,
     val isUsernameAvailable: Boolean = false,
     val usernameError: UsernameValidationResult? = null,
     val countryError: Boolean = false,
@@ -152,17 +173,25 @@ data class ProfileScreenState(
 sealed interface ProfileScreenAction {
     data object EditClick : ProfileScreenAction
     data object CancelEditClick : ProfileScreenAction
-    data class UsernameChanged(val username: String, val currentUsername: String) : ProfileScreenAction
+    data class UsernameChanged(val username: String, val currentUsername: String) :
+        ProfileScreenAction
+
     data class DisplayNameChanged(val displayName: String) : ProfileScreenAction
     data class BioChanged(val bio: String) : ProfileScreenAction
     data class CountrySelected(val country: String) : ProfileScreenAction
+    data class PhotoSelected(val uri: Uri?) : ProfileScreenAction
+    data object RemovePhotoClick : ProfileScreenAction
     data class SaveProfileClick(
         val oldUsername: String,
         val newUsername: String,
         val displayName: String,
         val bio: String,
-        val country: String
+        val country: String,
+        val currentPhotoUrl: String? = null,
+        val selectedPhotoUri: Uri? = null,
+        val removePhoto: Boolean = false
     ) : ProfileScreenAction
+
     data object SettingsClick : ProfileScreenAction
 }
 
@@ -182,9 +211,12 @@ sealed interface ProfileScreenResult {
         val validationResult: UsernameValidationResult,
         val isUnchanged: Boolean
     ) : ProfileScreenResult
+
     data class EditDisplayNameUpdated(val displayName: String) : ProfileScreenResult
     data class EditBioUpdated(val bio: String) : ProfileScreenResult
     data class EditCountryUpdated(val country: String) : ProfileScreenResult
+    data class EditPhotoUpdated(val uri: Uri) : ProfileScreenResult
+    data object EditPhotoRemoved : ProfileScreenResult
     data object Saving : ProfileScreenResult
     data object SaveSuccess : ProfileScreenResult
     data class SaveUsernameError(val error: UsernameValidationResult) : ProfileScreenResult

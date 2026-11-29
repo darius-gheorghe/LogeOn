@@ -194,7 +194,7 @@ class UserRepository @Inject constructor(
         displayName: String?,
         bio: String?,
         country: String,
-        photoUrl: String? = null
+        photoUrl: String?
     ): Flow<UpdateProfileResponse> = flow {
         val trimmedNewUsername = newUsername.trim()
         val trimmedOldUsername = oldUsername.trim()

@@ -596,7 +596,8 @@ class UserRepositoryTest {
                 newUsername = "x",
                 displayName = null,
                 bio = null,
-                country = "Romania"
+                country = "Romania",
+                photoUrl = null
             ).test {
                 assertEquals(
                     UpdateProfileResponse.UsernameError(UsernameValidationResult.TOO_SHORT),
@@ -613,7 +614,8 @@ class UserRepositoryTest {
                 newUsername = "alex",
                 displayName = null,
                 bio = null,
-                country = ""
+                country = "",
+                photoUrl = null
             ).test {
                 assertEquals(UpdateProfileResponse.CountryRequired, awaitItem())
                 awaitComplete()
@@ -655,7 +657,8 @@ class UserRepositoryTest {
                 newUsername = "alex",
                 displayName = "Alex",
                 bio = null,
-                country = "Romania"
+                country = "Romania",
+                photoUrl = null
             ).test {
                 assertEquals(UpdateProfileResponse.Loading, awaitItem())
                 assertEquals(UpdateProfileResponse.Error("Update timeout"), awaitItem())

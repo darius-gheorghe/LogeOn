@@ -85,6 +85,13 @@
     <string name="profile_cancel_button">Cancel</string>
     <string name="profile_age_label">%1$d years old</string>
     <string name="profile_updated_message">Profile updated</string>
+    <string name="profile_photo_content_description">Profile photo</string>
+    <string name="profile_change_photo_action">Change profile photo</string>
+    <string name="profile_select_photo_content_description">Select profile photo</string>
+    <string name="profile_change_photo_button">Change photo</string>
+    <string name="profile_add_photo_button">Add photo</string>
+    <string name="profile_remove_photo_button">Remove</string>
+
 
     <!-- Settings Screen -->
     <string name="settings_screen_title">Settings</string>
