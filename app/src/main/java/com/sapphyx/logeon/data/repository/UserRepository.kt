@@ -1,22 +1,38 @@
 package com.sapphyx.logeon.data.repository
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.net.Uri
 import android.util.Log
+import androidx.exifinterface.media.ExifInterface
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.storage.FirebaseStorage
+import com.google.firebase.storage.StorageException
+import com.google.firebase.storage.storageMetadata
 import com.sapphyx.logeon.data.model.UserProfile
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidator
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
+import androidx.core.graphics.scale
 
 @Singleton
 class UserRepository @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val firestore: FirebaseFirestore,
+    private val storage: FirebaseStorage,
     private val usernameValidator: UsernameValidator
 ) {
 
@@ -136,13 +152,49 @@ class UserRepository @Inject constructor(
         emit(response)
     }
 
+    suspend fun uploadProfilePhoto(uid: String, imageUri: Uri): String {
+        return try {
+            val compressedBytes = compressAvatarImage(imageUri)
+            val photoRef = storage.reference.child("$PROFILE_PHOTOS_PATH/$uid/$AVATAR_FILE_NAME")
+            val metadata = storageMetadata {
+                contentType = AVATAR_CONTENT_TYPE
+            }
+            photoRef.putBytes(compressedBytes, metadata).await()
+            photoRef.downloadUrl.await().toString()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_UPLOAD_PHOTO_ERROR, e)
+            throw e
+        }
+    }
+
+    suspend fun deleteProfilePhoto(uid: String) {
+        try {
+            val photoRef = storage.reference.child("$PROFILE_PHOTOS_PATH/$uid/$AVATAR_FILE_NAME")
+            photoRef.delete().await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: StorageException) {
+            if (e.errorCode != StorageException.ERROR_OBJECT_NOT_FOUND) {
+                Log.e(LOG_TAG, LOG_DELETE_PHOTO_ERROR, e)
+                throw e
+            }
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_DELETE_PHOTO_ERROR, e)
+            throw e
+        }
+    }
+
+
     fun updateUserProfile(
         uid: String,
         oldUsername: String,
         newUsername: String,
         displayName: String?,
         bio: String?,
-        country: String
+        country: String,
+        photoUrl: String? = null
     ): Flow<UpdateProfileResponse> = flow {
         val trimmedNewUsername = newUsername.trim()
         val trimmedOldUsername = oldUsername.trim()
@@ -191,7 +243,8 @@ class UserRepository @Inject constructor(
                         FIELD_USERNAME to trimmedNewUsername,
                         FIELD_DISPLAY_NAME to sanitizedDisplayName,
                         FIELD_BIO to sanitizedBio,
-                        FIELD_COUNTRY to trimmedCountry
+                        FIELD_COUNTRY to trimmedCountry,
+                        FIELD_PHOTO_URL to photoUrl
                     )
                 )
             }.await()
@@ -225,6 +278,7 @@ class UserRepository @Inject constructor(
                 }
                 transaction.delete(userDocRef)
             }.await()
+            deleteProfilePhoto(uid)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -233,25 +287,100 @@ class UserRepository @Inject constructor(
         }
     }
 
-    private class UsernameTakenException : Exception()
+    private suspend fun compressAvatarImage(imageUri: Uri): ByteArray =
+        withContext(Dispatchers.IO) {
+            val resolver = context.contentResolver
+            val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(imageUri)?.use { input ->
+                BitmapFactory.decodeStream(input, null, boundsOptions)
+            }
+            val sampleSize = calculateInSampleSize(
+                width = boundsOptions.outWidth,
+                height = boundsOptions.outHeight,
+            )
+            val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val decodedBitmap = resolver.openInputStream(imageUri)?.use { input ->
+                BitmapFactory.decodeStream(input, null, decodeOptions)
+            } ?: throw IllegalArgumentException("Unable to decode selected image.")
+            val rotatedBitmap = applyExifOrientation(imageUri, decodedBitmap)
+            val side = minOf(rotatedBitmap.width, rotatedBitmap.height)
+            val xOffset = (rotatedBitmap.width - side) / 2
+            val yOffset = (rotatedBitmap.height - side) / 2
+            val squareBitmap = Bitmap.createBitmap(rotatedBitmap, xOffset, yOffset, side, side)
+            if (squareBitmap !== rotatedBitmap) rotatedBitmap.recycle()
+            val scaledBitmap = if (side > AVATAR_MAX_DIMENSION_PX) {
+                squareBitmap.scale(AVATAR_MAX_DIMENSION_PX, AVATAR_MAX_DIMENSION_PX).also {
+                    if (it !== squareBitmap) squareBitmap.recycle()
+                }
+            } else {
+                squareBitmap
+            }
+            ByteArrayOutputStream().use { outputStream ->
+                scaledBitmap.compress(Bitmap.CompressFormat.JPEG, AVATAR_JPEG_QUALITY, outputStream)
+                scaledBitmap.recycle()
+                outputStream.toByteArray()
+            }
+        }
 
+    private fun applyExifOrientation(imageUri: Uri, bitmap: Bitmap): Bitmap {
+        val orientation = context.contentResolver.openInputStream(imageUri)?.use { input ->
+            ExifInterface(input).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        } ?: ExifInterface.ORIENTATION_NORMAL
+        val degrees = when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> return bitmap
+        }
+        val matrix = Matrix().apply { postRotate(degrees) }
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true).also {
+            if (it !== bitmap) bitmap.recycle()
+        }
+    }
+
+    private fun calculateInSampleSize(width: Int, height: Int): Int {
+        var inSampleSize = 1
+        if (height > AVATAR_MAX_DIMENSION_PX || width > AVATAR_MAX_DIMENSION_PX) {
+            val halfHeight = height / 2
+            val halfWidth = width / 2
+            while ((halfHeight / inSampleSize) >= AVATAR_MAX_DIMENSION_PX &&
+                (halfWidth / inSampleSize) >= AVATAR_MAX_DIMENSION_PX
+            ) {
+                inSampleSize *= 2
+            }
+        }
+        return inSampleSize
+    }
+
+    private class UsernameTakenException : Exception()
     private companion object {
         const val LOG_TAG = "UserRepository"
         const val USERS_COLLECTION = "users"
         const val USERNAMES_COLLECTION = "usernames"
+        const val PROFILE_PHOTOS_PATH = "profile_photos"
+        const val AVATAR_FILE_NAME = "avatar.jpg"
+        const val AVATAR_CONTENT_TYPE = "image/jpeg"
+        const val AVATAR_MAX_DIMENSION_PX = 512
+        const val AVATAR_JPEG_QUALITY = 80
         const val FIELD_UID = "uid"
+        const val FIELD_USERNAME = "username"
+        const val FIELD_DISPLAY_NAME = "displayName"
+        const val FIELD_BIO = "bio"
+        const val FIELD_COUNTRY = "country"
+        const val FIELD_PHOTO_URL = "photoUrl"
         const val DEFAULT_PROFILE_ERROR = "Failed to load user profile"
         const val DEFAULT_ONBOARDING_ERROR = "Failed to complete onboarding"
         const val LOG_OBSERVE_PROFILE_ERROR = "Error observing user profile"
         const val LOG_CHECK_USERNAME_ERROR = "Error checking username availability"
         const val LOG_COMPLETE_ONBOARDING_ERROR = "Error completing onboarding"
-        const val FIELD_USERNAME = "username"
-        const val FIELD_DISPLAY_NAME = "displayName"
-        const val FIELD_BIO = "bio"
-        const val FIELD_COUNTRY = "country"
         const val DEFAULT_UPDATE_PROFILE_ERROR = "Failed to update profile"
         const val LOG_UPDATE_PROFILE_ERROR = "Error updating user profile"
         const val LOG_DELETE_USER_DATA_ERROR = "Error deleting user data"
+        const val LOG_UPLOAD_PHOTO_ERROR = "Error uploading profile photo"
+        const val LOG_DELETE_PHOTO_ERROR = "Error deleting profile photo"
     }
 }
 

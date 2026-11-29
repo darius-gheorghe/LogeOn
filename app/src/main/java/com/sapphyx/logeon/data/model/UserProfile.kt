@@ -8,5 +8,6 @@ data class UserProfile(
     val bio: String? = null,
     val dateOfBirthMillis: Long = 0L,
     val country: String = "",
-    val onboardingCompleted: Boolean = false
+    val onboardingCompleted: Boolean = false,
+    val photoUrl: String? = null
 )

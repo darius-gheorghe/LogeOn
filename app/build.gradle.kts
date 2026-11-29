@@ -80,10 +80,15 @@ dependencies {
     implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
     implementation("com.google.firebase:firebase-firestore")
+    implementation(libs.firebase.storage)
 
     //unit testing dependencies
     testImplementation("io.mockk:mockk:1.14.12")
     testImplementation("app.cash.turbine:turbine:1.2.1")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     testImplementation("org.robolectric:robolectric:4.18.1")
+
+    //Coil
+    implementation(libs.coil.compose)
+    implementation(libs.androidx.exifinterface)
 }

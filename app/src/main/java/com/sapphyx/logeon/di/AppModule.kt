@@ -3,6 +3,7 @@ package com.sapphyx.logeon.di
 import android.content.Context
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.storage.FirebaseStorage
 import com.sapphyx.logeon.data.repository.AuthenticationRepository
 import com.sapphyx.logeon.data.repository.util.authentication.EmailValidator
 import com.sapphyx.logeon.data.repository.util.authentication.PasswordValidator
@@ -66,4 +67,8 @@ class AppModule {
     @Provides
     @Singleton
     fun provideUsernameValidator(): UsernameValidator = UsernameValidator()
+
+    @Provides
+    @Singleton
+    fun provideFirebaseStorage(): FirebaseStorage = FirebaseStorage.getInstance()
 }
