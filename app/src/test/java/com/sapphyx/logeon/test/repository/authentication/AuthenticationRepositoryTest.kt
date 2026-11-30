@@ -18,6 +18,7 @@ import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.UserInfo
 import com.sapphyx.logeon.R
 import com.sapphyx.logeon.data.repository.AccountSecurityResponse
 import com.sapphyx.logeon.data.repository.AuthResponse
@@ -314,13 +315,23 @@ class AuthenticationRepositoryTest {
 
             every { activity.getString(R.string.default_web_client_id) } returns "server-client-id"
             every { CredentialManager.create(activity) } returns credentialManager
-            coEvery { credentialManager.getCredential(activity, any<GetCredentialRequest>()) } returns getCredentialResponse
+            coEvery {
+                credentialManager.getCredential(
+                    activity,
+                    any<GetCredentialRequest>()
+                )
+            } returns getCredentialResponse
             every { getCredentialResponse.credential } returns customCredential
             every { customCredential.type } returns GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
             every { customCredential.data } returns mockk(relaxed = true)
             every { GoogleIdTokenCredential.createFrom(any()) } returns googleIdTokenCredential
             every { googleIdTokenCredential.idToken } returns "valid-id-token"
-            every { GoogleAuthProvider.getCredential("valid-id-token", null) } returns firebaseCredential
+            every {
+                GoogleAuthProvider.getCredential(
+                    "valid-id-token",
+                    null
+                )
+            } returns firebaseCredential
             every { firebaseAuth.signInWithCredential(firebaseCredential) } returns authTask
             coEvery { authTask.await() } returns mockk()
 
@@ -360,7 +371,12 @@ class AuthenticationRepositoryTest {
 
             every { activity.getString(R.string.default_web_client_id) } returns "server-client-id"
             every { CredentialManager.create(activity) } returns credentialManager
-            coEvery { credentialManager.getCredential(activity, any<GetCredentialRequest>()) } returns getCredentialResponse
+            coEvery {
+                credentialManager.getCredential(
+                    activity,
+                    any<GetCredentialRequest>()
+                )
+            } returns getCredentialResponse
             every { getCredentialResponse.credential } returns customCredential
             every { customCredential.type } returns GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
             every { customCredential.data } returns mockk(relaxed = true)
@@ -370,7 +386,10 @@ class AuthenticationRepositoryTest {
 
             repository.signInWithGoogle(activity).test {
                 assertEquals(AuthResponse.Loading, awaitItem())
-                assertEquals(AuthResponse.Error("java.lang.RuntimeException: Malformed token"), awaitItem())
+                assertEquals(
+                    AuthResponse.Error("java.lang.RuntimeException: Malformed token"),
+                    awaitItem()
+                )
                 awaitComplete()
             }
         }
@@ -501,7 +520,12 @@ class AuthenticationRepositoryTest {
 
         every { passwordValidator("NewPass1!") } returns PasswordValidationResult.CORRECT
         every { firebaseAuth.currentUser } returns mockUser
-        every { EmailAuthProvider.getCredential("user@logeon.com", "WrongPass!") } returns credential
+        every {
+            EmailAuthProvider.getCredential(
+                "user@logeon.com",
+                "WrongPass!"
+            )
+        } returns credential
         every { mockUser.reauthenticate(credential) } returns reauthorizeTask
         coEvery { reauthorizeTask.await() } throws RuntimeException("The password is invalid")
 
@@ -566,6 +590,180 @@ class AuthenticationRepositoryTest {
         coEvery { reauthorizeTask.await() } returns mockk()
 
         repository.deleteAccount("Pass123!") {
+            throw RuntimeException("Firestore cleanup failed")
+        }.test {
+            assertEquals(AccountSecurityResponse.Loading, awaitItem())
+            assertEquals(AccountSecurityResponse.Error("Firestore cleanup failed"), awaitItem())
+            awaitComplete()
+        }
+
+        verify(exactly = 0) { mockUser.delete() }
+    }
+
+    // --- hasPasswordProvider ---
+
+    @Test
+    fun `hasPasswordProvider returns true when EmailAuthProvider is in providerData`() {
+        val emailProviderInfo: UserInfo = mockk {
+            every { providerId } returns EmailAuthProvider.PROVIDER_ID
+        }
+        val mockUser: FirebaseUser = mockk {
+            every { providerData } returns listOf(emailProviderInfo)
+        }
+        every { firebaseAuth.currentUser } returns mockUser
+
+        assertTrue(repository.hasPasswordProvider)
+    }
+
+    @Test
+    fun `hasPasswordProvider returns false for Google-only or signed-out users`() {
+        val googleProviderInfo: UserInfo = mockk {
+            every { providerId } returns GoogleAuthProvider.PROVIDER_ID
+        }
+        val mockUser: FirebaseUser = mockk {
+            every { providerData } returns listOf(googleProviderInfo)
+        }
+        every { firebaseAuth.currentUser } returns mockUser
+        assertFalse(repository.hasPasswordProvider)
+
+        every { firebaseAuth.currentUser } returns null
+        assertFalse(repository.hasPasswordProvider)
+    }
+
+    // --- deleteAccountWithGoogle ---
+
+    @Test
+    fun `deleteAccountWithGoogle emits Error when context is not an Activity`() = runTest {
+        val nonActivityContext: Context = mockk(relaxed = true)
+
+        repository.deleteAccountWithGoogle(nonActivityContext) {}.test {
+            assertEquals(
+                AccountSecurityResponse.Error("Sign in with google account - context error"),
+                awaitItem()
+            )
+            awaitComplete()
+        }
+    }
+
+    @Test
+    fun `deleteAccountWithGoogle emits Error when currentUser is null`() = runTest {
+        val activity: Activity = mockk(relaxed = true)
+        every { firebaseAuth.currentUser } returns null
+
+        repository.deleteAccountWithGoogle(activity) {}.test {
+            assertEquals(
+                AccountSecurityResponse.Error("User session expired. Please sign in again."),
+                awaitItem()
+            )
+            awaitComplete()
+        }
+    }
+
+    @Test
+    fun `deleteAccountWithGoogle reauthenticates with Google, runs cleanup, and deletes user`() =
+        runTest {
+            val activity: Activity = mockk(relaxed = true)
+            val mockUser: FirebaseUser = mockk {
+                every { uid } returns "uid-google-1"
+            }
+            val credentialManager: CredentialManager = mockk()
+            val getCredentialResponse: GetCredentialResponse = mockk()
+            val customCredential: CustomCredential = mockk()
+            val googleIdTokenCredential: GoogleIdTokenCredential = mockk()
+            val firebaseCredential: AuthCredential = mockk()
+            val reauthTask: Task<Void> = mockk()
+            val deleteTask: Task<Void> = mockk()
+            var cleanedUpUid: String? = null
+
+            every { firebaseAuth.currentUser } returns mockUser
+            every { activity.getString(R.string.default_web_client_id) } returns "server-client-id"
+            every { CredentialManager.create(activity) } returns credentialManager
+            coEvery {
+                credentialManager.getCredential(activity, any<GetCredentialRequest>())
+            } returns getCredentialResponse
+            every { getCredentialResponse.credential } returns customCredential
+            every { customCredential.type } returns GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+            every { customCredential.data } returns mockk(relaxed = true)
+            every { GoogleIdTokenCredential.createFrom(any()) } returns googleIdTokenCredential
+            every { googleIdTokenCredential.idToken } returns "valid-google-token"
+            every {
+                GoogleAuthProvider.getCredential(
+                    "valid-google-token",
+                    null
+                )
+            } returns firebaseCredential
+            every { mockUser.reauthenticate(firebaseCredential) } returns reauthTask
+            every { mockUser.delete() } returns deleteTask
+            coEvery { reauthTask.await() } returns mockk()
+            coEvery { deleteTask.await() } returns mockk()
+
+            repository.deleteAccountWithGoogle(activity) { uid ->
+                cleanedUpUid = uid
+            }.test {
+                assertEquals(AccountSecurityResponse.Loading, awaitItem())
+                assertEquals(AccountSecurityResponse.Success, awaitItem())
+                awaitComplete()
+            }
+
+            assertEquals("uid-google-1", cleanedUpUid)
+        }
+
+    @Test
+    fun `deleteAccountWithGoogle emits Cancelled when user dismisses Google prompt`() = runTest {
+        val activity: Activity = mockk(relaxed = true)
+        val mockUser: FirebaseUser = mockk()
+        val credentialManager: CredentialManager = mockk()
+
+        every { firebaseAuth.currentUser } returns mockUser
+        every { activity.getString(R.string.default_web_client_id) } returns "server-client-id"
+        every { CredentialManager.create(activity) } returns credentialManager
+        coEvery {
+            credentialManager.getCredential(activity, any<GetCredentialRequest>())
+        } throws GetCredentialCancellationException("User cancelled")
+
+        repository.deleteAccountWithGoogle(activity) {}.test {
+            assertEquals(AccountSecurityResponse.Loading, awaitItem())
+            assertEquals(AccountSecurityResponse.Cancelled, awaitItem())
+            awaitComplete()
+        }
+
+        verify(exactly = 0) { mockUser.delete() }
+    }
+
+    @Test
+    fun `deleteAccountWithGoogle aborts user deletion if cleanup callback throws`() = runTest {
+        val activity: Activity = mockk(relaxed = true)
+        val mockUser: FirebaseUser = mockk {
+            every { uid } returns "uid-google-1"
+        }
+        val credentialManager: CredentialManager = mockk()
+        val getCredentialResponse: GetCredentialResponse = mockk()
+        val customCredential: CustomCredential = mockk()
+        val googleIdTokenCredential: GoogleIdTokenCredential = mockk()
+        val firebaseCredential: AuthCredential = mockk()
+        val reauthTask: Task<Void> = mockk()
+
+        every { firebaseAuth.currentUser } returns mockUser
+        every { activity.getString(R.string.default_web_client_id) } returns "server-client-id"
+        every { CredentialManager.create(activity) } returns credentialManager
+        coEvery {
+            credentialManager.getCredential(activity, any<GetCredentialRequest>())
+        } returns getCredentialResponse
+        every { getCredentialResponse.credential } returns customCredential
+        every { customCredential.type } returns GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+        every { customCredential.data } returns mockk(relaxed = true)
+        every { GoogleIdTokenCredential.createFrom(any()) } returns googleIdTokenCredential
+        every { googleIdTokenCredential.idToken } returns "valid-google-token"
+        every {
+            GoogleAuthProvider.getCredential(
+                "valid-google-token",
+                null
+            )
+        } returns firebaseCredential
+        every { mockUser.reauthenticate(firebaseCredential) } returns reauthTask
+        coEvery { reauthTask.await() } returns mockk()
+
+        repository.deleteAccountWithGoogle(activity) {
             throw RuntimeException("Firestore cleanup failed")
         }.test {
             assertEquals(AccountSecurityResponse.Loading, awaitItem())

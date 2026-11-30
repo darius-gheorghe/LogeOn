@@ -1,5 +1,6 @@
 package com.sapphyx.logeon.test.viewModelImpl.settings
 
+import android.content.Context
 import app.cash.turbine.test
 import com.sapphyx.logeon.data.model.UserProfile
 import com.sapphyx.logeon.data.repository.AccountSecurityResponse
@@ -51,12 +52,21 @@ class SettingsScreenInteractorTest {
     }
 
     @Test
-    fun `initResults maps themeMode flow to ThemeUpdated`() = runTest {
+    fun `initResults emits ProviderInfoLoaded and maps themeMode flow to ThemeUpdated`() = runTest {
         val themeModeFlow = MutableStateFlow(AppThemeMode.SYSTEM)
+        every { authRepository.hasPasswordProvider } returns false
         every { themeRepository.themeMode } returns themeModeFlow
 
         interactor.initResults().test {
-            assertEquals(SettingsScreenResult.ThemeUpdated(AppThemeMode.SYSTEM), awaitItem())
+            val initialItems = listOf(awaitItem(), awaitItem()).toSet()
+            assertEquals(
+                setOf(
+                    SettingsScreenResult.ProviderInfoLoaded(hasPasswordProvider = false),
+                    SettingsScreenResult.ThemeUpdated(AppThemeMode.SYSTEM)
+                ),
+                initialItems
+            )
+
             themeModeFlow.value = AppThemeMode.DARK
             assertEquals(SettingsScreenResult.ThemeUpdated(AppThemeMode.DARK), awaitItem())
             cancelAndIgnoreRemainingEvents()
@@ -153,6 +163,7 @@ class SettingsScreenInteractorTest {
             AccountSecurityResponse.CurrentPasswordEmpty,
             AccountSecurityResponse.NewPasswordError(PasswordValidationResult.TOO_SHORT),
             AccountSecurityResponse.PasswordsDoNotMatch,
+            AccountSecurityResponse.Cancelled,
             AccountSecurityResponse.Error("Wrong password"),
             AccountSecurityResponse.Success
         )
@@ -165,6 +176,7 @@ class SettingsScreenInteractorTest {
                 awaitItem()
             )
             assertEquals(SettingsScreenResult.PasswordsMismatchError, awaitItem())
+            assertEquals(SettingsScreenResult.SecurityOperationCancelled, awaitItem())
             assertEquals(SettingsScreenResult.SecurityOperationError("Wrong password"), awaitItem())
             assertEquals(SettingsScreenResult.PasswordChangeSuccess, awaitItem())
             awaitComplete()
@@ -172,49 +184,64 @@ class SettingsScreenInteractorTest {
     }
 
     @Test
-    fun `ConfirmDeleteAccountClick maps responses and deletes user data with resolved username`() = runTest {
-        val beforeDeleteSlot = slot<suspend (String) -> Unit>()
-        val profile = UserProfile(
-            uid = "uid-1",
-            username = "alex",
-            displayName = "Alex",
-            bio = "Bio",
-            country = "Romania",
-            dateOfBirthMillis = 0L
-        )
-
-        every { userRepository.observeUserProfile("uid-1") } returns flowOf(
-            UserProfileState.Loading,
-            UserProfileState.Success(profile)
-        )
-        coEvery { userRepository.deleteUserData(uid = "uid-1", username = "alex") } just runs
-
-        every {
-            authRepository.deleteAccount(
-                currentPassword = "secret",
-                onBeforeAuthDelete = capture(beforeDeleteSlot)
+    fun `ConfirmDeleteAccountClick maps responses and deletes user data with resolved username`() =
+        runTest {
+            val beforeDeleteSlot = slot<suspend (String) -> Unit>()
+            val profile = UserProfile(
+                uid = "uid-1",
+                username = "alex",
+                displayName = "Alex",
+                bio = "Bio",
+                country = "Romania",
+                dateOfBirthMillis = 0L
             )
-        } returns flowOf(
-            AccountSecurityResponse.Loading,
-            AccountSecurityResponse.CurrentPasswordEmpty,
-            AccountSecurityResponse.Error("Invalid password"),
-            AccountSecurityResponse.PasswordsDoNotMatch, // Exercises the `else` fallback branch
-            AccountSecurityResponse.Success
-        )
 
-        interactor.actionToResult(SettingsScreenAction.ConfirmDeleteAccountClick("secret")).test {
-            assertEquals(SettingsScreenResult.SecurityOperationLoading, awaitItem())
-            assertEquals(SettingsScreenResult.CurrentPasswordEmptyError, awaitItem())
-            assertEquals(SettingsScreenResult.SecurityOperationError("Invalid password"), awaitItem())
-            assertEquals(SettingsScreenResult.SecurityOperationError("Unexpected error"), awaitItem())
-            assertEquals(SettingsScreenResult.AccountDeleted, awaitItem())
-            awaitComplete()
+            every { userRepository.observeUserProfile("uid-1") } returns flowOf(
+                UserProfileState.Loading,
+                UserProfileState.Success(profile)
+            )
+            coEvery { userRepository.deleteUserData(uid = "uid-1", username = "alex") } just runs
+
+            every {
+                authRepository.deleteAccount(
+                    currentPassword = "secret",
+                    onBeforeAuthDelete = capture(beforeDeleteSlot)
+                )
+            } returns flowOf(
+                AccountSecurityResponse.Loading,
+                AccountSecurityResponse.CurrentPasswordEmpty,
+                AccountSecurityResponse.Cancelled,
+                AccountSecurityResponse.Error("Invalid password"),
+                AccountSecurityResponse.PasswordsDoNotMatch, // Exercises the `else` fallback branch
+                AccountSecurityResponse.Success
+            )
+
+            interactor.actionToResult(SettingsScreenAction.ConfirmDeleteAccountClick("secret"))
+                .test {
+                    assertEquals(SettingsScreenResult.SecurityOperationLoading, awaitItem())
+                    assertEquals(SettingsScreenResult.CurrentPasswordEmptyError, awaitItem())
+                    assertEquals(SettingsScreenResult.SecurityOperationCancelled, awaitItem())
+                    assertEquals(
+                        SettingsScreenResult.SecurityOperationError("Invalid password"),
+                        awaitItem()
+                    )
+                    assertEquals(
+                        SettingsScreenResult.SecurityOperationError("Unexpected error"),
+                        awaitItem()
+                    )
+                    assertEquals(SettingsScreenResult.AccountDeleted, awaitItem())
+                    awaitComplete()
+                }
+
+            // Invoke captured onBeforeAuthDelete callback to verify user data cleanup
+            beforeDeleteSlot.captured.invoke("uid-1")
+            coVerify(exactly = 1) {
+                userRepository.deleteUserData(
+                    uid = "uid-1",
+                    username = "alex"
+                )
+            }
         }
-
-        // Invoke captured onBeforeAuthDelete callback to verify user data cleanup
-        beforeDeleteSlot.captured.invoke("uid-1")
-        coVerify(exactly = 1) { userRepository.deleteUserData(uid = "uid-1", username = "alex") }
-    }
 
     @Test
     fun `ConfirmDeleteAccountClick passes empty username when profile is NotFound`() = runTest {
@@ -225,20 +252,71 @@ class SettingsScreenInteractorTest {
             UserProfileState.NotFound
         )
         coEvery { userRepository.deleteUserData(uid = "uid-1", username = "") } just runs
-
         every {
             authRepository.deleteAccount(
                 currentPassword = "secret",
                 onBeforeAuthDelete = capture(beforeDeleteSlot)
             )
         } returns flowOf(AccountSecurityResponse.Success)
-
         interactor.actionToResult(SettingsScreenAction.ConfirmDeleteAccountClick("secret")).test {
             assertEquals(SettingsScreenResult.AccountDeleted, awaitItem())
             awaitComplete()
         }
-
         beforeDeleteSlot.captured.invoke("uid-1")
         coVerify(exactly = 1) { userRepository.deleteUserData(uid = "uid-1", username = "") }
+    }
+
+    @Test
+    fun `ConfirmDeleteAccountWithGoogleClick maps responses and deletes user data`() = runTest {
+        val mockContext: Context = mockk(relaxed = true)
+        val beforeDeleteSlot = slot<suspend (String) -> Unit>()
+        val profile = UserProfile(
+            uid = "uid-google-1",
+            username = "alex_g",
+            displayName = "Alex G",
+            bio = "Bio",
+            country = "Romania",
+            dateOfBirthMillis = 0L
+        )
+        every { userRepository.observeUserProfile("uid-google-1") } returns flowOf(
+            UserProfileState.Loading,
+            UserProfileState.Success(profile)
+        )
+        coEvery {
+            userRepository.deleteUserData(
+                uid = "uid-google-1",
+                username = "alex_g"
+            )
+        } just runs
+        every {
+            authRepository.deleteAccountWithGoogle(
+                context = mockContext,
+                onBeforeAuthDelete = capture(beforeDeleteSlot)
+            )
+        } returns flowOf(
+            AccountSecurityResponse.Loading,
+            AccountSecurityResponse.Cancelled,
+            AccountSecurityResponse.Error("Google reauth failed"),
+            AccountSecurityResponse.Success
+        )
+        interactor.actionToResult(
+            SettingsScreenAction.ConfirmDeleteAccountWithGoogleClick(mockContext)
+        ).test {
+            assertEquals(SettingsScreenResult.SecurityOperationLoading, awaitItem())
+            assertEquals(SettingsScreenResult.SecurityOperationCancelled, awaitItem())
+            assertEquals(
+                SettingsScreenResult.SecurityOperationError("Google reauth failed"),
+                awaitItem()
+            )
+            assertEquals(SettingsScreenResult.AccountDeleted, awaitItem())
+            awaitComplete()
+        }
+        beforeDeleteSlot.captured.invoke("uid-google-1")
+        coVerify(exactly = 1) {
+            userRepository.deleteUserData(
+                uid = "uid-google-1",
+                username = "alex_g"
+            )
+        }
     }
 }

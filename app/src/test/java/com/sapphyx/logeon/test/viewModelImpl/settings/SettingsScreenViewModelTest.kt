@@ -1,5 +1,6 @@
 package com.sapphyx.logeon.test.viewModelImpl.settings
 
+import android.content.Context
 import com.sapphyx.logeon.data.repository.AppThemeMode
 import com.sapphyx.logeon.data.repository.util.authentication.PasswordValidationResult
 import com.sapphyx.logeon.viewModelImpl.settings.SettingsScreenAction
@@ -45,6 +46,18 @@ class SettingsScreenViewModelTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `ProviderInfoLoaded updates hasPasswordProvider in state`() = runTest {
+        every { interactor.initResults() } returns flowOf(
+            SettingsScreenResult.ProviderInfoLoaded(hasPasswordProvider = false)
+        )
+
+        val viewModel = SettingsScreenViewModel(interactor)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertFalse(viewModel.uiState.value.hasPasswordProvider)
     }
 
     @Test
@@ -213,7 +226,6 @@ class SettingsScreenViewModelTest {
             assertEquals("", state.newPassword)
             assertEquals("", state.confirmNewPassword)
             assertEquals(listOf(SettingsScreenEffect.ShowPasswordUpdatedMessage), effects)
-
             collectJob.cancel()
         }
 
@@ -221,19 +233,16 @@ class SettingsScreenViewModelTest {
     fun `delete account dialog lifecycle and password update reset errors properly`() = runTest {
         val viewModel = SettingsScreenViewModel(interactor)
         testDispatcher.scheduler.advanceUntilIdle()
-
         every { interactor.actionToResult(SettingsScreenAction.OpenDeleteAccountDialog) } returns flowOf(
             SettingsScreenResult.DeleteAccountDialogOpened
         )
         viewModel.processUiAction(SettingsScreenAction.OpenDeleteAccountDialog)
         testDispatcher.scheduler.advanceUntilIdle()
-
         assertTrue(viewModel.uiState.value.showDeleteAccountDialog)
         assertEquals("", viewModel.uiState.value.deletePassword)
         assertFalse(viewModel.uiState.value.currentPasswordEmptyError)
         assertNull(viewModel.uiState.value.dialogError)
         assertFalse(viewModel.uiState.value.isProcessing)
-
         val typeDeletePass = SettingsScreenAction.DeletePasswordChanged("secret")
         every { interactor.actionToResult(typeDeletePass) } returns flowOf(
             SettingsScreenResult.CurrentPasswordEmptyError,
@@ -254,6 +263,27 @@ class SettingsScreenViewModelTest {
         assertFalse(viewModel.uiState.value.isProcessing)
         assertNull(viewModel.uiState.value.dialogError)
     }
+
+    @Test
+    fun `SecurityOperationCancelled stops processing without closing delete dialog or setting error`() =
+        runTest {
+            val viewModel = SettingsScreenViewModel(interactor)
+            testDispatcher.scheduler.advanceUntilIdle()
+            val mockContext: Context = mockk(relaxed = true)
+            val googleDeleteAction =
+                SettingsScreenAction.ConfirmDeleteAccountWithGoogleClick(mockContext)
+            every { interactor.actionToResult(googleDeleteAction) } returns flowOf(
+                SettingsScreenResult.DeleteAccountDialogOpened,
+                SettingsScreenResult.SecurityOperationLoading,
+                SettingsScreenResult.SecurityOperationCancelled
+            )
+            viewModel.processUiAction(googleDeleteAction)
+            testDispatcher.scheduler.advanceUntilIdle()
+            val state = viewModel.uiState.value
+            assertTrue(state.showDeleteAccountDialog)
+            assertFalse(state.isProcessing)
+            assertNull(state.dialogError)
+        }
 
     @Test
     fun `AccountDeleted and SignedOut stop processing and close delete dialog`() = runTest {
