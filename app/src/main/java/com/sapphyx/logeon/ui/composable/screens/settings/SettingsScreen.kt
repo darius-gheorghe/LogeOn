@@ -12,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -102,16 +103,18 @@ object SettingsScreen :
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 )
 
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.settings_change_password_title)) },
-                    supportingContent = { Text(stringResource(R.string.settings_change_password_subtitle)) },
-                    leadingContent = {
-                        Icon(imageVector = Icons.Outlined.LockReset, contentDescription = null)
-                    },
-                    modifier = Modifier.clickable {
-                        processUiAction(SettingsScreenAction.OpenChangePasswordDialog)
-                    }
-                )
+                if (state.hasPasswordProvider) {
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.settings_change_password_title)) },
+                        supportingContent = { Text(stringResource(R.string.settings_change_password_subtitle)) },
+                        leadingContent = {
+                            Icon(imageVector = Icons.Outlined.LockReset, contentDescription = null)
+                        },
+                        modifier = Modifier.clickable {
+                            processUiAction(SettingsScreenAction.OpenChangePasswordDialog)
+                        }
+                    )
+                }
 
                 ListItem(
                     headlineContent = {
@@ -205,7 +208,6 @@ object SettingsScreen :
                         enabled = !state.isProcessing,
                         modifier = Modifier.fillMaxWidth()
                     )
-
                     OutlinedTextField(
                         value = state.newPassword,
                         onValueChange = {
@@ -221,13 +223,12 @@ object SettingsScreen :
                         enabled = !state.isProcessing,
                         modifier = Modifier.fillMaxWidth()
                     )
-
                     OutlinedTextField(
                         value = state.confirmNewPassword,
                         onValueChange = {
                             processUiAction(SettingsScreenAction.ConfirmNewPasswordChanged(it))
                         },
-                        label = { Text(stringResource(R.string.settings_confirm_password_label)) },
+                        label = { Text(stringResource(R.string.settings_confirm_new_password_label)) },
                         visualTransformation = PasswordVisualTransformation(),
                         isError = state.passwordsMismatchError,
                         supportingText = if (state.passwordsMismatchError) {
@@ -239,7 +240,6 @@ object SettingsScreen :
                         enabled = !state.isProcessing,
                         modifier = Modifier.fillMaxWidth()
                     )
-
                     state.dialogError?.let { error ->
                         Text(
                             text = error,
@@ -283,6 +283,7 @@ object SettingsScreen :
         state: SettingsScreenState,
         processUiAction: (action: SettingsScreenAction) -> Unit
     ) {
+        val context = LocalContext.current
         AlertDialog(
             onDismissRequest = {
                 if (!state.isProcessing) {
@@ -292,27 +293,34 @@ object SettingsScreen :
             title = { Text(stringResource(R.string.settings_delete_account_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = stringResource(R.string.settings_delete_account_warning),
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    OutlinedTextField(
-                        value = state.deletePassword,
-                        onValueChange = {
-                            processUiAction(SettingsScreenAction.DeletePasswordChanged(it))
-                        },
-                        label = { Text(stringResource(R.string.settings_current_password_label)) },
-                        visualTransformation = PasswordVisualTransformation(),
-                        isError = state.currentPasswordEmptyError,
-                        supportingText = if (state.currentPasswordEmptyError) {
-                            { Text(stringResource(R.string.settings_current_password_empty_error)) }
-                        } else {
-                            null
-                        },
-                        singleLine = true,
-                        enabled = !state.isProcessing,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    if (state.hasPasswordProvider) {
+                        Text(
+                            text = stringResource(R.string.settings_delete_account_message),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        OutlinedTextField(
+                            value = state.deletePassword,
+                            onValueChange = {
+                                processUiAction(SettingsScreenAction.DeletePasswordChanged(it))
+                            },
+                            label = { Text(stringResource(R.string.settings_current_password_label)) },
+                            visualTransformation = PasswordVisualTransformation(),
+                            isError = state.currentPasswordEmptyError,
+                            supportingText = if (state.currentPasswordEmptyError) {
+                                { Text(stringResource(R.string.settings_current_password_empty_error)) }
+                            } else {
+                                null
+                            },
+                            singleLine = true,
+                            enabled = !state.isProcessing,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        Text(
+                            text = stringResource(R.string.settings_delete_account_google_message),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
                     state.dialogError?.let { error ->
                         Text(
                             text = error,
@@ -325,16 +333,30 @@ object SettingsScreen :
             confirmButton = {
                 TextButton(
                     onClick = {
-                        processUiAction(
-                            SettingsScreenAction.ConfirmDeleteAccountClick(state.deletePassword)
-                        )
+                        if (state.hasPasswordProvider) {
+                            processUiAction(
+                                SettingsScreenAction.ConfirmDeleteAccountClick(state.deletePassword)
+                            )
+                        } else {
+                            processUiAction(
+                                SettingsScreenAction.ConfirmDeleteAccountWithGoogleClick(context)
+                            )
+                        }
                     },
                     enabled = !state.isProcessing,
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = MaterialTheme.colorScheme.error
                     )
                 ) {
-                    Text(stringResource(R.string.settings_delete_confirm_button))
+                    Text(
+                        stringResource(
+                            if (state.hasPasswordProvider) {
+                                R.string.settings_delete_confirm_button
+                            } else {
+                                R.string.settings_delete_google_confirm_button
+                            }
+                        )
+                    )
                 }
             },
             dismissButton = {

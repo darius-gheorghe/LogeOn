@@ -105,7 +105,7 @@
     <string name="settings_change_password_subtitle">Update your account password</string>
     <string name="settings_current_password_label">Current password</string>
     <string name="settings_new_password_label">New password</string>
-    <string name="settings_confirm_password_label">Confirm new password</string>
+    <string name="settings_confirm_new_password_label">Confirm new password</string>
     <string name="settings_current_password_empty_error">Please enter your current password</string>
     <string name="settings_passwords_mismatch_error">New passwords do not match</string>
     <string name="settings_password_updated_message">Password updated successfully</string>
@@ -114,4 +114,7 @@
     <string name="settings_delete_account_warning">This action cannot be undone. Enter your current password to permanently delete your profile and username.</string>
     <string name="settings_delete_confirm_button">Delete</string>
     <string name="settings_sign_out_button">Sign out</string>
+    <string name="settings_delete_account_google_message">This will permanently delete your profile and account data. You will be asked to confirm with your Google account.</string>
+    <string name="settings_delete_google_confirm_button">Continue with Google</string>
+    <string name="settings_delete_account_message">This will permanently delete your profile and account data. Enter your current password to confirm.</string>
 </resources>

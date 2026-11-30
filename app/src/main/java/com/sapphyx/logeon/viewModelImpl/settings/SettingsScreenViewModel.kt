@@ -1,5 +1,6 @@
 package com.sapphyx.logeon.viewModelImpl.settings
 
+import android.content.Context
 import com.sapphyx.logeon.data.repository.AppThemeMode
 import com.sapphyx.logeon.data.repository.util.authentication.PasswordValidationResult
 import com.sapphyx.logeon.viewModel.BaseViewModel
@@ -19,6 +20,10 @@ class SettingsScreenViewModel @Inject constructor(
         result: SettingsScreenResult
     ): SettingsScreenState {
         return when (result) {
+            is SettingsScreenResult.ProviderInfoLoaded -> previousState.copy(
+                hasPasswordProvider = result.hasPasswordProvider
+            )
+
             is SettingsScreenResult.ThemeUpdated -> previousState.copy(
                 themeMode = result.mode
             )
@@ -85,6 +90,10 @@ class SettingsScreenViewModel @Inject constructor(
                 dialogError = null
             )
 
+            is SettingsScreenResult.SecurityOperationCancelled -> previousState.copy(
+                isProcessing = false
+            )
+
             is SettingsScreenResult.PasswordChangeSuccess -> {
                 emitEffect(SettingsScreenEffect.ShowPasswordUpdatedMessage)
                 previousState.copy(
@@ -127,6 +136,7 @@ class SettingsScreenViewModel @Inject constructor(
 
 data class SettingsScreenState(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val hasPasswordProvider: Boolean = true,
     val showChangePasswordDialog: Boolean = false,
     val showDeleteAccountDialog: Boolean = false,
     val currentPassword: String = "",
@@ -153,10 +163,12 @@ sealed interface SettingsScreenAction {
         val newPassword: String,
         val confirmNewPassword: String
     ) : SettingsScreenAction
+
     data object OpenDeleteAccountDialog : SettingsScreenAction
     data object DismissDeleteAccountDialog : SettingsScreenAction
     data class DeletePasswordChanged(val password: String) : SettingsScreenAction
     data class ConfirmDeleteAccountClick(val currentPassword: String) : SettingsScreenAction
+    data class ConfirmDeleteAccountWithGoogleClick(val context: Context) : SettingsScreenAction
     data object SignOutClick : SettingsScreenAction
 }
 
@@ -165,6 +177,7 @@ sealed interface SettingsScreenEffect {
 }
 
 sealed interface SettingsScreenResult {
+    data class ProviderInfoLoaded(val hasPasswordProvider: Boolean) : SettingsScreenResult
     data class ThemeUpdated(val mode: AppThemeMode) : SettingsScreenResult
     data object ChangePasswordDialogOpened : SettingsScreenResult
     data object ChangePasswordDialogDismissed : SettingsScreenResult
@@ -175,6 +188,7 @@ sealed interface SettingsScreenResult {
     data object DeleteAccountDialogDismissed : SettingsScreenResult
     data class DeletePasswordUpdated(val password: String) : SettingsScreenResult
     data object SecurityOperationLoading : SettingsScreenResult
+    data object SecurityOperationCancelled : SettingsScreenResult
     data object PasswordChangeSuccess : SettingsScreenResult
     data object CurrentPasswordEmptyError : SettingsScreenResult
     data class NewPasswordError(val error: PasswordValidationResult) : SettingsScreenResult

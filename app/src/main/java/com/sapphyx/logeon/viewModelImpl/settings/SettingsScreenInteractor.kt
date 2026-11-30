@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import javax.inject.Inject
 
 class SettingsScreenInteractor @Inject constructor(
@@ -21,10 +22,16 @@ class SettingsScreenInteractor @Inject constructor(
     private val navigationManager: NavigationManager
 ) : BaseInteractor<SettingsScreenAction, SettingsScreenResult> {
 
-    override fun initResults(): Flow<SettingsScreenResult> =
+    override fun initResults(): Flow<SettingsScreenResult> = merge(
+        flowOf(
+            SettingsScreenResult.ProviderInfoLoaded(
+                hasPasswordProvider = authRepository.hasPasswordProvider
+            )
+        ),
         themeRepository.themeMode.map { mode ->
             SettingsScreenResult.ThemeUpdated(mode)
         }
+    )
 
     override fun actionToResult(action: SettingsScreenAction): Flow<SettingsScreenResult> =
         when (action) {
@@ -67,6 +74,9 @@ class SettingsScreenInteractor @Inject constructor(
             is SettingsScreenAction.ConfirmDeleteAccountClick ->
                 confirmDeleteAccount(action)
 
+            is SettingsScreenAction.ConfirmDeleteAccountWithGoogleClick ->
+                confirmDeleteAccountWithGoogle(action)
+
             is SettingsScreenAction.SignOutClick -> {
                 authRepository.signOut()
                 flowOf(SettingsScreenResult.SignedOut)
@@ -84,16 +94,24 @@ class SettingsScreenInteractor @Inject constructor(
             when (response) {
                 is AccountSecurityResponse.Loading ->
                     SettingsScreenResult.SecurityOperationLoading
+
                 is AccountSecurityResponse.Success ->
                     SettingsScreenResult.PasswordChangeSuccess
+
                 is AccountSecurityResponse.CurrentPasswordEmpty ->
                     SettingsScreenResult.CurrentPasswordEmptyError
+
                 is AccountSecurityResponse.NewPasswordError ->
                     SettingsScreenResult.NewPasswordError(response.error)
+
                 is AccountSecurityResponse.PasswordsDoNotMatch ->
                     SettingsScreenResult.PasswordsMismatchError
+
                 is AccountSecurityResponse.Error ->
                     SettingsScreenResult.SecurityOperationError(response.message)
+
+                is AccountSecurityResponse.Cancelled ->
+                    SettingsScreenResult.SecurityOperationCancelled
             }
         }
 
@@ -102,26 +120,48 @@ class SettingsScreenInteractor @Inject constructor(
     ): Flow<SettingsScreenResult> =
         authRepository.deleteAccount(
             currentPassword = action.currentPassword,
-            onBeforeAuthDelete = { uid ->
-                val profileState = userRepository.observeUserProfile(uid)
-                    .firstOrNull { it !is UserProfileState.Loading }
-                val username = (profileState as? UserProfileState.Success)
-                    ?.profile
-                    ?.username
-                    .orEmpty()
-                userRepository.deleteUserData(uid = uid, username = username)
-            }
-        ).map { response ->
-            when (response) {
-                is AccountSecurityResponse.Loading ->
-                    SettingsScreenResult.SecurityOperationLoading
-                is AccountSecurityResponse.Success ->
-                    SettingsScreenResult.AccountDeleted
-                is AccountSecurityResponse.CurrentPasswordEmpty ->
-                    SettingsScreenResult.CurrentPasswordEmptyError
-                is AccountSecurityResponse.Error ->
-                    SettingsScreenResult.SecurityOperationError(response.message)
-                else -> SettingsScreenResult.SecurityOperationError("Unexpected error")
-            }
+            onBeforeAuthDelete = ::deleteUserProfileData
+        ).map(::mapDeleteResponse)
+
+    private fun confirmDeleteAccountWithGoogle(
+        action: SettingsScreenAction.ConfirmDeleteAccountWithGoogleClick
+    ): Flow<SettingsScreenResult> =
+        authRepository.deleteAccountWithGoogle(
+            context = action.context,
+            onBeforeAuthDelete = ::deleteUserProfileData
+        ).map(::mapDeleteResponse)
+
+    private suspend fun deleteUserProfileData(uid: String) {
+        val profileState = userRepository.observeUserProfile(uid)
+            .firstOrNull { it !is UserProfileState.Loading }
+        val username = (profileState as? UserProfileState.Success)
+            ?.profile
+            ?.username
+            .orEmpty()
+        userRepository.deleteUserData(uid = uid, username = username)
+    }
+
+    private fun mapDeleteResponse(response: AccountSecurityResponse): SettingsScreenResult =
+        when (response) {
+            is AccountSecurityResponse.Loading ->
+                SettingsScreenResult.SecurityOperationLoading
+
+            is AccountSecurityResponse.Success ->
+                SettingsScreenResult.AccountDeleted
+
+            is AccountSecurityResponse.CurrentPasswordEmpty ->
+                SettingsScreenResult.CurrentPasswordEmptyError
+
+            is AccountSecurityResponse.Cancelled ->
+                SettingsScreenResult.SecurityOperationCancelled
+
+            is AccountSecurityResponse.Error ->
+                SettingsScreenResult.SecurityOperationError(response.message)
+
+            else -> SettingsScreenResult.SecurityOperationError(UNEXPECTED_ERROR_MESSAGE)
         }
+
+    private companion object {
+        const val UNEXPECTED_ERROR_MESSAGE = "Unexpected error"
+    }
 }

@@ -12,6 +12,7 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
+import com.google.firebase.auth.AuthCredential
 import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -50,6 +51,11 @@ class AuthenticationRepository @Inject constructor(
 
     val currentUser: FirebaseUser?
         get() = auth.currentUser
+
+    val hasPasswordProvider: Boolean
+        get() = currentUser?.providerData?.any {
+            it.providerId == EmailAuthProvider.PROVIDER_ID
+        } == true
 
     private val _manualRefreshTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
@@ -103,37 +109,9 @@ class AuthenticationRepository @Inject constructor(
 
         emit(AuthResponse.Loading)
 
-        val googleIdOption = GetGoogleIdOption.Builder()
-            .setFilterByAuthorizedAccounts(false)
-            .setServerClientId(activity.getString(R.string.default_web_client_id))
-            .setAutoSelectEnabled(false)
-            .setNonce(createNonce())
-            .build()
-
-        val request = GetCredentialRequest.Builder()
-            .addCredentialOption(googleIdOption)
-            .build()
-
         val response = try {
-            val credentialManager = CredentialManager.create(activity)
-            val result = credentialManager.getCredential(
-                context = activity,
-                request = request
-            )
-
-            val credential = result.credential
-            if (credential is CustomCredential &&
-                credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
-            ) {
-                val googleIdTokenCredential = GoogleIdTokenCredential
-                    .createFrom(credential.data)
-
-                val firebaseCredential = GoogleAuthProvider
-                    .getCredential(
-                        googleIdTokenCredential.idToken,
-                        null
-                    )
-
+            val firebaseCredential = getGoogleAuthCredential(activity)
+            if (firebaseCredential != null) {
                 auth.signInWithCredential(firebaseCredential).await()
                 AuthResponse.Success
             } else {
@@ -143,7 +121,6 @@ class AuthenticationRepository @Inject constructor(
             throw e
         } catch (e: GetCredentialCancellationException) {
             Log.e(LOG_TAG, LOG_CREDENTIAL_CANCELLATION_EXCEPTION_MESSAGE, e)
-            // User dismissed the bottom sheet
             AuthResponse.Cancelled
         } catch (e: GoogleIdTokenParsingException) {
             AuthResponse.Error(e.message ?: GOOGLE_LOGIN_DEFAULT_ERROR)
@@ -278,9 +255,50 @@ class AuthenticationRepository @Inject constructor(
         emit(response)
     }
 
+    fun deleteAccountWithGoogle(
+        context: Context,
+        onBeforeAuthDelete: suspend (uid: String) -> Unit
+    ): Flow<AccountSecurityResponse> = flow {
+        val activity = context.findActivity()
+        if (activity == null) {
+            emit(AccountSecurityResponse.Error(GOOGLE_LOGIN_CONTEXT_ERROR))
+            return@flow
+        }
+
+        val user = currentUser
+        if (user == null) {
+            emit(AccountSecurityResponse.Error(DEFAULT_AUTH_SESSION_ERROR))
+            return@flow
+        }
+
+        emit(AccountSecurityResponse.Loading)
+
+        val response = try {
+            val credential = getGoogleAuthCredential(activity)
+            if (credential == null) {
+                AccountSecurityResponse.Error(GOOGLE_LOGIN_DEFAULT_ERROR)
+            } else {
+                user.reauthenticate(credential).await()
+                onBeforeAuthDelete(user.uid)
+                user.delete().await()
+                AccountSecurityResponse.Success
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: GetCredentialCancellationException) {
+            Log.e(LOG_TAG, LOG_CREDENTIAL_CANCELLATION_EXCEPTION_MESSAGE, e)
+            AccountSecurityResponse.Cancelled
+        } catch (e: GoogleIdTokenParsingException) {
+            AccountSecurityResponse.Error(e.message ?: GOOGLE_LOGIN_DEFAULT_ERROR)
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_DELETE_ACCOUNT_ERROR, e)
+            AccountSecurityResponse.Error(e.message ?: DEFAULT_DELETE_ACCOUNT_ERROR)
+        }
+        emit(response)
+    }
+
     fun signOut() {
         auth.signOut()
-
         externalScope.launch {
             try {
                 val credentialManager = CredentialManager.create(appContext)
@@ -290,6 +308,32 @@ class AuthenticationRepository @Inject constructor(
             } catch (e: Exception) {
                 Log.e(LOG_TAG, LOG_SIGN_OUT_EXCEPTION_MESSAGE, e)
             }
+        }
+    }
+
+    private suspend fun getGoogleAuthCredential(activity: Activity): AuthCredential? {
+        val googleIdOption = GetGoogleIdOption.Builder()
+            .setFilterByAuthorizedAccounts(false)
+            .setServerClientId(activity.getString(R.string.default_web_client_id))
+            .setAutoSelectEnabled(false)
+            .setNonce(createNonce())
+            .build()
+        val request = GetCredentialRequest.Builder()
+            .addCredentialOption(googleIdOption)
+            .build()
+        val credentialManager = CredentialManager.create(activity)
+        val result = credentialManager.getCredential(
+            context = activity,
+            request = request
+        )
+        val credential = result.credential
+        return if (credential is CustomCredential &&
+            credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+        ) {
+            val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
+            GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
+        } else {
+            null
         }
     }
 
@@ -312,15 +356,12 @@ class AuthenticationRepository @Inject constructor(
             emit(AuthResponse.EmailValidationError(emailResult))
             return@flow
         }
-
         val passwordResult = validatePassword(password)
         if (passwordResult != PasswordValidationResult.CORRECT) {
             emit(AuthResponse.PasswordValidationError(passwordResult))
             return@flow
         }
-
         emit(AuthResponse.Loading)
-
         val response = try {
             authCall(trimmedEmail)
             AuthResponse.Success
@@ -337,7 +378,6 @@ class AuthenticationRepository @Inject constructor(
         val bytes = rawNonce.toString().toByteArray()
         val md = MessageDigest.getInstance(ENCRYPTION_ALGORITHM)
         val digest = md.digest(bytes)
-
         return digest.fold(INITIAL_FOLD) { str, it ->
             str + DIGEST_FORMAT.format(it)
         }
@@ -362,7 +402,6 @@ class AuthenticationRepository @Inject constructor(
         const val LOG_CHECK_EMAIL_VERIFIED_EXCEPTION_MESSAGE = "Check email verified exception"
         const val LOG_CREDENTIAL_CANCELLATION_EXCEPTION_MESSAGE =
             "Credential cancellation exception"
-
         const val PASSWORD_RESET_DEFAULT_ERROR = "Send password reset email - default error"
         const val LOG_PASSWORD_RESET_EXCEPTION_MESSAGE = "Send password reset email exception"
         const val DEFAULT_AUTH_SESSION_ERROR = "User session expired. Please sign in again."
@@ -394,5 +433,6 @@ sealed interface AccountSecurityResponse {
     data object CurrentPasswordEmpty : AccountSecurityResponse
     data class NewPasswordError(val error: PasswordValidationResult) : AccountSecurityResponse
     data object PasswordsDoNotMatch : AccountSecurityResponse
+    data object Cancelled : AccountSecurityResponse
     data class Error(val message: String) : AccountSecurityResponse
 }
