@@ -91,4 +91,13 @@ dependencies {
     //Coil
     implementation(libs.coil.compose)
     implementation(libs.androidx.exifinterface)
+
+    // Coil Video thumbnails
+    implementation(libs.coil.video)
+
+    // Media3 (ExoPlayer + Transformer for Short compression & playback)
+    implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.ui)
+    implementation(libs.androidx.media3.transformer)
+    implementation(libs.androidx.media3.effect)
 }
