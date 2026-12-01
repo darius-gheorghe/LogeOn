@@ -11,6 +11,7 @@ import androidx.core.content.FileProvider
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
@@ -27,28 +28,68 @@ import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 @Singleton
-class VideoRepository @Inject constructor(
+class VideoRepository @OptIn(UnstableApi::class)
+@Inject constructor(
     @ApplicationContext private val context: Context,
+    private val externalScope: CoroutineScope,
     private val firestore: FirebaseFirestore,
-    private val storage: FirebaseStorage
+    private val storage: FirebaseStorage,
+    val cacheDataSourceFactory: CacheDataSource.Factory
 ) {
+
+    private val userShortsFlowCache = ConcurrentHashMap<String, SharedFlow<UserShortsState>>()
+
+    fun observeUserShorts(uid: String): Flow<UserShortsState> {
+        return userShortsFlowCache.getOrPut(uid) {
+            callbackFlow {
+                trySend(UserShortsState.Loading)
+
+                val registration = firestore.collection(SHORTS_COLLECTION)
+                    .whereEqualTo(FIELD_AUTHOR_UID, uid)
+                    .orderBy(FIELD_CREATED_AT, Query.Direction.DESCENDING)
+                    .addSnapshotListener { snapshot, error ->
+                        if (error != null) {
+                            Log.e(LOG_TAG, LOG_OBSERVE_SHORTS_ERROR, error)
+                            trySend(UserShortsState.Error(error.message ?: DEFAULT_OBSERVE_ERROR))
+                            return@addSnapshotListener
+                        }
+
+                        val shortVideos = snapshot?.documents
+                            ?.mapNotNull { it.toObject(ShortVideo::class.java) }
+                            .orEmpty()
+                        trySend(UserShortsState.Success(shortVideos))
+                    }
+
+                awaitClose { registration.remove() }
+            }.shareIn(
+                scope = externalScope,
+                started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
+                replay = 1
+            )
+        }
+    }
 
     fun createTempCaptureUri(): Uri {
         val videoDir = File(context.cacheDir, TEMP_VIDEO_SUBDIR).apply { mkdirs() }
@@ -163,28 +204,6 @@ class VideoRepository @Inject constructor(
         }
     }
 
-    fun observeUserShorts(uid: String): Flow<UserShortsState> = callbackFlow {
-        trySend(UserShortsState.Loading)
-
-        val registration = firestore.collection(SHORTS_COLLECTION)
-            .whereEqualTo(FIELD_AUTHOR_UID, uid)
-            .orderBy(FIELD_CREATED_AT, Query.Direction.DESCENDING)
-            .addSnapshotListener { snapshot, error ->
-                if (error != null) {
-                    Log.e(LOG_TAG, LOG_OBSERVE_SHORTS_ERROR, error)
-                    trySend(UserShortsState.Error(error.message ?: DEFAULT_OBSERVE_ERROR))
-                    return@addSnapshotListener
-                }
-
-                val shortVideos = snapshot?.documents
-                    ?.mapNotNull { it.toObject(ShortVideo::class.java) }
-                    .orEmpty()
-                trySend(UserShortsState.Success(shortVideos))
-            }
-
-        awaitClose { registration.remove() }
-    }
-
     suspend fun deleteShort(uid: String, shortId: String) {
         try {
             firestore.collection(SHORTS_COLLECTION)
@@ -212,6 +231,7 @@ class VideoRepository @Inject constructor(
                 doc.reference.delete().await()
                 deleteShortStorageFile(uid = uid, shortId = doc.id)
             }
+            userShortsFlowCache.remove(uid)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

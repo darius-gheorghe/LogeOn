@@ -1,9 +1,12 @@
 package com.sapphyx.logeon.viewModelImpl.profile
 
+import androidx.media3.common.util.UnstableApi
 import com.sapphyx.logeon.data.repository.AuthenticationRepository
 import com.sapphyx.logeon.data.repository.UpdateProfileResponse
 import com.sapphyx.logeon.data.repository.UserProfileState
 import com.sapphyx.logeon.data.repository.UserRepository
+import com.sapphyx.logeon.data.repository.UserShortsState
+import com.sapphyx.logeon.data.repository.VideoRepository
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
 import com.sapphyx.logeon.viewModel.BaseInteractor
 import kotlinx.coroutines.CancellationException
@@ -14,23 +17,30 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import java.util.Calendar
 import java.util.TimeZone
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.milliseconds
 
+@UnstableApi
 class ProfileScreenInteractor @Inject constructor(
     private val authRepository: AuthenticationRepository,
     private val userRepository: UserRepository,
+    private val videoRepository: VideoRepository
 ) : BaseInteractor<ProfileScreenAction, ProfileScreenResult> {
 
     internal var currentTimeMillisProvider: () -> Long = { System.currentTimeMillis() }
 
     override fun initResults(): Flow<ProfileScreenResult> {
         val uid = authRepository.currentUser?.uid
-            ?: return flowOf(ProfileScreenResult.LoadError("User session expired."))
+            ?: return flowOf(ProfileScreenResult.LoadError(SESSION_EXPIRED_ERROR))
 
-        return userRepository.observeUserProfile(uid).map { profileState ->
+        val cacheReadyFlow = flowOf(
+            ProfileScreenResult.VideoCacheReady(videoRepository.cacheDataSourceFactory)
+        )
+
+        val profileFlow = userRepository.observeUserProfile(uid).map { profileState ->
             when (profileState) {
                 is UserProfileState.Loading -> ProfileScreenResult.Loading
                 is UserProfileState.Success -> ProfileScreenResult.ProfileLoaded(
@@ -39,10 +49,31 @@ class ProfileScreenInteractor @Inject constructor(
                         ?.let(::calculateAge)
                 )
 
-                is UserProfileState.NotFound -> ProfileScreenResult.LoadError("Profile not found.")
+                is UserProfileState.NotFound -> ProfileScreenResult.LoadError(
+                    PROFILE_NOT_FOUND_ERROR
+                )
+
                 is UserProfileState.Error -> ProfileScreenResult.LoadError(profileState.message)
             }
         }
+
+        val shortsFlow = videoRepository.observeUserShorts(uid).map { shortsState ->
+            when (shortsState) {
+                is UserShortsState.Loading -> ProfileScreenResult.ShortsLoading
+                is UserShortsState.Success -> ProfileScreenResult.ShortsLoaded(
+                    shortsState.shortVideos.map { video ->
+                        ProfileShortItem(
+                            shortVideo = video,
+                            formattedDuration = videoRepository.formatDurationSeconds(video.durationMs)
+                        )
+                    }
+                )
+
+                is UserShortsState.Error -> ProfileScreenResult.ShortsLoadError(shortsState.message)
+            }
+        }
+
+        return merge(cacheReadyFlow, profileFlow, shortsFlow)
     }
 
     override fun actionToResult(action: ProfileScreenAction): Flow<ProfileScreenResult> =
@@ -73,7 +104,33 @@ class ProfileScreenInteractor @Inject constructor(
             is ProfileScreenAction.SaveProfileClick -> saveProfileClick(action)
 
             is ProfileScreenAction.SettingsClick -> flowOf(ProfileScreenResult.NavigateToSettings)
+
+            is ProfileScreenAction.ShortClicked ->
+                flowOf(ProfileScreenResult.OpenShortPlayer(action.shortVideo))
+
+            is ProfileScreenAction.CloseShortPlayerClick ->
+                flowOf(ProfileScreenResult.CloseShortPlayer)
+
+            is ProfileScreenAction.DeleteShortClick -> deleteShortClick(action.shortId)
         }
+
+    private fun deleteShortClick(shortId: String): Flow<ProfileScreenResult> = flow {
+        val uid = authRepository.currentUser?.uid
+        if (uid == null) {
+            emit(ProfileScreenResult.DeleteShortError(SESSION_EXPIRED_ERROR))
+            return@flow
+        }
+
+        emit(ProfileScreenResult.DeletingShort)
+        try {
+            videoRepository.deleteShort(uid = uid, shortId = shortId)
+            emit(ProfileScreenResult.DeleteShortSuccess)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emit(ProfileScreenResult.DeleteShortError(e.message ?: DEFAULT_DELETE_SHORT_ERROR))
+        }
+    }
 
     private fun usernameChanged(action: ProfileScreenAction.UsernameChanged) = flow {
         val normalized = action.username.lowercase()
@@ -104,7 +161,7 @@ class ProfileScreenInteractor @Inject constructor(
         flow {
             val uid = authRepository.currentUser?.uid
             if (uid == null) {
-                emit(ProfileScreenResult.SaveError("User session expired."))
+                emit(ProfileScreenResult.SaveError(SESSION_EXPIRED_ERROR))
                 return@flow
             }
 
@@ -156,7 +213,7 @@ class ProfileScreenInteractor @Inject constructor(
         }
 
     private fun calculateAge(dateOfBirthMillis: Long): Int {
-        val utc = TimeZone.getTimeZone("UTC")
+        val utc = TimeZone.getTimeZone(TIMEZONE_ID)
         val birthCal = Calendar.getInstance(utc).apply {
             timeInMillis = dateOfBirthMillis
         }
@@ -180,5 +237,9 @@ class ProfileScreenInteractor @Inject constructor(
     private companion object {
         const val USERNAME_CHECK_DEBOUNCE_MS = 400L
         const val DEFAULT_PHOTO_UPLOAD_ERROR = "Failed to update profile photo"
+        const val DEFAULT_DELETE_SHORT_ERROR = "Failed to delete Short."
+        const val SESSION_EXPIRED_ERROR = "User session expired."
+        const val PROFILE_NOT_FOUND_ERROR = "Profile not found."
+        const val TIMEZONE_ID = "UTC"
     }
 }

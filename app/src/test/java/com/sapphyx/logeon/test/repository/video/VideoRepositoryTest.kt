@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.core.content.FileProvider
+import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.ExportException
@@ -36,43 +37,58 @@ import io.mockk.mockkStatic
 import io.mockk.slot
 import io.mockk.unmockkAll
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.shadows.ShadowLooper
 import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Duration.Companion.milliseconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class VideoRepositoryTest {
 
     private lateinit var context: Context
+    private lateinit var testDispatcher: TestDispatcher
+    private lateinit var externalScope: TestScope
     private lateinit var firestore: FirebaseFirestore
     private lateinit var storage: FirebaseStorage
+    private lateinit var cacheDataSourceFactory: CacheDataSource.Factory
     private lateinit var repository: VideoRepository
 
     @Before
     fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        testDispatcher = StandardTestDispatcher()
+        externalScope = TestScope(testDispatcher)
+        Dispatchers.setMain(testDispatcher)
         context = RuntimeEnvironment.getApplication()
         firestore = mockk(relaxed = true)
         storage = mockk(relaxed = true)
+        cacheDataSourceFactory = mockk(relaxed = true)
         repository = VideoRepository(
             context = context,
+            externalScope = externalScope,
             firestore = firestore,
-            storage = storage
+            storage = storage,
+            cacheDataSourceFactory = cacheDataSourceFactory
         )
     }
 
@@ -81,6 +97,11 @@ class VideoRepositoryTest {
         Dispatchers.resetMain()
         unmockkAll()
         File(context.cacheDir, "videos/LogeOn").deleteRecursively()
+    }
+
+    @Test
+    fun `cacheDataSourceFactory exposes injected Media3 cache factory`() {
+        assertSame(cacheDataSourceFactory, repository.cacheDataSourceFactory)
     }
 
     @Test
@@ -226,14 +247,12 @@ class VideoRepositoryTest {
             every { firestore.collection("shorts") } returns shortsCollection
             every { shortsCollection.document(any()) } returns shortDoc
             every { shortDoc.set(any()) } returns Tasks.forResult(null)
-
             val profile = UserProfile(
                 uid = "uid-1",
                 username = "alex",
                 displayName = "Alex",
                 photoUrl = "https://example.com"
             )
-
             repository.uploadShort(uri, "  Awesome night!  ", profile, clubPlaceId = "club-9")
                 .test {
                     assertEquals(UploadShortResponse.Compressing, awaitItem())
@@ -250,14 +269,13 @@ class VideoRepositoryTest {
         }
 
     @Test
-    fun `observeUserShorts emits Loading, Success, and Error states from snapshot listener`() =
-        runTest {
+    fun `observeUserShorts emits Loading, Success, Error, and reuses SharedFlow listener`() =
+        runTest(testDispatcher) {
             val collection: CollectionReference = mockk()
             val whereQuery: Query = mockk()
             val orderedQuery: Query = mockk()
             val registration: ListenerRegistration = mockk(relaxed = true)
             val listenerSlot = slot<EventListener<QuerySnapshot>>()
-
             every { firestore.collection("shorts") } returns collection
             every { collection.whereEqualTo("authorUid", "uid-1") } returns whereQuery
             every {
@@ -282,6 +300,11 @@ class VideoRepositoryTest {
                 val success = awaitItem() as UserShortsState.Success
                 assertEquals(1, success.shortVideos.size)
                 assertEquals("s1", success.shortVideos.first().shortId)
+                // Second collector receives replayed Success immediately with 0 extra listeners
+                repository.observeUserShorts("uid-1").test {
+                    assertEquals(success, awaitItem())
+                    cancelAndIgnoreRemainingEvents()
+                }
                 val firestoreError: FirebaseFirestoreException = mockk {
                     every { message } returns "Permission denied"
                 }
@@ -290,6 +313,8 @@ class VideoRepositoryTest {
                 assertEquals("Permission denied", error.message)
                 cancelAndIgnoreRemainingEvents()
             }
+            verify(exactly = 1) { orderedQuery.addSnapshotListener(any()) }
+            externalScope.advanceTimeBy(5_001L.milliseconds)
             verify(exactly = 1) { registration.remove() }
         }
 
@@ -314,65 +339,87 @@ class VideoRepositoryTest {
     }
 
     @Test
-    fun `deleteAllUserShorts deletes every Firestore doc and Storage object for uid`() = runTest {
-        val collection: CollectionReference = mockk()
-        val query: Query = mockk()
-        val doc1: DocumentReference = mockk()
-        val snap1: DocumentSnapshot = mockk {
-            every { id } returns "s1"
-            every { reference } returns doc1
+    fun `deleteAllUserShorts deletes every Firestore doc, Storage object, and evicts cache`() =
+        runTest(testDispatcher) {
+            val collection: CollectionReference = mockk()
+            val whereQuery: Query = mockk()
+            val orderedQuery: Query = mockk()
+            val registration: ListenerRegistration = mockk(relaxed = true)
+            val listenerSlot = slot<EventListener<QuerySnapshot>>()
+            val doc1: DocumentReference = mockk()
+            val snap1: DocumentSnapshot = mockk {
+                every { id } returns "s1"
+                every { reference } returns doc1
+            }
+            val querySnapshot: QuerySnapshot = mockk {
+                every { documents } returns listOf(snap1)
+            }
+            val rootRef: StorageReference = mockk()
+            val fileRef: StorageReference = mockk()
+            every { firestore.collection("shorts") } returns collection
+            every { collection.whereEqualTo("authorUid", "uid-1") } returns whereQuery
+            every {
+                whereQuery.orderBy(
+                    "createdAt",
+                    Query.Direction.DESCENDING
+                )
+            } returns orderedQuery
+            every { orderedQuery.addSnapshotListener(capture(listenerSlot)) } returns registration
+            every { whereQuery.get() } returns Tasks.forResult(querySnapshot)
+            every { doc1.delete() } returns Tasks.forResult(null)
+            every { storage.reference } returns rootRef
+            every { rootRef.child("shorts/uid-1/s1.mp4") } returns fileRef
+            every { fileRef.delete() } returns Tasks.forResult(null)
+            // Prime userShortsFlowCache
+            repository.observeUserShorts("uid-1").test {
+                assertEquals(UserShortsState.Loading, awaitItem())
+                cancelAndIgnoreRemainingEvents()
+            }
+            repository.deleteAllUserShorts("uid-1")
+            verify(exactly = 1) { doc1.delete() }
+            verify(exactly = 1) { fileRef.delete() }
+            // Re-observing after deleteAllUserShorts opens a fresh listener
+            repository.observeUserShorts("uid-1").test {
+                assertEquals(UserShortsState.Loading, awaitItem())
+                cancelAndIgnoreRemainingEvents()
+            }
+            verify(exactly = 2) { orderedQuery.addSnapshotListener(any()) }
         }
-        val querySnapshot: QuerySnapshot = mockk {
-            every { documents } returns listOf(snap1)
-        }
-        val rootRef: StorageReference = mockk()
-        val fileRef: StorageReference = mockk()
-        every { firestore.collection("shorts") } returns collection
-        every { collection.whereEqualTo("authorUid", "uid-1") } returns query
-        every { query.get() } returns Tasks.forResult(querySnapshot)
-        every { doc1.delete() } returns Tasks.forResult(null)
-        every { storage.reference } returns rootRef
-        every { rootRef.child("shorts/uid-1/s1.mp4") } returns fileRef
-        every { fileRef.delete() } returns Tasks.forResult(null)
-        repository.deleteAllUserShorts("uid-1")
-        verify(exactly = 1) { doc1.delete() }
-        verify(exactly = 1) { fileRef.delete() }
-    }
 
     @Test
-    fun `extractVideoDurationMs returns 0L when metadata is null and rethrows CancellationException`() = runTest {
-        val uri = Uri.parse("content://media/external/video/null-meta")
-        mockkConstructor(MediaMetadataRetriever::class)
-        every {
-            anyConstructed<MediaMetadataRetriever>().setDataSource(eq(context), eq(uri))
-        } returns Unit
-        every {
-            anyConstructed<MediaMetadataRetriever>().extractMetadata(
-                MediaMetadataRetriever.METADATA_KEY_DURATION
-            )
-        } returns null
-        every { anyConstructed<MediaMetadataRetriever>().release() } returns Unit
+    fun `extractVideoDurationMs returns 0L when metadata is null and rethrows CancellationException`() =
+        runTest {
+            val uri = Uri.parse("content://media/external/video/null-meta")
+            mockkConstructor(MediaMetadataRetriever::class)
+            every {
+                anyConstructed<MediaMetadataRetriever>().setDataSource(eq(context), eq(uri))
+            } returns Unit
+            every {
+                anyConstructed<MediaMetadataRetriever>().extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_DURATION
+                )
+            } returns null
+            every { anyConstructed<MediaMetadataRetriever>().release() } returns Unit
 
-        assertEquals(0L, repository.extractVideoDurationMs(uri))
+            assertEquals(0L, repository.extractVideoDurationMs(uri))
 
-        every {
-            anyConstructed<MediaMetadataRetriever>().setDataSource(eq(context), eq(uri))
-        } throws CancellationException("Cancelled")
+            every {
+                anyConstructed<MediaMetadataRetriever>().setDataSource(eq(context), eq(uri))
+            } throws CancellationException("Cancelled")
 
-        var caughtCancellation = false
-        try {
-            repository.extractVideoDurationMs(uri)
-        } catch (_: CancellationException) {
-            caughtCancellation = true
+            var caughtCancellation = false
+            try {
+                repository.extractVideoDurationMs(uri)
+            } catch (_: CancellationException) {
+                caughtCancellation = true
+            }
+            assertTrue(caughtCancellation)
         }
-        assertTrue(caughtCancellation)
-    }
 
     @Test
     fun `uploadShort uses fallback error message when exception message is null`() = runTest {
         val uri = Uri.parse("content://media/external/video/null-err")
         mockMetadataDuration(uri, "10000")
-
         val transformer: Transformer = mockk(relaxed = true)
         mockkConstructor(Transformer.Builder::class)
         every { anyConstructed<Transformer.Builder>().setLooper(any()) } answers { self as Transformer.Builder }
@@ -383,7 +430,6 @@ class VideoRepositoryTest {
         every {
             transformer.start(any(EditedMediaItem::class), any(String::class))
         } throws RuntimeException()
-
         repository.uploadShort(uri, "caption", UserProfile(uid = "u1")).test {
             assertEquals(UploadShortResponse.Compressing, awaitItem())
             val error = awaitItem() as UploadShortResponse.Error
@@ -393,65 +439,64 @@ class VideoRepositoryTest {
     }
 
     @Test
-    fun `uploadShort cancels Transformer when collector job is cancelled`() = runTest {
-        val uri = Uri.parse("content://media/external/video/cancel")
-        mockMetadataDuration(uri, "10000")
-
-        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val transformer: Transformer = mockk(relaxed = true)
-        mockkConstructor(Transformer.Builder::class)
-        every { anyConstructed<Transformer.Builder>().setLooper(any()) } answers { self as Transformer.Builder }
-        every { anyConstructed<Transformer.Builder>().setVideoMimeType(any()) } answers { self as Transformer.Builder }
-        every { anyConstructed<Transformer.Builder>().setAudioMimeType(any()) } answers { self as Transformer.Builder }
-        every { anyConstructed<Transformer.Builder>().addListener(any()) } answers { self as Transformer.Builder }
-        every { anyConstructed<Transformer.Builder>().build() } returns transformer
-        every {
-            transformer.start(any(EditedMediaItem::class), any(String::class))
-        } answers {
-            started.complete(Unit)
+    fun `uploadShort cancels Transformer when collector job is cancelled`() =
+        runTest(testDispatcher) {
+            val uri = Uri.parse("content://media/external/video/cancel")
+            mockMetadataDuration(uri, "10000")
+            val started = CompletableDeferred<Unit>()
+            val transformer: Transformer = mockk(relaxed = true)
+            mockkConstructor(Transformer.Builder::class)
+            every { anyConstructed<Transformer.Builder>().setLooper(any()) } answers { self as Transformer.Builder }
+            every { anyConstructed<Transformer.Builder>().setVideoMimeType(any()) } answers { self as Transformer.Builder }
+            every { anyConstructed<Transformer.Builder>().setAudioMimeType(any()) } answers { self as Transformer.Builder }
+            every { anyConstructed<Transformer.Builder>().addListener(any()) } answers { self as Transformer.Builder }
+            every { anyConstructed<Transformer.Builder>().build() } returns transformer
+            every {
+                transformer.start(any(EditedMediaItem::class), any(String::class))
+            } answers {
+                started.complete(Unit)
+            }
+            val job = launch {
+                repository.uploadShort(uri, "caption", UserProfile(uid = "u1")).collect {}
+            }
+            started.await()
+            job.cancel()
+            job.join()
+            ShadowLooper.idleMainLooper()
+            verify(exactly = 1) { transformer.cancel() }
         }
-
-        val job = launch {
-            repository.uploadShort(uri, "caption", UserProfile(uid = "u1")).collect {}
-        }
-        started.await()
-        job.cancel()
-        job.join()
-        org.robolectric.shadows.ShadowLooper.idleMainLooper()
-
-        verify(exactly = 1) { transformer.cancel() }
-    }
 
     @Test
-    fun `observeUserShorts handles null snapshot and null error message fallback`() = runTest {
-        val collection: CollectionReference = mockk()
-        val whereQuery: Query = mockk()
-        val orderedQuery: Query = mockk()
-        val registration: ListenerRegistration = mockk(relaxed = true)
-        val listenerSlot = slot<EventListener<QuerySnapshot>>()
-
-        every { firestore.collection("shorts") } returns collection
-        every { collection.whereEqualTo("authorUid", "uid-1") } returns whereQuery
-        every { whereQuery.orderBy("createdAt", Query.Direction.DESCENDING) } returns orderedQuery
-        every { orderedQuery.addSnapshotListener(capture(listenerSlot)) } returns registration
-
-        repository.observeUserShorts("uid-1").test {
-            assertEquals(UserShortsState.Loading, awaitItem())
-
-            listenerSlot.captured.onEvent(null, null)
-            val emptySuccess = awaitItem() as UserShortsState.Success
-            assertTrue(emptySuccess.shortVideos.isEmpty())
-
-            val nullMsgError: FirebaseFirestoreException = mockk {
-                every { message } returns null
+    fun `observeUserShorts handles null snapshot and null error message fallback`() =
+        runTest(testDispatcher) {
+            val collection: CollectionReference = mockk()
+            val whereQuery: Query = mockk()
+            val orderedQuery: Query = mockk()
+            val registration: ListenerRegistration = mockk(relaxed = true)
+            val listenerSlot = slot<EventListener<QuerySnapshot>>()
+            every { firestore.collection("shorts") } returns collection
+            every { collection.whereEqualTo("authorUid", "uid-1") } returns whereQuery
+            every {
+                whereQuery.orderBy(
+                    "createdAt",
+                    Query.Direction.DESCENDING
+                )
+            } returns orderedQuery
+            every { orderedQuery.addSnapshotListener(capture(listenerSlot)) } returns registration
+            repository.observeUserShorts("uid-1").test {
+                assertEquals(UserShortsState.Loading, awaitItem())
+                listenerSlot.captured.onEvent(null, null)
+                val emptySuccess = awaitItem() as UserShortsState.Success
+                assertTrue(emptySuccess.shortVideos.isEmpty())
+                val nullMsgError: FirebaseFirestoreException = mockk {
+                    every { message } returns null
+                }
+                listenerSlot.captured.onEvent(null, nullMsgError)
+                val error = awaitItem() as UserShortsState.Error
+                assertEquals("Failed to load Shorts.", error.message)
+                cancelAndIgnoreRemainingEvents()
             }
-            listenerSlot.captured.onEvent(null, nullMsgError)
-            val error = awaitItem() as UserShortsState.Error
-            assertEquals("Failed to load Shorts.", error.message)
-
-            cancelAndIgnoreRemainingEvents()
         }
-    }
 
     @Test
     fun `deleteShort rethrows non-not-found StorageException and Firestore exceptions`() = runTest {
@@ -459,18 +504,15 @@ class VideoRepositoryTest {
         val docRef: DocumentReference = mockk()
         val rootRef: StorageReference = mockk()
         val fileRef: StorageReference = mockk()
-
         every { firestore.collection("shorts") } returns collection
         every { collection.document("s1") } returns docRef
         every { docRef.delete() } returns Tasks.forResult(null)
         every { storage.reference } returns rootRef
         every { rootRef.child("shorts/uid-1/s1.mp4") } returns fileRef
-
         val unauthorizedStorageException: StorageException = mockk {
             every { errorCode } returns StorageException.ERROR_NOT_AUTHORIZED
         }
         every { fileRef.delete() } returns Tasks.forException(unauthorizedStorageException)
-
         var caughtStorageError = false
         try {
             repository.deleteShort(uid = "uid-1", shortId = "s1")
@@ -484,11 +526,9 @@ class VideoRepositoryTest {
     fun `deleteAllUserShorts rethrows exceptions when query fails`() = runTest {
         val collection: CollectionReference = mockk()
         val query: Query = mockk()
-
         every { firestore.collection("shorts") } returns collection
         every { collection.whereEqualTo("authorUid", "uid-1") } returns query
         every { query.get() } returns Tasks.forException(RuntimeException("Query failed"))
-
         var caughtQueryError = false
         try {
             repository.deleteAllUserShorts("uid-1")
@@ -510,6 +550,7 @@ class VideoRepositoryTest {
         } returns durationStr
         every { anyConstructed<MediaMetadataRetriever>().release() } returns Unit
     }
+
 
     private fun mockTransformerCompletion(bytesToWrite: Int) {
         val listenerSlot = slot<Transformer.Listener>()

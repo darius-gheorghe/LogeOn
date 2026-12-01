@@ -1,6 +1,9 @@
 package com.sapphyx.logeon.viewModelImpl.profile
 
 import android.net.Uri
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.cache.CacheDataSource
+import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
 import com.sapphyx.logeon.navigation.LogeOnDestinations
@@ -9,6 +12,7 @@ import com.sapphyx.logeon.viewModel.BaseViewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 
+@UnstableApi
 @HiltViewModel
 class ProfileScreenViewModel @Inject constructor(
     private val navigationManager: NavigationManager,
@@ -23,6 +27,10 @@ class ProfileScreenViewModel @Inject constructor(
         result: ProfileScreenResult
     ): ProfileScreenState {
         return when (result) {
+            is ProfileScreenResult.VideoCacheReady -> previousState.copy(
+                cacheDataSourceFactory = result.cacheDataSourceFactory
+            )
+
             is ProfileScreenResult.Loading -> previousState.copy(
                 isLoading = true,
                 loadError = null
@@ -39,6 +47,53 @@ class ProfileScreenViewModel @Inject constructor(
                 isLoading = false,
                 loadError = result.message
             )
+
+            is ProfileScreenResult.ShortsLoading -> previousState.copy(
+                isShortsLoading = true,
+                shortsLoadError = null
+            )
+
+            is ProfileScreenResult.ShortsLoaded -> previousState.copy(
+                isShortsLoading = false,
+                shortsLoadError = null,
+                userShorts = result.shortItems,
+                activeShort = previousState.activeShort?.let { current ->
+                    result.shortItems.find { it.shortVideo.shortId == current.shortId }?.shortVideo
+                }
+            )
+
+            is ProfileScreenResult.ShortsLoadError -> previousState.copy(
+                isShortsLoading = false,
+                shortsLoadError = result.message
+            )
+
+            is ProfileScreenResult.OpenShortPlayer -> previousState.copy(
+                activeShort = result.shortVideo
+            )
+
+            is ProfileScreenResult.CloseShortPlayer -> previousState.copy(
+                activeShort = null,
+                isDeletingShort = false
+            )
+
+            is ProfileScreenResult.DeletingShort -> previousState.copy(
+                isDeletingShort = true
+            )
+
+            is ProfileScreenResult.DeleteShortSuccess -> {
+                emitEffect(ProfileScreenEffect.ShowShortDeletedMessage)
+                previousState.copy(
+                    isDeletingShort = false,
+                    activeShort = null
+                )
+            }
+
+            is ProfileScreenResult.DeleteShortError -> {
+                emitEffect(ProfileScreenEffect.ShowErrorMessage(result.message))
+                previousState.copy(
+                    isDeletingShort = false
+                )
+            }
 
             is ProfileScreenResult.EditModeStarted -> {
                 val profile = previousState.profile ?: return previousState
@@ -159,11 +214,23 @@ class ProfileScreenViewModel @Inject constructor(
     }
 }
 
+data class ProfileShortItem(
+    val shortVideo: ShortVideo,
+    val formattedDuration: String
+)
+
+@UnstableApi
 data class ProfileScreenState(
     val isLoading: Boolean = true,
     val loadError: String? = null,
     val profile: UserProfile? = null,
     val age: Int? = null,
+    val userShorts: List<ProfileShortItem> = emptyList(),
+    val isShortsLoading: Boolean = true,
+    val shortsLoadError: String? = null,
+    val activeShort: ShortVideo? = null,
+    val isDeletingShort: Boolean = false,
+    val cacheDataSourceFactory: CacheDataSource.Factory? = null,
     val isEditing: Boolean = false,
     val isSaving: Boolean = false,
     val editUsername: String = "",
@@ -201,16 +268,33 @@ sealed interface ProfileScreenAction {
     ) : ProfileScreenAction
 
     data object SettingsClick : ProfileScreenAction
+    data class ShortClicked(val shortVideo: ShortVideo) : ProfileScreenAction
+    data object CloseShortPlayerClick : ProfileScreenAction
+    data class DeleteShortClick(val shortId: String) : ProfileScreenAction
 }
 
 sealed interface ProfileScreenEffect {
     data object ShowProfileUpdatedMessage : ProfileScreenEffect
+    data object ShowShortDeletedMessage : ProfileScreenEffect
+    data class ShowErrorMessage(val message: String) : ProfileScreenEffect
 }
 
+@UnstableApi
 sealed interface ProfileScreenResult {
+    data class VideoCacheReady(val cacheDataSourceFactory: CacheDataSource.Factory) :
+        ProfileScreenResult
+
     data object Loading : ProfileScreenResult
     data class ProfileLoaded(val profile: UserProfile, val age: Int?) : ProfileScreenResult
     data class LoadError(val message: String) : ProfileScreenResult
+    data object ShortsLoading : ProfileScreenResult
+    data class ShortsLoaded(val shortItems: List<ProfileShortItem>) : ProfileScreenResult
+    data class ShortsLoadError(val message: String) : ProfileScreenResult
+    data class OpenShortPlayer(val shortVideo: ShortVideo) : ProfileScreenResult
+    data object CloseShortPlayer : ProfileScreenResult
+    data object DeletingShort : ProfileScreenResult
+    data object DeleteShortSuccess : ProfileScreenResult
+    data class DeleteShortError(val message: String) : ProfileScreenResult
     data object EditModeStarted : ProfileScreenResult
     data object EditModeCancelled : ProfileScreenResult
     data class EditUsernameUpdated(val username: String) : ProfileScreenResult

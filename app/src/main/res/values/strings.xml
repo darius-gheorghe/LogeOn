@@ -92,6 +92,15 @@
     <string name="profile_add_photo_button">Add photo</string>
     <string name="profile_remove_photo_button">Remove</string>
 
+    <string name="profile_shorts_section_title">Shorts (%1$d)</string>
+    <string name="profile_shorts_empty">No Shorts yet. Tap + below to share your first clip!</string>
+    <string name="profile_play_short_cd">Play Short</string>
+    <string name="profile_close_short_cd">Close player</string>
+    <string name="profile_delete_short_cd">Delete Short</string>
+    <string name="profile_delete_short_dialog_title">Delete Short?</string>
+    <string name="profile_delete_short_dialog_message">This Short will be permanently removed.</string>
+    <string name="profile_delete_short_confirm">Delete</string>
+    <string name="profile_short_deleted_message">Short deleted</string>
 
     <!-- Settings Screen -->
     <string name="settings_screen_title">Settings</string>

@@ -29,6 +29,11 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.verify
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -38,12 +43,16 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import kotlin.time.Duration.Companion.milliseconds
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class UserRepositoryTest {
 
     private lateinit var context: Context
     private lateinit var contentResolver: ContentResolver
+    private lateinit var testDispatcher: TestDispatcher
+    private lateinit var externalScope: TestScope
     private lateinit var firestore: FirebaseFirestore
     private lateinit var storage: FirebaseStorage
     private lateinit var usernameValidator: UsernameValidator
@@ -56,6 +65,9 @@ class UserRepositoryTest {
     fun setUp() {
         context = mockk(relaxed = true)
         contentResolver = mockk(relaxed = true)
+        testDispatcher = StandardTestDispatcher()
+        externalScope = TestScope(testDispatcher)
+        externalScope = TestScope(testDispatcher)
         firestore = mockk(relaxed = true)
         storage = mockk(relaxed = true)
         usernameValidator = mockk()
@@ -70,6 +82,7 @@ class UserRepositoryTest {
 
         repository = UserRepository(
             context = context,
+            externalScope = externalScope,
             firestore = firestore,
             storage = storage,
             usernameValidator = usernameValidator
@@ -81,39 +94,79 @@ class UserRepositoryTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun `observeUserProfile emits Loading then Success when profile is onboarded`() = runTest {
-        val userDocRef: DocumentReference = mockk()
-        val registration: ListenerRegistration = mockk(relaxed = true)
-        val listenerSlot = slot<EventListener<DocumentSnapshot>>()
-        val profile = UserProfile(
-            uid = "uid-1",
-            email = "alex@example.com",
-            username = "alex",
-            country = "Romania",
-            onboardingCompleted = true
-        )
+    fun `observeUserProfile emits Loading then Success when profile is onboarded`() =
+        runTest(testDispatcher) {
+            val userDocRef: DocumentReference = mockk()
+            val registration: ListenerRegistration = mockk(relaxed = true)
+            val listenerSlot = slot<EventListener<DocumentSnapshot>>()
+            val profile = UserProfile(
+                uid = "uid-1",
+                email = "alex@example.com",
+                username = "alex",
+                country = "Romania",
+                onboardingCompleted = true
+            )
 
-        every { usersCollection.document("uid-1") } returns userDocRef
-        every { userDocRef.addSnapshotListener(capture(listenerSlot)) } returns registration
+            every { usersCollection.document("uid-1") } returns userDocRef
+            every { userDocRef.addSnapshotListener(capture(listenerSlot)) } returns registration
 
-        repository.observeUserProfile("uid-1").test {
-            assertEquals(UserProfileState.Loading, awaitItem())
+            repository.observeUserProfile("uid-1").test {
+                assertEquals(UserProfileState.Loading, awaitItem())
 
-            val snapshot: DocumentSnapshot = mockk {
-                every { toObject(UserProfile::class.java) } returns profile
+                val snapshot: DocumentSnapshot = mockk {
+                    every { toObject(UserProfile::class.java) } returns profile
+                }
+                listenerSlot.captured.onEvent(snapshot, null)
+
+                assertEquals(UserProfileState.Success(profile), awaitItem())
+                cancelAndIgnoreRemainingEvents()
             }
-            listenerSlot.captured.onEvent(snapshot, null)
 
-            assertEquals(UserProfileState.Success(profile), awaitItem())
-            cancelAndIgnoreRemainingEvents()
+            externalScope.advanceTimeBy(5_001L.milliseconds)
+            verify(exactly = 1) { registration.remove() }
         }
 
-        verify(exactly = 1) { registration.remove() }
-    }
+    @Test
+    fun `observeUserProfile reuses cached SharedFlow listener across concurrent collectors`() =
+        runTest(testDispatcher) {
+            val userDocRef: DocumentReference = mockk()
+            val registration: ListenerRegistration = mockk(relaxed = true)
+            val listenerSlot = slot<EventListener<DocumentSnapshot>>()
+            val profile = UserProfile(
+                uid = "uid-1",
+                email = "alex@example.com",
+                username = "alex",
+                country = "Romania",
+                onboardingCompleted = true
+            )
+
+            every { usersCollection.document("uid-1") } returns userDocRef
+            every { userDocRef.addSnapshotListener(capture(listenerSlot)) } returns registration
+
+            repository.observeUserProfile("uid-1").test {
+                assertEquals(UserProfileState.Loading, awaitItem())
+
+                val snapshot: DocumentSnapshot = mockk {
+                    every { toObject(UserProfile::class.java) } returns profile
+                }
+                listenerSlot.captured.onEvent(snapshot, null)
+                assertEquals(UserProfileState.Success(profile), awaitItem())
+
+                // Second collector gets replayed Success immediately with zero extra snapshot listeners
+                repository.observeUserProfile("uid-1").test {
+                    assertEquals(UserProfileState.Success(profile), awaitItem())
+                    cancelAndIgnoreRemainingEvents()
+                }
+
+                cancelAndIgnoreRemainingEvents()
+            }
+
+            verify(exactly = 1) { userDocRef.addSnapshotListener(any()) }
+        }
 
     @Test
     fun `observeUserProfile emits NotFound when profile is null or onboardingCompleted is false`() =
-        runTest {
+        runTest(testDispatcher) {
             val userDocRef: DocumentReference = mockk()
             val registration: ListenerRegistration = mockk(relaxed = true)
             val listenerSlot = slot<EventListener<DocumentSnapshot>>()
@@ -138,26 +191,27 @@ class UserRepositoryTest {
         }
 
     @Test
-    fun `observeUserProfile emits Error when snapshot listener fails`() = runTest {
-        val userDocRef: DocumentReference = mockk()
-        val registration: ListenerRegistration = mockk(relaxed = true)
-        val listenerSlot = slot<EventListener<DocumentSnapshot>>()
-        val firestoreException: FirebaseFirestoreException = mockk {
-            every { message } returns "Permission denied"
+    fun `observeUserProfile emits Error when snapshot listener fails`() =
+        runTest(testDispatcher) {
+            val userDocRef: DocumentReference = mockk()
+            val registration: ListenerRegistration = mockk(relaxed = true)
+            val listenerSlot = slot<EventListener<DocumentSnapshot>>()
+            val firestoreException: FirebaseFirestoreException = mockk {
+                every { message } returns "Permission denied"
+            }
+
+            every { usersCollection.document("uid-1") } returns userDocRef
+            every { userDocRef.addSnapshotListener(capture(listenerSlot)) } returns registration
+
+            repository.observeUserProfile("uid-1").test {
+                assertEquals(UserProfileState.Loading, awaitItem())
+
+                listenerSlot.captured.onEvent(null, firestoreException)
+                assertEquals(UserProfileState.Error("Permission denied"), awaitItem())
+
+                cancelAndIgnoreRemainingEvents()
+            }
         }
-
-        every { usersCollection.document("uid-1") } returns userDocRef
-        every { userDocRef.addSnapshotListener(capture(listenerSlot)) } returns registration
-
-        repository.observeUserProfile("uid-1").test {
-            assertEquals(UserProfileState.Loading, awaitItem())
-
-            listenerSlot.captured.onEvent(null, firestoreException)
-            assertEquals(UserProfileState.Error("Permission denied"), awaitItem())
-
-            cancelAndIgnoreRemainingEvents()
-        }
-    }
 
     // -------------------------------------------------------------------------
     // checkUsernameAvailable
@@ -182,9 +236,7 @@ class UserRepositoryTest {
         every { usernameValidator("Alex") } returns UsernameValidationResult.CORRECT
         every { usernamesCollection.document("alex") } returns usernameDocRef
         every { usernameDocRef.get() } returns Tasks.forResult(snapshot)
-
         val result = repository.checkUsernameAvailable("Alex")
-
         assertEquals(UsernameValidationResult.ALREADY_TAKEN, result)
     }
 
@@ -192,13 +244,10 @@ class UserRepositoryTest {
     fun `checkUsernameAvailable returns CORRECT when username document does not exist`() = runTest {
         val usernameDocRef: DocumentReference = mockk()
         val snapshot: DocumentSnapshot = mockk { every { exists() } returns false }
-
         every { usernameValidator("alex_new") } returns UsernameValidationResult.CORRECT
         every { usernamesCollection.document("alex_new") } returns usernameDocRef
         every { usernameDocRef.get() } returns Tasks.forResult(snapshot)
-
         val result = repository.checkUsernameAvailable("alex_new")
-
         assertEquals(UsernameValidationResult.CORRECT, result)
     }
 
@@ -209,7 +258,6 @@ class UserRepositoryTest {
     @Test
     fun `completeOnboarding emits validation errors before touching Firestore`() = runTest {
         every { usernameValidator("") } returns UsernameValidationResult.EMPTY
-
         repository.completeOnboarding(
             uid = "uid-1",
             email = "alex@example.com",
@@ -225,7 +273,6 @@ class UserRepositoryTest {
             )
             awaitComplete()
         }
-
         every { usernameValidator("alex") } returns UsernameValidationResult.CORRECT
         repository.completeOnboarding(
             uid = "uid-1",
@@ -239,7 +286,6 @@ class UserRepositoryTest {
             assertEquals(OnboardingResponse.DateOfBirthRequired, awaitItem())
             awaitComplete()
         }
-
         repository.completeOnboarding(
             uid = "uid-1",
             email = "alex@example.com",
@@ -262,7 +308,6 @@ class UserRepositoryTest {
             val transaction: Transaction = mockk(relaxed = true)
             val existingSnapshot: DocumentSnapshot = mockk { every { exists() } returns false }
             val functionSlot = slot<Transaction.Function<Any?>>()
-
             every { usernameValidator("Alex") } returns UsernameValidationResult.CORRECT
             every { usernamesCollection.document("alex") } returns usernameDocRef
             every { usersCollection.document("uid-1") } returns userDocRef
@@ -271,7 +316,6 @@ class UserRepositoryTest {
                 functionSlot.captured.apply(transaction)
                 Tasks.forResult(null)
             }
-
             repository.completeOnboarding(
                 uid = "uid-1",
                 email = "alex@example.com",
@@ -285,7 +329,6 @@ class UserRepositoryTest {
                 assertEquals(OnboardingResponse.Success, awaitItem())
                 awaitComplete()
             }
-
             verify(exactly = 1) { transaction.set(usernameDocRef, mapOf("uid" to "uid-1")) }
             verify(exactly = 1) {
                 transaction.set(
@@ -316,14 +359,12 @@ class UserRepositoryTest {
         val photoRef: StorageReference = mockk()
         val uploadTask: UploadTask = mockk()
         val taskSnapshot: UploadTask.TaskSnapshot = mockk()
-
         val bitmap = Bitmap.createBitmap(800, 600, Bitmap.Config.ARGB_8888)
         val rawBytes = ByteArrayOutputStream().use { out ->
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             out.toByteArray()
         }
         bitmap.recycle()
-
         every { contentResolver.openInputStream(imageUri) } answers {
             ByteArrayInputStream(rawBytes)
         }
@@ -335,9 +376,7 @@ class UserRepositoryTest {
         every { uploadTask.exception } returns null
         every { uploadTask.result } returns taskSnapshot
         every { photoRef.downloadUrl } returns Tasks.forResult(downloadUri)
-
         val url = repository.uploadProfilePhoto("uid-1", imageUri)
-
         assertEquals("https://googleapis.com", url)
         verify(exactly = 1) { photoRef.putBytes(match { it.isNotEmpty() }, any()) }
     }
@@ -384,7 +423,6 @@ class UserRepositoryTest {
             val transaction: Transaction = mockk(relaxed = true)
             val existingSnapshot: DocumentSnapshot = mockk { every { exists() } returns false }
             val functionSlot = slot<Transaction.Function<Any?>>()
-
             every { usernameValidator("Alex_New") } returns UsernameValidationResult.CORRECT
             every { usernamesCollection.document("alex_new") } returns newUsernameDocRef
             every { usernamesCollection.document("alex") } returns oldUsernameDocRef
@@ -394,7 +432,6 @@ class UserRepositoryTest {
                 functionSlot.captured.apply(transaction)
                 Tasks.forResult(null)
             }
-
             repository.updateUserProfile(
                 uid = "uid-1",
                 oldUsername = "alex",
@@ -408,7 +445,6 @@ class UserRepositoryTest {
                 assertEquals(UpdateProfileResponse.Success, awaitItem())
                 awaitComplete()
             }
-
             verify(exactly = 1) { transaction.set(newUsernameDocRef, mapOf("uid" to "uid-1")) }
             verify(exactly = 1) { transaction.delete(oldUsernameDocRef) }
             verify(exactly = 1) {
@@ -430,28 +466,40 @@ class UserRepositoryTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun `deleteUserData deletes username doc, user doc, and profile photo`() = runTest {
-        val userDocRef: DocumentReference = mockk()
-        val usernameDocRef: DocumentReference = mockk()
-        val photoRef: StorageReference = mockk()
-        val transaction: Transaction = mockk(relaxed = true)
-        val functionSlot = slot<Transaction.Function<Any?>>()
-
-        every { usersCollection.document("uid-1") } returns userDocRef
-        every { usernamesCollection.document("alex") } returns usernameDocRef
-        every { storageRootRef.child("profile_photos/uid-1/avatar.jpg") } returns photoRef
-        every { photoRef.delete() } returns Tasks.forResult(null)
-        every { firestore.runTransaction(capture(functionSlot)) } answers {
-            functionSlot.captured.apply(transaction)
-            Tasks.forResult(null)
+    fun `deleteUserData deletes username doc, user doc, profile photo, and evicts profile cache`() =
+        runTest(testDispatcher) {
+            val userDocRef: DocumentReference = mockk()
+            val usernameDocRef: DocumentReference = mockk()
+            val photoRef: StorageReference = mockk()
+            val registration: ListenerRegistration = mockk(relaxed = true)
+            val listenerSlot = slot<EventListener<DocumentSnapshot>>()
+            val transaction: Transaction = mockk(relaxed = true)
+            val functionSlot = slot<Transaction.Function<Any?>>()
+            every { usersCollection.document("uid-1") } returns userDocRef
+            every { userDocRef.addSnapshotListener(capture(listenerSlot)) } returns registration
+            every { usernamesCollection.document("alex") } returns usernameDocRef
+            every { storageRootRef.child("profile_photos/uid-1/avatar.jpg") } returns photoRef
+            every { photoRef.delete() } returns Tasks.forResult(null)
+            every { firestore.runTransaction(capture(functionSlot)) } answers {
+                functionSlot.captured.apply(transaction)
+                Tasks.forResult(null)
+            }
+            // Prime profileFlowCache
+            repository.observeUserProfile("uid-1").test {
+                assertEquals(UserProfileState.Loading, awaitItem())
+                cancelAndIgnoreRemainingEvents()
+            }
+            repository.deleteUserData(uid = "uid-1", username = "Alex")
+            verify(exactly = 1) { transaction.delete(usernameDocRef) }
+            verify(exactly = 1) { transaction.delete(userDocRef) }
+            verify(exactly = 1) { photoRef.delete() }
+            // Re-observing after deleteUserData creates a fresh listener rather than serving evicted entry
+            repository.observeUserProfile("uid-1").test {
+                assertEquals(UserProfileState.Loading, awaitItem())
+                cancelAndIgnoreRemainingEvents()
+            }
+            verify(exactly = 2) { userDocRef.addSnapshotListener(any()) }
         }
-
-        repository.deleteUserData(uid = "uid-1", username = "Alex")
-
-        verify(exactly = 1) { transaction.delete(usernameDocRef) }
-        verify(exactly = 1) { transaction.delete(userDocRef) }
-        verify(exactly = 1) { photoRef.delete() }
-    }
 
     // -------------------------------------------------------------------------
     // Additional edge-case & branch coverage tests
@@ -460,13 +508,10 @@ class UserRepositoryTest {
     @Test
     fun `checkUsernameAvailable falls back to CORRECT when Firestore throws`() = runTest {
         val usernameDocRef: DocumentReference = mockk()
-
         every { usernameValidator("alex") } returns UsernameValidationResult.CORRECT
         every { usernamesCollection.document("alex") } returns usernameDocRef
         every { usernameDocRef.get() } returns Tasks.forException(RuntimeException("Network error"))
-
         val result = repository.checkUsernameAvailable("alex")
-
         assertEquals(UsernameValidationResult.CORRECT, result)
     }
 
@@ -478,7 +523,6 @@ class UserRepositoryTest {
             val transaction: Transaction = mockk(relaxed = true)
             val takenSnapshot: DocumentSnapshot = mockk { every { exists() } returns true }
             val functionSlot = slot<Transaction.Function<Any?>>()
-
             every { usernameValidator("Alex") } returns UsernameValidationResult.CORRECT
             every { usernamesCollection.document("alex") } returns usernameDocRef
             every { usersCollection.document("uid-1") } returns userDocRef
@@ -487,7 +531,6 @@ class UserRepositoryTest {
                 functionSlot.captured.apply(transaction)
                 Tasks.forResult(null)
             }
-
             repository.completeOnboarding(
                 uid = "uid-1",
                 email = "alex@example.com",
@@ -504,11 +547,9 @@ class UserRepositoryTest {
                 )
                 awaitComplete()
             }
-
             every { firestore.runTransaction<Any?>(any()) } returns Tasks.forException(
                 RuntimeException("Write failed")
             )
-
             repository.completeOnboarding(
                 uid = "uid-1",
                 email = "alex@example.com",
@@ -533,15 +574,12 @@ class UserRepositoryTest {
             val photoRef: StorageReference = mockk()
             val uploadTask: UploadTask = mockk()
             val taskSnapshot: UploadTask.TaskSnapshot = mockk()
-
-            // Small 200x200 image hits the `side <= AVATAR_MAX_DIMENSION_PX` branch
             val bitmap = Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)
             val rawBytes = ByteArrayOutputStream().use { out ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
                 out.toByteArray()
             }
             bitmap.recycle()
-
             every { contentResolver.openInputStream(smallUri) } answers {
                 ByteArrayInputStream(rawBytes)
             }
@@ -553,11 +591,8 @@ class UserRepositoryTest {
             every { uploadTask.exception } returns null
             every { uploadTask.result } returns taskSnapshot
             every { photoRef.downloadUrl } returns Tasks.forResult(downloadUri)
-
             val url = repository.uploadProfilePhoto("uid-1", smallUri)
             assertEquals("https://googleapis.com", url)
-
-            // Null stream hits the decode failure branch
             every { contentResolver.openInputStream(invalidUri) } returns null
             var thrown: Throwable? = null
             try {
@@ -571,17 +606,14 @@ class UserRepositoryTest {
     @Test
     fun `deleteProfilePhoto rethrows generic Exception`() = runTest {
         val photoRef: StorageReference = mockk()
-
         every { storageRootRef.child("profile_photos/uid-1/avatar.jpg") } returns photoRef
         every { photoRef.delete() } returns Tasks.forException(RuntimeException("Storage unavailable"))
-
         var thrown: Throwable? = null
         try {
             repository.deleteProfilePhoto("uid-1")
         } catch (e: Throwable) {
             thrown = e
         }
-
         assertTrue(thrown is RuntimeException)
     }
 
@@ -589,7 +621,6 @@ class UserRepositoryTest {
     fun `updateUserProfile covers validation errors, unchanged username, conflict, and generic Error`() =
         runTest {
             every { usernameValidator("x") } returns UsernameValidationResult.TOO_SHORT
-
             repository.updateUserProfile(
                 uid = "uid-1",
                 oldUsername = "alex",
@@ -605,9 +636,7 @@ class UserRepositoryTest {
                 )
                 awaitComplete()
             }
-
             every { usernameValidator("alex") } returns UsernameValidationResult.CORRECT
-
             repository.updateUserProfile(
                 uid = "uid-1",
                 oldUsername = "alex",
@@ -620,18 +649,14 @@ class UserRepositoryTest {
                 assertEquals(UpdateProfileResponse.CountryRequired, awaitItem())
                 awaitComplete()
             }
-
-            // Unchanged username path (skips username collection read/set/delete)
             val userDocRef: DocumentReference = mockk()
             val transaction: Transaction = mockk(relaxed = true)
             val functionSlot = slot<Transaction.Function<Any?>>()
-
             every { usersCollection.document("uid-1") } returns userDocRef
             every { firestore.runTransaction(capture(functionSlot)) } answers {
                 functionSlot.captured.apply(transaction)
                 Tasks.forResult(null)
             }
-
             repository.updateUserProfile(
                 uid = "uid-1",
                 oldUsername = "alex",
@@ -645,12 +670,9 @@ class UserRepositoryTest {
                 assertEquals(UpdateProfileResponse.Success, awaitItem())
                 awaitComplete()
             }
-
-            // Generic error path
             every { firestore.runTransaction<Any?>(any()) } returns Tasks.forException(
                 RuntimeException("Update timeout")
             )
-
             repository.updateUserProfile(
                 uid = "uid-1",
                 oldUsername = "alex",
@@ -673,7 +695,6 @@ class UserRepositoryTest {
             val photoRef: StorageReference = mockk()
             val transaction: Transaction = mockk(relaxed = true)
             val functionSlot = slot<Transaction.Function<Any?>>()
-
             every { usersCollection.document("uid-1") } returns userDocRef
             every { storageRootRef.child("profile_photos/uid-1/avatar.jpg") } returns photoRef
             every { photoRef.delete() } returns Tasks.forResult(null)
@@ -681,17 +702,13 @@ class UserRepositoryTest {
                 functionSlot.captured.apply(transaction)
                 Tasks.forResult(null)
             }
-
             repository.deleteUserData(uid = "uid-1", username = "   ")
-
             verify(exactly = 0) { usernamesCollection.document(any()) }
             verify(exactly = 1) { transaction.delete(userDocRef) }
             verify(exactly = 1) { photoRef.delete() }
-
             every { firestore.runTransaction<Any?>(any()) } returns Tasks.forException(
                 RuntimeException("Delete failed")
             )
-
             var thrown: Throwable? = null
             try {
                 repository.deleteUserData(uid = "uid-1", username = "alex")

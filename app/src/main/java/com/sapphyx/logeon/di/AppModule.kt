@@ -1,6 +1,13 @@
 package com.sapphyx.logeon.di
 
 import android.content.Context
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.storage.FirebaseStorage
@@ -17,6 +24,7 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import java.io.File
 import javax.inject.Singleton
 
 @Module
@@ -71,4 +79,30 @@ class AppModule {
     @Provides
     @Singleton
     fun provideFirebaseStorage(): FirebaseStorage = FirebaseStorage.getInstance()
+
+    @OptIn(UnstableApi::class)
+    @Provides
+    @Singleton
+    fun provideVideoSimpleCache(
+        @ApplicationContext appContext: Context
+    ): SimpleCache {
+        val cacheDir = File(appContext.cacheDir, "media3_video_cache")
+        val evictor = LeastRecentlyUsedCacheEvictor(150L * 1024L * 1024L)
+        val databaseProvider = StandaloneDatabaseProvider(appContext)
+        return SimpleCache(cacheDir, evictor, databaseProvider)
+    }
+
+    @OptIn(UnstableApi::class)
+    @Provides
+    @Singleton
+    fun provideCacheDataSourceFactory(
+        simpleCache: SimpleCache
+    ): CacheDataSource.Factory {
+        val upstreamFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+        return CacheDataSource.Factory()
+            .setCache(simpleCache)
+            .setUpstreamDataSourceFactory(upstreamFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
 }

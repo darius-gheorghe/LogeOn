@@ -1,17 +1,22 @@
 package com.sapphyx.logeon.test.viewModelImpl.profile
 
 import android.net.Uri
+import androidx.media3.datasource.cache.CacheDataSource
 import app.cash.turbine.test
 import com.google.firebase.auth.FirebaseUser
+import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
 import com.sapphyx.logeon.data.repository.AuthenticationRepository
 import com.sapphyx.logeon.data.repository.UpdateProfileResponse
 import com.sapphyx.logeon.data.repository.UserProfileState
 import com.sapphyx.logeon.data.repository.UserRepository
+import com.sapphyx.logeon.data.repository.UserShortsState
+import com.sapphyx.logeon.data.repository.VideoRepository
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenAction
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenInteractor
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenResult
+import com.sapphyx.logeon.viewModelImpl.profile.ProfileShortItem
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -19,9 +24,11 @@ import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -36,13 +43,18 @@ class ProfileScreenInteractorTest {
 
     private lateinit var authRepository: AuthenticationRepository
     private lateinit var userRepository: UserRepository
+    private lateinit var videoRepository: VideoRepository
+    private lateinit var cacheDataSourceFactory: CacheDataSource.Factory
     private lateinit var interactor: ProfileScreenInteractor
 
     @Before
     fun setUp() {
         authRepository = mockk()
         userRepository = mockk()
-        interactor = ProfileScreenInteractor(authRepository, userRepository)
+        videoRepository = mockk()
+        cacheDataSourceFactory = mockk(relaxed = true)
+        every { videoRepository.cacheDataSourceFactory } returns cacheDataSourceFactory
+        interactor = ProfileScreenInteractor(authRepository, userRepository, videoRepository)
     }
 
     private fun utcMillis(year: Int, monthZeroBased: Int, day: Int): Long =
@@ -62,7 +74,7 @@ class ProfileScreenInteractorTest {
     }
 
     @Test
-    fun `initResults maps UserProfileState and calculates exact age before and after birthday`() =
+    fun `initResults emits VideoCacheReady, maps UserProfileState and UserShortsState, and calculates exact age`() =
         runTest {
             val mockUser: FirebaseUser = mockk { every { uid } returns "uid-1" }
             val birthMillis = utcMillis(2000, Calendar.JUNE, 15)
@@ -74,61 +86,78 @@ class ProfileScreenInteractorTest {
                 country = "Romania",
                 dateOfBirthMillis = birthMillis
             )
+            val short1 = ShortVideo(shortId = "s1", authorUid = "uid-1", durationMs = 15_000L)
 
             every { authRepository.currentUser } returns mockUser
             every { userRepository.observeUserProfile("uid-1") } returns flowOf(
                 UserProfileState.Loading,
                 UserProfileState.Success(profile)
             )
+            every { videoRepository.observeUserShorts("uid-1") } returns flowOf(
+                UserShortsState.Loading,
+                UserShortsState.Success(listOf(short1))
+            )
+            every { videoRepository.formatDurationSeconds(15_000L) } returns "0:15"
 
             // One month before 26th birthday -> should still be 25
             interactor.currentTimeMillisProvider = { utcMillis(2026, Calendar.MAY, 15) }
-            interactor.initResults().test {
-                assertEquals(ProfileScreenResult.Loading, awaitItem())
-                assertEquals(
-                    ProfileScreenResult.ProfileLoaded(profile = profile, age = 25),
-                    awaitItem()
+            val resultsBeforeMonth = interactor.initResults().toList()
+            assertTrue(
+                resultsBeforeMonth.contains(
+                    ProfileScreenResult.VideoCacheReady(cacheDataSourceFactory)
                 )
-                awaitComplete()
-            }
+            )
+            assertTrue(resultsBeforeMonth.contains(ProfileScreenResult.Loading))
+            assertTrue(
+                resultsBeforeMonth.contains(
+                    ProfileScreenResult.ProfileLoaded(profile = profile, age = 25)
+                )
+            )
+            assertTrue(resultsBeforeMonth.contains(ProfileScreenResult.ShortsLoading))
+            assertTrue(
+                resultsBeforeMonth.contains(
+                    ProfileScreenResult.ShortsLoaded(
+                        listOf(ProfileShortItem(shortVideo = short1, formattedDuration = "0:15"))
+                    )
+                )
+            )
 
             // One day before 26th birthday -> should still be 25
             interactor.currentTimeMillisProvider = { utcMillis(2026, Calendar.JUNE, 14) }
-            interactor.initResults().test {
-                assertEquals(ProfileScreenResult.Loading, awaitItem())
-                assertEquals(
-                    ProfileScreenResult.ProfileLoaded(profile = profile, age = 25),
-                    awaitItem()
+            val resultsBeforeDay = interactor.initResults().toList()
+            assertTrue(
+                resultsBeforeDay.contains(
+                    ProfileScreenResult.ProfileLoaded(profile = profile, age = 25)
                 )
-                awaitComplete()
-            }
+            )
 
             // On 26th birthday -> should be 26
             interactor.currentTimeMillisProvider = { utcMillis(2026, Calendar.JUNE, 15) }
-            interactor.initResults().test {
-                assertEquals(ProfileScreenResult.Loading, awaitItem())
-                assertEquals(
-                    ProfileScreenResult.ProfileLoaded(profile = profile, age = 26),
-                    awaitItem()
+            val resultsOnBirthday = interactor.initResults().toList()
+            assertTrue(
+                resultsOnBirthday.contains(
+                    ProfileScreenResult.ProfileLoaded(profile = profile, age = 26)
                 )
-                awaitComplete()
-            }
+            )
         }
 
     @Test
-    fun `initResults maps NotFound and Error states properly`() = runTest {
+    fun `initResults maps NotFound, Profile Error, and Shorts Error states properly`() = runTest {
         val mockUser: FirebaseUser = mockk { every { uid } returns "uid-1" }
         every { authRepository.currentUser } returns mockUser
         every { userRepository.observeUserProfile("uid-1") } returns flowOf(
             UserProfileState.NotFound,
             UserProfileState.Error("Network error")
         )
+        every { videoRepository.observeUserShorts("uid-1") } returns flowOf(
+            UserShortsState.Error("Shorts failed")
+        )
 
-        interactor.initResults().test {
-            assertEquals(ProfileScreenResult.LoadError("Profile not found."), awaitItem())
-            assertEquals(ProfileScreenResult.LoadError("Network error"), awaitItem())
-            awaitComplete()
-        }
+        val results = interactor.initResults().toList()
+        assertTrue(results.contains(ProfileScreenResult.VideoCacheReady(cacheDataSourceFactory)))
+        assertTrue(results.contains(ProfileScreenResult.LoadError("Profile not found.")))
+        assertTrue(results.contains(ProfileScreenResult.LoadError("Network error")))
+        assertTrue(results.contains(ProfileScreenResult.ShortsLoadError("Shorts failed")))
     }
 
     @Test
@@ -226,7 +255,6 @@ class ProfileScreenInteractorTest {
             val mockUser: FirebaseUser = mockk { every { uid } returns "uid-1" }
             val photoUri = Uri.parse("content://media/external/images/media/1")
             val uploadedUrl = "https://googleapis.com"
-
             every { authRepository.currentUser } returns mockUser
             coEvery { userRepository.uploadProfilePhoto("uid-1", photoUri) } returns uploadedUrl
             every {
@@ -240,7 +268,6 @@ class ProfileScreenInteractorTest {
                     photoUrl = uploadedUrl
                 )
             } returns flowOf(UpdateProfileResponse.Success)
-
             interactor.actionToResult(
                 ProfileScreenAction.SaveProfileClick(
                     oldUsername = "alex",
@@ -390,8 +417,9 @@ class ProfileScreenInteractorTest {
     }
 
     @Test
-    fun `simple UI actions map to expected results`() = runTest {
+    fun `simple UI actions and Shorts player actions map to expected results`() = runTest {
         val photoUri = Uri.parse("content://media/external/images/media/42")
+        val shortVideo = ShortVideo(shortId = "s1", authorUid = "uid-1")
         interactor.actionToResult(ProfileScreenAction.EditClick).test {
             assertEquals(ProfileScreenResult.EditModeStarted, awaitItem())
             awaitComplete()
@@ -423,7 +451,63 @@ class ProfileScreenInteractorTest {
             assertEquals(ProfileScreenResult.EditPhotoRemoved, awaitItem())
             awaitComplete()
         }
+        interactor.actionToResult(ProfileScreenAction.ShortClicked(shortVideo)).test {
+            assertEquals(ProfileScreenResult.OpenShortPlayer(shortVideo), awaitItem())
+            awaitComplete()
+        }
+        interactor.actionToResult(ProfileScreenAction.CloseShortPlayerClick).test {
+            assertEquals(ProfileScreenResult.CloseShortPlayer, awaitItem())
+            awaitComplete()
+        }
     }
+
+    @Test
+    fun `DeleteShortClick covers success, null user, custom error message, and null error message`() =
+        runTest {
+            val mockUser: FirebaseUser = mockk { every { uid } returns "uid-1" }
+            every { authRepository.currentUser } returns mockUser
+            coEvery { videoRepository.deleteShort(uid = "uid-1", shortId = "s1") } returns Unit
+            interactor.actionToResult(ProfileScreenAction.DeleteShortClick("s1")).test {
+                assertEquals(ProfileScreenResult.DeletingShort, awaitItem())
+                assertEquals(ProfileScreenResult.DeleteShortSuccess, awaitItem())
+                awaitComplete()
+            }
+            coVerify(exactly = 1) { videoRepository.deleteShort(uid = "uid-1", shortId = "s1") }
+            // Null currentUser branch
+            every { authRepository.currentUser } returns null
+            interactor.actionToResult(ProfileScreenAction.DeleteShortClick("s1")).test {
+                assertEquals(
+                    ProfileScreenResult.DeleteShortError("User session expired."),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            // Custom exception message branch
+            every { authRepository.currentUser } returns mockUser
+            coEvery {
+                videoRepository.deleteShort(uid = "uid-1", shortId = "s2")
+            } throws RuntimeException("Permission denied")
+            interactor.actionToResult(ProfileScreenAction.DeleteShortClick("s2")).test {
+                assertEquals(ProfileScreenResult.DeletingShort, awaitItem())
+                assertEquals(
+                    ProfileScreenResult.DeleteShortError("Permission denied"),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            // Null exception message fallback branch
+            coEvery {
+                videoRepository.deleteShort(uid = "uid-1", shortId = "s3")
+            } throws RuntimeException()
+            interactor.actionToResult(ProfileScreenAction.DeleteShortClick("s3")).test {
+                assertEquals(ProfileScreenResult.DeletingShort, awaitItem())
+                assertEquals(
+                    ProfileScreenResult.DeleteShortError("Failed to delete Short."),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+        }
 
     @Test
     fun `initResults sets age to null when dateOfBirthMillis is zero or negative`() = runTest {
@@ -440,13 +524,16 @@ class ProfileScreenInteractorTest {
         every { userRepository.observeUserProfile("uid-1") } returns flowOf(
             UserProfileState.Success(profile)
         )
-        interactor.initResults().test {
-            assertEquals(
-                ProfileScreenResult.ProfileLoaded(profile = profile, age = null),
-                awaitItem()
+        every { videoRepository.observeUserShorts("uid-1") } returns flowOf()
+        val results = interactor.initResults().toList()
+        assertTrue(
+            results.contains(
+                ProfileScreenResult.ProfileLoaded(
+                    profile = profile,
+                    age = null
+                )
             )
-            awaitComplete()
-        }
+        )
     }
 
     @Test
@@ -465,11 +552,10 @@ class ProfileScreenInteractorTest {
         every { userRepository.observeUserProfile("uid-1") } returns flowOf(
             UserProfileState.Success(profile)
         )
+        every { videoRepository.observeUserShorts("uid-1") } returns flowOf()
         interactor.currentTimeMillisProvider = { utcMillis(2026, Calendar.NOVEMBER, 28) }
-        interactor.initResults().test {
-            assertEquals(ProfileScreenResult.ProfileLoaded(profile = profile, age = 0), awaitItem())
-            awaitComplete()
-        }
+        val results = interactor.initResults().toList()
+        assertTrue(results.contains(ProfileScreenResult.ProfileLoaded(profile = profile, age = 0)))
     }
 
     @Test

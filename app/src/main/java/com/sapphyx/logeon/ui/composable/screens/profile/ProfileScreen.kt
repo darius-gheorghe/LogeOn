@@ -1,33 +1,46 @@
 package com.sapphyx.logeon.ui.composable.screens.profile
 
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Cake
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -50,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +72,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -66,10 +82,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.request.videoFrameMillis
 import com.sapphyx.logeon.R
+import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
 import com.sapphyx.logeon.ui.composable.baseScreen.BaseScreen
 import com.sapphyx.logeon.ui.util.toErrorMessage
@@ -77,13 +107,15 @@ import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenAction
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenEffect
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenState
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenViewModel
+import com.sapphyx.logeon.viewModelImpl.profile.ProfileShortItem
 import kotlinx.coroutines.flow.SharedFlow
 import java.util.Locale
 
 object ProfileScreen :
     BaseScreen<ProfileScreenState, ProfileScreenAction, ProfileScreenEffect, ProfileScreenViewModel>() {
 
-    @OptIn(ExperimentalMaterial3Api::class)
+    @OptIn(UnstableApi::class)
+    @kotlin.OptIn(ExperimentalMaterial3Api::class)
     @Composable
     override fun Screen(
         state: ProfileScreenState,
@@ -92,12 +124,19 @@ object ProfileScreen :
     ) {
         val snackbarHostState = remember { SnackbarHostState() }
         val updatedMessage = stringResource(R.string.profile_updated_message)
+        val shortDeletedMessage = stringResource(R.string.profile_short_deleted_message)
 
         LaunchedEffect(Unit) {
             effect.collect { currentEffect ->
                 when (currentEffect) {
                     is ProfileScreenEffect.ShowProfileUpdatedMessage ->
                         snackbarHostState.showSnackbar(updatedMessage)
+
+                    is ProfileScreenEffect.ShowShortDeletedMessage ->
+                        snackbarHostState.showSnackbar(shortDeletedMessage)
+
+                    is ProfileScreenEffect.ShowErrorMessage ->
+                        snackbarHostState.showSnackbar(currentEffect.message)
                 }
             }
         }
@@ -163,11 +202,29 @@ object ProfileScreen :
                     state.profile != null -> {
                         ViewProfileContent(
                             profile = state.profile,
-                            age = state.age
+                            age = state.age,
+                            userShorts = state.userShorts,
+                            isShortsLoading = state.isShortsLoading,
+                            shortsLoadError = state.shortsLoadError,
+                            onShortClick = { shortVideo ->
+                                processUiAction(ProfileScreenAction.ShortClicked(shortVideo))
+                            }
                         )
                     }
                 }
             }
+        }
+
+        state.activeShort?.let { activeShort ->
+            FullScreenShortPlayerDialog(
+                shortVideo = activeShort,
+                cacheDataSourceFactory = state.cacheDataSourceFactory,
+                isDeleting = state.isDeletingShort,
+                onDismiss = { processUiAction(ProfileScreenAction.CloseShortPlayerClick) },
+                onDeleteConfirmed = {
+                    processUiAction(ProfileScreenAction.DeleteShortClick(activeShort.shortId))
+                }
+            )
         }
     }
 
@@ -186,7 +243,6 @@ object ProfileScreen :
             null -> false
             else -> true
         }
-
         Column(
             modifier = modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -218,11 +274,21 @@ object ProfileScreen :
                     )
                 ) {
                     if (hasPhoto) {
-                        AsyncImage(
-                            model = ImageRequest.Builder(LocalContext.current)
+                        val context = LocalContext.current
+                        val imageRequest = remember(photoModel, context) {
+                            ImageRequest.Builder(context)
                                 .data(photoModel)
+                                .apply {
+                                    if (photoModel is String) {
+                                        memoryCacheKey(photoModel)
+                                        diskCacheKey(photoModel)
+                                    }
+                                }
                                 .crossfade(true)
-                                .build(),
+                                .build()
+                        }
+                        AsyncImage(
+                            model = imageRequest,
                             contentDescription = "Profile photo",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -293,7 +359,11 @@ object ProfileScreen :
     @Composable
     private fun ViewProfileContent(
         profile: UserProfile,
-        age: Int?
+        age: Int?,
+        userShorts: List<ProfileShortItem>,
+        isShortsLoading: Boolean,
+        shortsLoadError: String?,
+        onShortClick: (ShortVideo) -> Unit
     ) {
         val avatarLetter = remember(profile.displayName, profile.username) {
             (profile.displayName?.trim()?.firstOrNull() ?: profile.username.firstOrNull() ?: '?')
@@ -304,7 +374,7 @@ object ProfileScreen :
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(24.dp),
+                .padding(horizontal = 24.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             ProfileAvatar(
@@ -329,7 +399,7 @@ object ProfileScreen :
                 textAlign = TextAlign.Center
             )
             if (!profile.bio.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(12.dp))
                 Text(
                     text = profile.bio,
                     style = MaterialTheme.typography.bodyLarge,
@@ -337,14 +407,14 @@ object ProfileScreen :
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(20.dp))
             HorizontalDivider()
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
             if (profile.country.isNotBlank()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -364,7 +434,7 @@ object ProfileScreen :
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -380,10 +450,329 @@ object ProfileScreen :
                     )
                 }
             }
+            Spacer(modifier = Modifier.height(16.dp))
+            HorizontalDivider()
+            Spacer(modifier = Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.VideoLibrary,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = stringResource(R.string.profile_shorts_section_title, userShorts.size),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            when {
+                isShortsLoading && userShorts.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator()
+                    }
+                }
+
+                shortsLoadError != null && userShorts.isEmpty() -> {
+                    Text(
+                        text = shortsLoadError,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp)
+                    )
+                }
+
+                userShorts.isEmpty() -> {
+                    Text(
+                        text = stringResource(R.string.profile_shorts_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 32.dp)
+                    )
+                }
+
+                else -> {
+                    ShortsGrid(
+                        shortItems = userShorts,
+                        onShortClick = onShortClick
+                    )
+                }
+            }
         }
     }
 
-    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    private fun ShortsGrid(
+        shortItems: List<ProfileShortItem>,
+        onShortClick: (ShortVideo) -> Unit
+    ) {
+        val rows = remember(shortItems) { shortItems.chunked(3) }
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            rows.forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    rowItems.forEach { item ->
+                        ShortGridTile(
+                            item = item,
+                            onClick = { onShortClick(item.shortVideo) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    repeat(3 - rowItems.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun ShortGridTile(
+        item: ProfileShortItem,
+        onClick: () -> Unit,
+        modifier: Modifier = Modifier
+    ) {
+        val shortVideo = item.shortVideo
+        val context = LocalContext.current
+        val thumbnailRequest = remember(shortVideo.shortId, shortVideo.videoUrl, context) {
+            val cacheKey = "short_thumb_${shortVideo.shortId}"
+            ImageRequest.Builder(context)
+                .data(shortVideo.videoUrl)
+                .videoFrameMillis(1_000L)
+                .memoryCacheKey(cacheKey)
+                .diskCacheKey(cacheKey)
+                .crossfade(true)
+                .build()
+        }
+        Box(
+            modifier = modifier
+                .aspectRatio(9f / 16f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = stringResource(R.string.profile_play_short_cd),
+                    onClick = onClick
+                )
+        ) {
+            AsyncImage(
+                model = thumbnailRequest,
+                contentDescription = shortVideo.caption.ifBlank {
+                    stringResource(R.string.profile_play_short_cd)
+                },
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))
+                        )
+                    )
+            )
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = item.formattedDuration,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    @Composable
+    private fun FullScreenShortPlayerDialog(
+        shortVideo: ShortVideo,
+        cacheDataSourceFactory: CacheDataSource.Factory?,
+        isDeleting: Boolean,
+        onDismiss: () -> Unit,
+        onDeleteConfirmed: () -> Unit
+    ) {
+        val context = LocalContext.current
+        var showDeleteConfirm by remember { mutableStateOf(false) }
+        val exoPlayer = remember(shortVideo.videoUrl, cacheDataSourceFactory) {
+            ExoPlayer.Builder(context).build().apply {
+                val mediaItem = MediaItem.fromUri(shortVideo.videoUrl)
+                if (cacheDataSourceFactory != null) {
+                    setMediaSource(
+                        ProgressiveMediaSource.Factory(cacheDataSourceFactory)
+                            .createMediaSource(mediaItem)
+                    )
+                } else {
+                    setMediaItem(mediaItem)
+                }
+                repeatMode = Player.REPEAT_MODE_ONE
+                playWhenReady = true
+                prepare()
+            }
+        }
+        DisposableEffect(exoPlayer) {
+            onDispose {
+                exoPlayer.release()
+            }
+        }
+        Dialog(
+            onDismissRequest = { if (!isDeleting) onDismiss() },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                dismissOnBackPress = !isDeleting,
+                dismissOnClickOutside = false
+            )
+        ) {
+            BackHandler(enabled = !isDeleting) {
+                onDismiss()
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            player = exoPlayer
+                            useController = true
+                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            layoutParams = FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .align(Alignment.TopCenter),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = onDismiss,
+                        enabled = !isDeleting
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.profile_close_short_cd),
+                            tint = Color.White
+                        )
+                    }
+                    IconButton(
+                        onClick = { showDeleteConfirm = true },
+                        enabled = !isDeleting
+                    ) {
+                        if (isDeleting) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = stringResource(R.string.profile_delete_short_cd),
+                                tint = Color.White
+                            )
+                        }
+                    }
+                }
+                if (shortVideo.caption.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomStart)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color.Black.copy(alpha = 0.75f)
+                                    )
+                                )
+                            )
+                            .padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 72.dp)
+                    ) {
+                        Text(
+                            text = shortVideo.caption,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+        if (showDeleteConfirm) {
+            AlertDialog(
+                onDismissRequest = { showDeleteConfirm = false },
+                title = { Text(stringResource(R.string.profile_delete_short_dialog_title)) },
+                text = { Text(stringResource(R.string.profile_delete_short_dialog_message)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showDeleteConfirm = false
+                            onDeleteConfirmed()
+                        },
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        )
+                    ) {
+                        Text(stringResource(R.string.profile_delete_short_confirm))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDeleteConfirm = false }) {
+                        Text(stringResource(R.string.profile_cancel_button))
+                    }
+                }
+            )
+        }
+    }
+
+    @kotlin.OptIn(ExperimentalMaterial3Api::class)
+    @UnstableApi
     @Composable
     private fun EditProfileContent(
         state: ProfileScreenState,

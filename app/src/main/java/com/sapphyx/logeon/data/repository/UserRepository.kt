@@ -27,36 +27,52 @@ import java.io.ByteArrayOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 import androidx.core.graphics.scale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.shareIn
+import java.util.concurrent.ConcurrentHashMap
 
 @Singleton
 class UserRepository @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val externalScope: CoroutineScope,
     private val firestore: FirebaseFirestore,
     private val storage: FirebaseStorage,
     private val usernameValidator: UsernameValidator
 ) {
 
-    fun observeUserProfile(uid: String): Flow<UserProfileState> = callbackFlow {
-        trySend(UserProfileState.Loading)
+    private val profileFlowCache = ConcurrentHashMap<String, SharedFlow<UserProfileState>>()
 
-        val registration = firestore.collection(USERS_COLLECTION)
-            .document(uid)
-            .addSnapshotListener { snapshot, error ->
-                if (error != null) {
-                    Log.e(LOG_TAG, LOG_OBSERVE_PROFILE_ERROR, error)
-                    trySend(UserProfileState.Error(error.message ?: DEFAULT_PROFILE_ERROR))
-                    return@addSnapshotListener
-                }
+    fun observeUserProfile(uid: String): Flow<UserProfileState> {
+        return profileFlowCache.getOrPut(uid) {
+            callbackFlow {
+                trySend(UserProfileState.Loading)
 
-                val profile = snapshot?.toObject(UserProfile::class.java)
-                if (profile != null && profile.onboardingCompleted) {
-                    trySend(UserProfileState.Success(profile))
-                } else {
-                    trySend(UserProfileState.NotFound)
-                }
-            }
+                val registration = firestore.collection(USERS_COLLECTION)
+                    .document(uid)
+                    .addSnapshotListener { snapshot, error ->
+                        if (error != null) {
+                            Log.e(LOG_TAG, LOG_OBSERVE_PROFILE_ERROR, error)
+                            trySend(UserProfileState.Error(error.message ?: DEFAULT_PROFILE_ERROR))
+                            return@addSnapshotListener
+                        }
 
-        awaitClose { registration.remove() }
+                        val profile = snapshot?.toObject(UserProfile::class.java)
+                        if (profile != null && profile.onboardingCompleted) {
+                            trySend(UserProfileState.Success(profile))
+                        } else {
+                            trySend(UserProfileState.NotFound)
+                        }
+                    }
+
+                awaitClose { registration.remove() }
+            }.shareIn(
+                scope = externalScope,
+                started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
+                replay = 1
+            )
+        }
     }
 
     suspend fun checkUsernameAvailable(username: String): UsernameValidationResult {
@@ -279,6 +295,7 @@ class UserRepository @Inject constructor(
                 transaction.delete(userDocRef)
             }.await()
             deleteProfilePhoto(uid)
+            profileFlowCache.remove(uid)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
