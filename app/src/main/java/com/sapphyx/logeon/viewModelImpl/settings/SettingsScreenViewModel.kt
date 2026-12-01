@@ -3,12 +3,14 @@ package com.sapphyx.logeon.viewModelImpl.settings
 import android.content.Context
 import com.sapphyx.logeon.data.repository.AppThemeMode
 import com.sapphyx.logeon.data.repository.util.authentication.PasswordValidationResult
+import com.sapphyx.logeon.navigation.NavigationManager
 import com.sapphyx.logeon.viewModel.BaseViewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 
 @HiltViewModel
 class SettingsScreenViewModel @Inject constructor(
+    private val navigationManager: NavigationManager,
     interactor: SettingsScreenInteractor
 ) : BaseViewModel<SettingsScreenState, SettingsScreenAction, SettingsScreenEffect, SettingsScreenResult>(
     initialUiState = SettingsScreenState(),
@@ -130,6 +132,11 @@ class SettingsScreenViewModel @Inject constructor(
                 isProcessing = false,
                 showDeleteAccountDialog = false
             )
+
+            is SettingsScreenResult.NavigateBack -> {
+                navigationManager.navigateBack()
+                previousState
+            }
         }
     }
 }
@@ -196,4 +203,5 @@ sealed interface SettingsScreenResult {
     data class SecurityOperationError(val message: String) : SettingsScreenResult
     data object AccountDeleted : SettingsScreenResult
     data object SignedOut : SettingsScreenResult
+    data object NavigateBack : SettingsScreenResult
 }

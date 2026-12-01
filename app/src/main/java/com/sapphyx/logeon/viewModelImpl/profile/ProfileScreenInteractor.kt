@@ -5,8 +5,6 @@ import com.sapphyx.logeon.data.repository.UpdateProfileResponse
 import com.sapphyx.logeon.data.repository.UserProfileState
 import com.sapphyx.logeon.data.repository.UserRepository
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
-import com.sapphyx.logeon.navigation.LogeOnDestinations
-import com.sapphyx.logeon.navigation.NavigationManager
 import com.sapphyx.logeon.viewModel.BaseInteractor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -24,7 +22,6 @@ import kotlin.time.Duration.Companion.milliseconds
 class ProfileScreenInteractor @Inject constructor(
     private val authRepository: AuthenticationRepository,
     private val userRepository: UserRepository,
-    private val navigationManager: NavigationManager
 ) : BaseInteractor<ProfileScreenAction, ProfileScreenResult> {
 
     internal var currentTimeMillisProvider: () -> Long = { System.currentTimeMillis() }
@@ -75,9 +72,7 @@ class ProfileScreenInteractor @Inject constructor(
 
             is ProfileScreenAction.SaveProfileClick -> saveProfileClick(action)
 
-            is ProfileScreenAction.SettingsClick -> flow {
-                navigationManager.navigate(LogeOnDestinations.Settings)
-            }
+            is ProfileScreenAction.SettingsClick -> flowOf(ProfileScreenResult.NavigateToSettings)
         }
 
     private fun usernameChanged(action: ProfileScreenAction.UsernameChanged) = flow {

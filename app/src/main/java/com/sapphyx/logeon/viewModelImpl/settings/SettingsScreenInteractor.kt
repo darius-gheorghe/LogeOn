@@ -5,11 +5,9 @@ import com.sapphyx.logeon.data.repository.AuthenticationRepository
 import com.sapphyx.logeon.data.repository.ThemeRepository
 import com.sapphyx.logeon.data.repository.UserProfileState
 import com.sapphyx.logeon.data.repository.UserRepository
-import com.sapphyx.logeon.navigation.NavigationManager
 import com.sapphyx.logeon.viewModel.BaseInteractor
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
@@ -19,7 +17,6 @@ class SettingsScreenInteractor @Inject constructor(
     private val themeRepository: ThemeRepository,
     private val authRepository: AuthenticationRepository,
     private val userRepository: UserRepository,
-    private val navigationManager: NavigationManager
 ) : BaseInteractor<SettingsScreenAction, SettingsScreenResult> {
 
     override fun initResults(): Flow<SettingsScreenResult> = merge(
@@ -35,9 +32,7 @@ class SettingsScreenInteractor @Inject constructor(
 
     override fun actionToResult(action: SettingsScreenAction): Flow<SettingsScreenResult> =
         when (action) {
-            is SettingsScreenAction.BackClick -> flow {
-                navigationManager.navigateBack()
-            }
+            is SettingsScreenAction.BackClick -> flowOf(SettingsScreenResult.NavigateBack)
 
             is SettingsScreenAction.SelectTheme -> {
                 themeRepository.setThemeMode(action.mode)

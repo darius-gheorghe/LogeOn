@@ -9,8 +9,6 @@ import com.sapphyx.logeon.data.repository.UpdateProfileResponse
 import com.sapphyx.logeon.data.repository.UserProfileState
 import com.sapphyx.logeon.data.repository.UserRepository
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
-import com.sapphyx.logeon.navigation.LogeOnDestinations
-import com.sapphyx.logeon.navigation.NavigationManager
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenAction
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenInteractor
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenResult
@@ -38,15 +36,13 @@ class ProfileScreenInteractorTest {
 
     private lateinit var authRepository: AuthenticationRepository
     private lateinit var userRepository: UserRepository
-    private lateinit var navigationManager: NavigationManager
     private lateinit var interactor: ProfileScreenInteractor
 
     @Before
     fun setUp() {
         authRepository = mockk()
         userRepository = mockk()
-        navigationManager = mockk(relaxed = true)
-        interactor = ProfileScreenInteractor(authRepository, userRepository, navigationManager)
+        interactor = ProfileScreenInteractor(authRepository, userRepository)
     }
 
     private fun utcMillis(year: Int, monthZeroBased: Int, day: Int): Long =
@@ -355,11 +351,11 @@ class ProfileScreenInteractorTest {
         }
 
     @Test
-    fun `SettingsClick navigates to Settings destination`() = runTest {
+    fun `SettingsClick emits ProfileScreenResult NavigateToSettings`() = runTest {
         interactor.actionToResult(ProfileScreenAction.SettingsClick).test {
+            assertEquals(ProfileScreenResult.NavigateToSettings, awaitItem())
             awaitComplete()
         }
-        coVerify(exactly = 1) { navigationManager.navigate(LogeOnDestinations.Settings) }
     }
 
     @Test

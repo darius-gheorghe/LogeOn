@@ -3,6 +3,7 @@ package com.sapphyx.logeon.test.viewModelImpl.settings
 import android.content.Context
 import com.sapphyx.logeon.data.repository.AppThemeMode
 import com.sapphyx.logeon.data.repository.util.authentication.PasswordValidationResult
+import com.sapphyx.logeon.navigation.NavigationManager
 import com.sapphyx.logeon.viewModelImpl.settings.SettingsScreenAction
 import com.sapphyx.logeon.viewModelImpl.settings.SettingsScreenEffect
 import com.sapphyx.logeon.viewModelImpl.settings.SettingsScreenInteractor
@@ -10,6 +11,7 @@ import com.sapphyx.logeon.viewModelImpl.settings.SettingsScreenResult
 import com.sapphyx.logeon.viewModelImpl.settings.SettingsScreenViewModel
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.emptyFlow
@@ -33,11 +35,13 @@ import org.junit.Test
 class SettingsScreenViewModelTest {
 
     private val testDispatcher = StandardTestDispatcher()
+    private lateinit var navigationManager: NavigationManager
     private lateinit var interactor: SettingsScreenInteractor
 
     @Before
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
+        navigationManager = mockk(relaxed = true)
         interactor = mockk {
             every { initResults() } returns emptyFlow()
         }
@@ -54,7 +58,7 @@ class SettingsScreenViewModelTest {
             SettingsScreenResult.ProviderInfoLoaded(hasPasswordProvider = false)
         )
 
-        val viewModel = SettingsScreenViewModel(interactor)
+        val viewModel = SettingsScreenViewModel(navigationManager, interactor)
         testDispatcher.scheduler.advanceUntilIdle()
 
         assertFalse(viewModel.uiState.value.hasPasswordProvider)
@@ -62,7 +66,7 @@ class SettingsScreenViewModelTest {
 
     @Test
     fun `ThemeUpdated updates themeMode in state`() = runTest {
-        val viewModel = SettingsScreenViewModel(interactor)
+        val viewModel = SettingsScreenViewModel(navigationManager, interactor)
         testDispatcher.scheduler.advanceUntilIdle()
 
         val action = SettingsScreenAction.SelectTheme(AppThemeMode.DARK)
@@ -78,7 +82,7 @@ class SettingsScreenViewModelTest {
 
     @Test
     fun `OpenChangePasswordDialog shows dialog and resets fields and errors`() = runTest {
-        val viewModel = SettingsScreenViewModel(interactor)
+        val viewModel = SettingsScreenViewModel(navigationManager, interactor)
         testDispatcher.scheduler.advanceUntilIdle()
 
         // Dirty fields and errors first
@@ -117,7 +121,7 @@ class SettingsScreenViewModelTest {
     @Test
     fun `DismissChangePasswordDialog hides dialog and clears processing and dialogError`() =
         runTest {
-            val viewModel = SettingsScreenViewModel(interactor)
+            val viewModel = SettingsScreenViewModel(navigationManager, interactor)
             testDispatcher.scheduler.advanceUntilIdle()
 
             every { interactor.actionToResult(SettingsScreenAction.OpenChangePasswordDialog) } returns flowOf(
@@ -142,7 +146,7 @@ class SettingsScreenViewModelTest {
 
     @Test
     fun `password field changes update values and clear corresponding errors`() = runTest {
-        val viewModel = SettingsScreenViewModel(interactor)
+        val viewModel = SettingsScreenViewModel(navigationManager, interactor)
         testDispatcher.scheduler.advanceUntilIdle()
 
         // Seed errors
@@ -197,7 +201,7 @@ class SettingsScreenViewModelTest {
     @Test
     fun `PasswordChangeSuccess closes dialog clears passwords and emits ShowPasswordUpdatedMessage`() =
         runTest {
-            val viewModel = SettingsScreenViewModel(interactor)
+            val viewModel = SettingsScreenViewModel(navigationManager, interactor)
             testDispatcher.scheduler.advanceUntilIdle()
 
             val effects = mutableListOf<SettingsScreenEffect>()
@@ -231,7 +235,7 @@ class SettingsScreenViewModelTest {
 
     @Test
     fun `delete account dialog lifecycle and password update reset errors properly`() = runTest {
-        val viewModel = SettingsScreenViewModel(interactor)
+        val viewModel = SettingsScreenViewModel(navigationManager, interactor)
         testDispatcher.scheduler.advanceUntilIdle()
         every { interactor.actionToResult(SettingsScreenAction.OpenDeleteAccountDialog) } returns flowOf(
             SettingsScreenResult.DeleteAccountDialogOpened
@@ -267,7 +271,7 @@ class SettingsScreenViewModelTest {
     @Test
     fun `SecurityOperationCancelled stops processing without closing delete dialog or setting error`() =
         runTest {
-            val viewModel = SettingsScreenViewModel(interactor)
+            val viewModel = SettingsScreenViewModel(navigationManager, interactor)
             testDispatcher.scheduler.advanceUntilIdle()
             val mockContext: Context = mockk(relaxed = true)
             val googleDeleteAction =
@@ -287,7 +291,7 @@ class SettingsScreenViewModelTest {
 
     @Test
     fun `AccountDeleted and SignedOut stop processing and close delete dialog`() = runTest {
-        val viewModel = SettingsScreenViewModel(interactor)
+        val viewModel = SettingsScreenViewModel(navigationManager, interactor)
         testDispatcher.scheduler.advanceUntilIdle()
         val deleteAction = SettingsScreenAction.ConfirmDeleteAccountClick("secret")
         every { interactor.actionToResult(deleteAction) } returns flowOf(
@@ -308,5 +312,20 @@ class SettingsScreenViewModelTest {
         testDispatcher.scheduler.advanceUntilIdle()
         assertFalse(viewModel.uiState.value.isProcessing)
         assertFalse(viewModel.uiState.value.showDeleteAccountDialog)
+    }
+
+    @Test
+    fun `navigation results call NavigationManager with expected destinations`() = runTest {
+        every {
+            interactor.actionToResult(SettingsScreenAction.BackClick)
+        } returns flowOf(SettingsScreenResult.NavigateBack)
+
+        val viewModel = SettingsScreenViewModel(navigationManager, interactor)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        viewModel.processUiAction(SettingsScreenAction.BackClick)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        verify(exactly = 1) { navigationManager.navigateBack() }
     }
 }

@@ -10,7 +10,6 @@ import com.sapphyx.logeon.data.repository.ThemeRepository
 import com.sapphyx.logeon.data.repository.UserProfileState
 import com.sapphyx.logeon.data.repository.UserRepository
 import com.sapphyx.logeon.data.repository.util.authentication.PasswordValidationResult
-import com.sapphyx.logeon.navigation.NavigationManager
 import com.sapphyx.logeon.viewModelImpl.settings.SettingsScreenAction
 import com.sapphyx.logeon.viewModelImpl.settings.SettingsScreenInteractor
 import com.sapphyx.logeon.viewModelImpl.settings.SettingsScreenResult
@@ -34,7 +33,6 @@ class SettingsScreenInteractorTest {
     private lateinit var themeRepository: ThemeRepository
     private lateinit var authRepository: AuthenticationRepository
     private lateinit var userRepository: UserRepository
-    private lateinit var navigationManager: NavigationManager
     private lateinit var interactor: SettingsScreenInteractor
 
     @Before
@@ -42,12 +40,10 @@ class SettingsScreenInteractorTest {
         themeRepository = mockk(relaxed = true)
         authRepository = mockk(relaxed = true)
         userRepository = mockk(relaxed = true)
-        navigationManager = mockk(relaxed = true)
         interactor = SettingsScreenInteractor(
             themeRepository = themeRepository,
             authRepository = authRepository,
             userRepository = userRepository,
-            navigationManager = navigationManager
         )
     }
 
@@ -74,12 +70,11 @@ class SettingsScreenInteractorTest {
     }
 
     @Test
-    fun `BackClick navigates back`() = runTest {
+    fun `BackClick emits SettingsScreenResult NavigateBack`() = runTest {
         interactor.actionToResult(SettingsScreenAction.BackClick).test {
+            assertEquals(SettingsScreenResult.NavigateBack, awaitItem())
             awaitComplete()
         }
-
-        coVerify(exactly = 1) { navigationManager.navigateBack() }
     }
 
     @Test

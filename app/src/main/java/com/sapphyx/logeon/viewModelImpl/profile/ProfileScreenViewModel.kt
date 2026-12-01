@@ -3,12 +3,15 @@ package com.sapphyx.logeon.viewModelImpl.profile
 import android.net.Uri
 import com.sapphyx.logeon.data.model.UserProfile
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
+import com.sapphyx.logeon.navigation.LogeOnDestinations
+import com.sapphyx.logeon.navigation.NavigationManager
 import com.sapphyx.logeon.viewModel.BaseViewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 
 @HiltViewModel
 class ProfileScreenViewModel @Inject constructor(
+    private val navigationManager: NavigationManager,
     interactor: ProfileScreenInteractor
 ) : BaseViewModel<ProfileScreenState, ProfileScreenAction, ProfileScreenEffect, ProfileScreenResult>(
     initialUiState = ProfileScreenState(),
@@ -147,6 +150,11 @@ class ProfileScreenViewModel @Inject constructor(
                 isSaving = false,
                 saveError = result.message
             )
+
+            is ProfileScreenResult.NavigateToSettings -> {
+                navigationManager.navigate(LogeOnDestinations.Settings)
+                previousState
+            }
         }
     }
 }
@@ -222,4 +230,5 @@ sealed interface ProfileScreenResult {
     data class SaveUsernameError(val error: UsernameValidationResult) : ProfileScreenResult
     data object SaveCountryError : ProfileScreenResult
     data class SaveError(val message: String) : ProfileScreenResult
+    data object NavigateToSettings : ProfileScreenResult
 }

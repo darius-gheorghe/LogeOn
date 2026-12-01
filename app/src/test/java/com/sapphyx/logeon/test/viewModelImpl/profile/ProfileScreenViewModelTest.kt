@@ -4,6 +4,8 @@ import android.net.Uri
 import app.cash.turbine.test
 import com.sapphyx.logeon.data.model.UserProfile
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
+import com.sapphyx.logeon.navigation.LogeOnDestinations
+import com.sapphyx.logeon.navigation.NavigationManager
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenAction
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenEffect
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenInteractor
@@ -11,6 +13,7 @@ import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenResult
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenViewModel
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -40,6 +43,7 @@ import kotlin.time.Duration.Companion.milliseconds
 class ProfileScreenViewModelTest {
 
     private val testDispatcher = StandardTestDispatcher()
+    private lateinit var navigationManager: NavigationManager
     private lateinit var interactor: ProfileScreenInteractor
     private lateinit var initFlow: MutableSharedFlow<ProfileScreenResult>
 
@@ -56,6 +60,7 @@ class ProfileScreenViewModelTest {
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
         initFlow = MutableSharedFlow(replay = 1)
+        navigationManager = mockk(relaxed = true)
         interactor = mockk {
             every { initResults() } returns initFlow
         }
@@ -68,7 +73,7 @@ class ProfileScreenViewModelTest {
 
     @Test
     fun `initResults loads profile and age into state`() = runTest {
-        val viewModel = ProfileScreenViewModel(interactor)
+        val viewModel = ProfileScreenViewModel(navigationManager, interactor)
         initFlow.emit(ProfileScreenResult.ProfileLoaded(profile = sampleProfile, age = 26))
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -82,7 +87,7 @@ class ProfileScreenViewModelTest {
     @Test
     fun `EditClick populates edit fields from loaded profile and CancelEditClick exits edit mode`() =
         runTest {
-            val viewModel = ProfileScreenViewModel(interactor)
+            val viewModel = ProfileScreenViewModel(navigationManager, interactor)
             initFlow.emit(ProfileScreenResult.ProfileLoaded(profile = sampleProfile, age = 26))
             every { interactor.actionToResult(ProfileScreenAction.EditClick) } returns
                     flowOf(ProfileScreenResult.EditModeStarted)
@@ -114,7 +119,7 @@ class ProfileScreenViewModelTest {
 
     @Test
     fun `stale EditUsernameChecked result is ignored when editUsername has moved on`() = runTest {
-        val viewModel = ProfileScreenViewModel(interactor)
+        val viewModel = ProfileScreenViewModel(navigationManager, interactor)
         testDispatcher.scheduler.advanceUntilIdle()
 
         val actionA = ProfileScreenAction.UsernameChanged("alex_a", "alex")
@@ -147,7 +152,7 @@ class ProfileScreenViewModelTest {
     @Test
     fun `SaveProfileClick success closes edit mode and emits ShowProfileUpdatedMessage effect`() =
         runTest {
-            val viewModel = ProfileScreenViewModel(interactor)
+            val viewModel = ProfileScreenViewModel(navigationManager, interactor)
             initFlow.emit(ProfileScreenResult.ProfileLoaded(profile = sampleProfile, age = 26))
             val saveAction = ProfileScreenAction.SaveProfileClick(
                 oldUsername = "alex",
@@ -186,7 +191,7 @@ class ProfileScreenViewModelTest {
     @Test
     fun `matching EditUsernameChecked with CORRECT and isUnchanged false marks username available`() =
         runTest {
-            val viewModel = ProfileScreenViewModel(interactor)
+            val viewModel = ProfileScreenViewModel(navigationManager, interactor)
             testDispatcher.scheduler.advanceUntilIdle()
 
             val action = ProfileScreenAction.UsernameChanged("alex_new", "alex")
@@ -211,7 +216,7 @@ class ProfileScreenViewModelTest {
     @Test
     fun `matching EditUsernameChecked with isUnchanged true clears error and sets isUsernameAvailable false`() =
         runTest {
-            val viewModel = ProfileScreenViewModel(interactor)
+            val viewModel = ProfileScreenViewModel(navigationManager, interactor)
             testDispatcher.scheduler.advanceUntilIdle()
 
             val action = ProfileScreenAction.UsernameChanged("alex", "alex")
@@ -236,7 +241,7 @@ class ProfileScreenViewModelTest {
     @Test
     fun `matching EditUsernameChecked with error sets usernameError and marks unavailable`() =
         runTest {
-            val viewModel = ProfileScreenViewModel(interactor)
+            val viewModel = ProfileScreenViewModel(navigationManager, interactor)
             testDispatcher.scheduler.advanceUntilIdle()
 
             val action = ProfileScreenAction.UsernameChanged("taken_name", "alex")
@@ -269,7 +274,7 @@ class ProfileScreenViewModelTest {
             ProfileScreenResult.Loading,
             ProfileScreenResult.ProfileLoaded(profile = mockProfile, age = 28)
         )
-        val viewModel = ProfileScreenViewModel(interactor)
+        val viewModel = ProfileScreenViewModel(navigationManager, interactor)
         testDispatcher.scheduler.advanceUntilIdle()
         val state = viewModel.uiState.value
         assertFalse(state.isLoading)
@@ -284,7 +289,7 @@ class ProfileScreenViewModelTest {
             ProfileScreenResult.Loading,
             ProfileScreenResult.LoadError("Network error")
         )
-        val viewModel = ProfileScreenViewModel(interactor)
+        val viewModel = ProfileScreenViewModel(navigationManager, interactor)
         testDispatcher.scheduler.advanceUntilIdle()
         val state = viewModel.uiState.value
         assertFalse(state.isLoading)
@@ -293,7 +298,7 @@ class ProfileScreenViewModelTest {
 
     @Test
     fun `EditClick does nothing when profile is null`() = runTest {
-        val viewModel = ProfileScreenViewModel(interactor)
+        val viewModel = ProfileScreenViewModel(navigationManager, interactor)
         testDispatcher.scheduler.advanceUntilIdle()
         every { interactor.actionToResult(ProfileScreenAction.EditClick) } returns flowOf(
             ProfileScreenResult.EditModeStarted
@@ -314,7 +319,7 @@ class ProfileScreenViewModelTest {
         every { interactor.initResults() } returns flowOf(
             ProfileScreenResult.ProfileLoaded(profile = mockProfile, age = 28)
         )
-        val viewModel = ProfileScreenViewModel(interactor)
+        val viewModel = ProfileScreenViewModel(navigationManager, interactor)
         testDispatcher.scheduler.advanceUntilIdle()
         every { interactor.actionToResult(ProfileScreenAction.EditClick) } returns flowOf(
             ProfileScreenResult.EditModeStarted
@@ -337,7 +342,7 @@ class ProfileScreenViewModelTest {
 
     @Test
     fun `CancelEditClick exits edit mode and clears errors`() = runTest {
-        val viewModel = ProfileScreenViewModel(interactor)
+        val viewModel = ProfileScreenViewModel(navigationManager, interactor)
         testDispatcher.scheduler.advanceUntilIdle()
         every { interactor.actionToResult(ProfileScreenAction.CancelEditClick) } returns flowOf(
             ProfileScreenResult.EditModeCancelled
@@ -355,7 +360,7 @@ class ProfileScreenViewModelTest {
 
     @Test
     fun `PhotoSelected and RemovePhotoClick update photo edit state cleanly`() = runTest {
-        val viewModel = ProfileScreenViewModel(interactor)
+        val viewModel = ProfileScreenViewModel(navigationManager, interactor)
         testDispatcher.scheduler.advanceUntilIdle()
         val photoUri = Uri.parse("content://media/external/images/media/10")
         val selectAction = ProfileScreenAction.PhotoSelected(photoUri)
@@ -383,7 +388,7 @@ class ProfileScreenViewModelTest {
     @Test
     fun `SaveSuccess exits editing clears saving and emits ShowProfileUpdatedMessage effect`() =
         runTest {
-            val viewModel = ProfileScreenViewModel(interactor)
+            val viewModel = ProfileScreenViewModel(navigationManager, interactor)
             testDispatcher.scheduler.advanceUntilIdle()
             val effects = mutableListOf<ProfileScreenEffect>()
             val collectJob = launch(UnconfinedTestDispatcher(testScheduler)) {
@@ -410,7 +415,7 @@ class ProfileScreenViewModelTest {
 
     @Test
     fun `SaveCountryError stops saving and sets countryError true`() = runTest {
-        val viewModel = ProfileScreenViewModel(interactor)
+        val viewModel = ProfileScreenViewModel(navigationManager, interactor)
         testDispatcher.scheduler.advanceUntilIdle()
         val saveAction = ProfileScreenAction.SaveProfileClick("", "", "", "", "")
         every { interactor.actionToResult(saveAction) } returns flowOf(
@@ -426,7 +431,7 @@ class ProfileScreenViewModelTest {
 
     @Test
     fun `SaveError stops saving and sets saveError message`() = runTest {
-        val viewModel = ProfileScreenViewModel(interactor)
+        val viewModel = ProfileScreenViewModel(navigationManager, interactor)
         testDispatcher.scheduler.advanceUntilIdle()
         val saveAction = ProfileScreenAction.SaveProfileClick("", "", "", "", "")
         every { interactor.actionToResult(saveAction) } returns flowOf(
@@ -442,7 +447,7 @@ class ProfileScreenViewModelTest {
 
     @Test
     fun `DisplayNameChanged updates editDisplayName and clears saveError`() = runTest {
-        val viewModel = ProfileScreenViewModel(interactor)
+        val viewModel = ProfileScreenViewModel(navigationManager, interactor)
         testDispatcher.scheduler.advanceUntilIdle()
         val action = ProfileScreenAction.DisplayNameChanged("Alex Popescu")
         every { interactor.actionToResult(action) } returns flowOf(
@@ -457,7 +462,7 @@ class ProfileScreenViewModelTest {
 
     @Test
     fun `BioChanged updates editBio and clears saveError`() = runTest {
-        val viewModel = ProfileScreenViewModel(interactor)
+        val viewModel = ProfileScreenViewModel(navigationManager, interactor)
         testDispatcher.scheduler.advanceUntilIdle()
         val action = ProfileScreenAction.BioChanged("Android Developer")
         every { interactor.actionToResult(action) } returns flowOf(
@@ -472,7 +477,7 @@ class ProfileScreenViewModelTest {
 
     @Test
     fun `CountrySelected updates editCountry and clears countryError and saveError`() = runTest {
-        val viewModel = ProfileScreenViewModel(interactor)
+        val viewModel = ProfileScreenViewModel(navigationManager, interactor)
         testDispatcher.scheduler.advanceUntilIdle()
         val action = ProfileScreenAction.CountrySelected("RO")
         every { interactor.actionToResult(action) } returns flowOf(
@@ -488,7 +493,7 @@ class ProfileScreenViewModelTest {
 
     @Test
     fun `SaveUsernameError stops saving sets usernameError and marks unavailable`() = runTest {
-        val viewModel = ProfileScreenViewModel(interactor)
+        val viewModel = ProfileScreenViewModel(navigationManager, interactor)
         testDispatcher.scheduler.advanceUntilIdle()
         val saveAction = ProfileScreenAction.SaveProfileClick("", "", "", "", "")
         val expectedError = UsernameValidationResult.ALREADY_TAKEN
@@ -502,5 +507,20 @@ class ProfileScreenViewModelTest {
         assertFalse(state.isSaving)
         assertEquals(expectedError, state.usernameError)
         assertFalse(state.isUsernameAvailable)
+    }
+
+    @Test
+    fun `navigation results call NavigationManager with expected destinations`() = runTest {
+        every {
+            interactor.actionToResult(ProfileScreenAction.SettingsClick)
+        } returns flowOf(ProfileScreenResult.NavigateToSettings)
+
+        val viewModel = ProfileScreenViewModel(navigationManager, interactor)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        viewModel.processUiAction(ProfileScreenAction.SettingsClick)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        verify(exactly = 1) { navigationManager.navigate(LogeOnDestinations.Settings) }
     }
 }
