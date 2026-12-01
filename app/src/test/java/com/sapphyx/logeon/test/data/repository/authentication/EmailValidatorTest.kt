@@ -1,4 +1,4 @@
-package com.sapphyx.logeon.test.repository.authentication
+package com.sapphyx.logeon.test.data.repository.authentication
 
 import com.sapphyx.logeon.data.repository.util.authentication.EmailValidationResult
 import com.sapphyx.logeon.data.repository.util.authentication.EmailValidator

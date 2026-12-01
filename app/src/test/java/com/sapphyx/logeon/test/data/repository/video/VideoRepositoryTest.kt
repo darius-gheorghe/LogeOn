@@ -1,4 +1,4 @@
-package com.sapphyx.logeon.test.repository.video
+package com.sapphyx.logeon.test.data.repository.video
 
 import android.content.Context
 import android.media.MediaMetadataRetriever

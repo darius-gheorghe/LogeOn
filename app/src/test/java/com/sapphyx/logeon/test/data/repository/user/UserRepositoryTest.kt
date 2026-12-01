@@ -1,4 +1,4 @@
-package com.sapphyx.logeon.test.repository.user
+package com.sapphyx.logeon.test.data.repository.user
 
 import android.content.ContentResolver
 import android.content.Context

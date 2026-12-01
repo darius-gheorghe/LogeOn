@@ -1,4 +1,4 @@
-package com.sapphyx.logeon.test.repository.authentication
+package com.sapphyx.logeon.test.data.repository.authentication
 
 import android.app.Activity
 import android.content.Context

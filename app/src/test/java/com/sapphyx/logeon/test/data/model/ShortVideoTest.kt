@@ -1,4 +1,4 @@
-package com.sapphyx.logeon.test.model
+package com.sapphyx.logeon.test.data.model
 
 import com.sapphyx.logeon.data.model.ShortVideo
 import org.junit.Assert.assertEquals

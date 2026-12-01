@@ -12,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -20,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import com.sapphyx.logeon.R
 import com.sapphyx.logeon.ui.composable.baseScreen.BaseScreen
 import com.sapphyx.logeon.ui.util.toErrorMessage
+import com.sapphyx.logeon.util.CountryProvider
 import com.sapphyx.logeon.viewModelImpl.onboarding.OnboardingScreenAction
 import com.sapphyx.logeon.viewModelImpl.onboarding.OnboardingScreenEffect
 import com.sapphyx.logeon.viewModelImpl.onboarding.OnboardingScreenState
@@ -321,12 +323,14 @@ object OnboardingScreen :
         processUiAction: (action: OnboardingScreenAction) -> Unit
     ) {
         var expanded by remember { mutableStateOf(false) }
-        val countries = remember {
-            Locale.getISOCountries()
-                .map { code -> Locale("", code).displayCountry }
-                .filter { it.isNotBlank() }
-                .distinct()
-                .sorted()
+        val currentLocale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+        val countries by produceState(
+            initialValue = CountryProvider.getCachedCountries(currentLocale).orEmpty(),
+            key1 = currentLocale
+        ) {
+            if (value.isEmpty()) {
+                value = CountryProvider.getSortedCountriesAsync(currentLocale)
+            }
         }
         ExposedDropdownMenuBox(
             expanded = expanded && !isLoading,

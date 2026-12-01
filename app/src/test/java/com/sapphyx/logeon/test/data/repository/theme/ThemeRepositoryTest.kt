@@ -1,4 +1,4 @@
-package com.sapphyx.logeon.test.repository.theme
+package com.sapphyx.logeon.test.data.repository.theme
 
 import android.content.Context
 import android.content.SharedPreferences

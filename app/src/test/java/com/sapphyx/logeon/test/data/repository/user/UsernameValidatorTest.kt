@@ -1,4 +1,4 @@
-package com.sapphyx.logeon.test.repository.user
+package com.sapphyx.logeon.test.data.repository.user
 
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidator

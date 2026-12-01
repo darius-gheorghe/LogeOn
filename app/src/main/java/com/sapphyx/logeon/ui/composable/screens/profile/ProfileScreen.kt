@@ -67,6 +67,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -75,6 +76,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -103,6 +105,7 @@ import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
 import com.sapphyx.logeon.ui.composable.baseScreen.BaseScreen
 import com.sapphyx.logeon.ui.util.toErrorMessage
+import com.sapphyx.logeon.util.CountryProvider
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenAction
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenEffect
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenState
@@ -802,12 +805,14 @@ object ProfileScreen :
             state.isPhotoRemoved -> null
             else -> currentProfile.photoUrl
         }
-        val countries = remember {
-            Locale.getISOCountries()
-                .map { code -> Locale("", code).displayCountry }
-                .filter { it.isNotBlank() }
-                .distinct()
-                .sorted()
+        val currentLocale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+        val countries by produceState(
+            initialValue = CountryProvider.getCachedCountries(currentLocale).orEmpty(),
+            key1 = currentLocale
+        ) {
+            if (value.isEmpty()) {
+                value = CountryProvider.getSortedCountriesAsync(currentLocale)
+            }
         }
         Column(
             modifier = Modifier

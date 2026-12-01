@@ -6,10 +6,26 @@ import coil.ImageLoaderFactory
 import coil.decode.VideoFrameDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.sapphyx.logeon.util.CountryProvider
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import javax.inject.Inject
 
 @HiltAndroidApp
 class MainApplication : Application(), ImageLoaderFactory {
+
+    @Inject
+    lateinit var applicationScope: CoroutineScope
+
+    override fun onCreate() {
+        super.onCreate()
+
+        //Pre-warming getSortedCountriesAsync()
+        applicationScope.launch {
+            CountryProvider.getSortedCountriesAsync()
+        }
+    }
 
     override fun newImageLoader(): ImageLoader {
         return ImageLoader.Builder(this)
