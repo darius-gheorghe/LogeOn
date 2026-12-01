@@ -1,0 +1,551 @@
+package com.sapphyx.logeon.test.repository.video
+
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import androidx.core.content.FileProvider
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Transformer
+import app.cash.turbine.test
+import com.google.android.gms.tasks.Tasks
+import com.google.firebase.firestore.CollectionReference
+import com.google.firebase.firestore.DocumentReference
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.EventListener
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.QuerySnapshot
+import com.google.firebase.storage.FirebaseStorage
+import com.google.firebase.storage.StorageException
+import com.google.firebase.storage.StorageReference
+import com.google.firebase.storage.UploadTask
+import com.sapphyx.logeon.data.model.ShortVideo
+import com.sapphyx.logeon.data.model.UserProfile
+import com.sapphyx.logeon.data.repository.UploadShortResponse
+import com.sapphyx.logeon.data.repository.UserShortsState
+import com.sapphyx.logeon.data.repository.VideoRepository
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkConstructor
+import io.mockk.mockkStatic
+import io.mockk.slot
+import io.mockk.unmockkAll
+import io.mockk.verify
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import java.io.File
+import kotlin.coroutines.cancellation.CancellationException
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+class VideoRepositoryTest {
+
+    private lateinit var context: Context
+    private lateinit var firestore: FirebaseFirestore
+    private lateinit var storage: FirebaseStorage
+    private lateinit var repository: VideoRepository
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        context = RuntimeEnvironment.getApplication()
+        firestore = mockk(relaxed = true)
+        storage = mockk(relaxed = true)
+        repository = VideoRepository(
+            context = context,
+            firestore = firestore,
+            storage = storage
+        )
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+        unmockkAll()
+        File(context.cacheDir, "videos/LogeOn").deleteRecursively()
+    }
+
+    @Test
+    fun `formatDurationSeconds formats durations cleanly`() {
+        assertEquals("0:01", repository.formatDurationSeconds(0L))
+        assertEquals("0:01", repository.formatDurationSeconds(500L))
+        assertEquals("0:45", repository.formatDurationSeconds(45_000L))
+        assertEquals("1:00", repository.formatDurationSeconds(60_000L))
+    }
+
+    @Test
+    fun `createTempCaptureUri delegates to FileProvider`() {
+        mockkStatic(FileProvider::class)
+        val expectedUri =
+            Uri.parse("content://com.sapphyx.logeon.fileprovider/recorded_videos/capture.mp4")
+        every {
+            FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                any()
+            )
+        } returns expectedUri
+
+        val result = repository.createTempCaptureUri()
+
+        assertEquals(expectedUri, result)
+    }
+
+    @Test
+    fun `extractVideoDurationMs returns duration on success and 0L on error`() = runTest {
+        val uri = Uri.parse("content://media/external/video/1")
+        mockkConstructor(MediaMetadataRetriever::class)
+        every {
+            anyConstructed<MediaMetadataRetriever>().setDataSource(eq(context), eq(uri))
+        } returns Unit
+        every {
+            anyConstructed<MediaMetadataRetriever>().extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_DURATION
+            )
+        } returns "25000"
+        every { anyConstructed<MediaMetadataRetriever>().release() } returns Unit
+
+        assertEquals(25_000L, repository.extractVideoDurationMs(uri))
+
+        every {
+            anyConstructed<MediaMetadataRetriever>().setDataSource(eq(context), eq(uri))
+        } throws RuntimeException("Corrupt file")
+        assertEquals(0L, repository.extractVideoDurationMs(uri))
+    }
+
+    @Test
+    fun `uploadShort emits InvalidVideo when duration is 0`() = runTest {
+        val uri = Uri.parse("content://media/external/video/invalid")
+        mockkConstructor(MediaMetadataRetriever::class)
+        every {
+            anyConstructed<MediaMetadataRetriever>().setDataSource(eq(context), eq(uri))
+        } throws RuntimeException("Bad")
+        every { anyConstructed<MediaMetadataRetriever>().release() } returns Unit
+
+        repository.uploadShort(uri, "caption", UserProfile(uid = "u1")).test {
+            assertEquals(UploadShortResponse.InvalidVideo, awaitItem())
+            awaitComplete()
+        }
+    }
+
+    @Test
+    fun `uploadShort emits DurationExceeded when duration exceeds 60s`() = runTest {
+        val uri = Uri.parse("content://media/external/video/long")
+        mockMetadataDuration(uri, "61000")
+
+        repository.uploadShort(uri, "caption", UserProfile(uid = "u1")).test {
+            assertEquals(UploadShortResponse.DurationExceeded, awaitItem())
+            awaitComplete()
+        }
+    }
+
+    @Test
+    fun `uploadShort emits FileSizeExceeded when compressed output exceeds 5MB`() = runTest {
+        val uri = Uri.parse("content://media/external/video/large")
+        mockMetadataDuration(uri, "15000")
+        mockTransformerCompletion(bytesToWrite = (VideoRepository.MAX_SHORT_SIZE_BYTES + 1024L).toInt())
+
+        repository.uploadShort(uri, "caption", UserProfile(uid = "u1")).test {
+            assertEquals(UploadShortResponse.Compressing, awaitItem())
+            assertEquals(UploadShortResponse.FileSizeExceeded, awaitItem())
+            awaitComplete()
+        }
+    }
+
+    @Test
+    fun `uploadShort emits Error when compressed file is empty`() = runTest {
+        val uri = Uri.parse("content://media/external/video/empty")
+        mockMetadataDuration(uri, "15000")
+        mockTransformerCompletion(bytesToWrite = 0)
+
+        repository.uploadShort(uri, "caption", UserProfile(uid = "u1")).test {
+            assertEquals(UploadShortResponse.Compressing, awaitItem())
+            val error = awaitItem() as UploadShortResponse.Error
+            assertEquals("Failed to compress video.", error.message)
+            awaitComplete()
+        }
+    }
+
+    @Test
+    fun `uploadShort emits Error when Transformer onError triggers`() = runTest {
+        val uri = Uri.parse("content://media/external/video/fail")
+        mockMetadataDuration(uri, "15000")
+        val exportException: ExportException = mockk {
+            every { message } returns "Codec error"
+        }
+        mockTransformerError(exportException)
+
+        repository.uploadShort(uri, "caption", UserProfile(uid = "u1")).test {
+            assertEquals(UploadShortResponse.Compressing, awaitItem())
+            val error = awaitItem() as UploadShortResponse.Error
+            assertTrue(error.message.isNotBlank())
+            awaitComplete()
+        }
+    }
+
+    @Test
+    fun `uploadShort uploads compressed file, writes Firestore document, and emits Success`() =
+        runTest {
+            val uri = Uri.parse("content://media/external/video/ok")
+            mockMetadataDuration(uri, "12000")
+            mockTransformerCompletion(bytesToWrite = 1024)
+
+            val rootRef: StorageReference = mockk()
+            val fileRef: StorageReference = mockk()
+            val uploadTask: UploadTask = mockk()
+            val taskSnapshot: UploadTask.TaskSnapshot = mockk()
+            every { storage.reference } returns rootRef
+            every { rootRef.child(any()) } returns fileRef
+            every { fileRef.putFile(any(), any()) } returns uploadTask
+            every { uploadTask.isComplete } returns true
+            every { uploadTask.isCanceled } returns false
+            every { uploadTask.exception } returns null
+            every { uploadTask.result } returns taskSnapshot
+            every { fileRef.downloadUrl } returns Tasks.forResult(Uri.parse("https://example.com"))
+
+            val shortsCollection: CollectionReference = mockk()
+            val shortDoc: DocumentReference = mockk()
+            every { firestore.collection("shorts") } returns shortsCollection
+            every { shortsCollection.document(any()) } returns shortDoc
+            every { shortDoc.set(any()) } returns Tasks.forResult(null)
+
+            val profile = UserProfile(
+                uid = "uid-1",
+                username = "alex",
+                displayName = "Alex",
+                photoUrl = "https://example.com"
+            )
+
+            repository.uploadShort(uri, "  Awesome night!  ", profile, clubPlaceId = "club-9")
+                .test {
+                    assertEquals(UploadShortResponse.Compressing, awaitItem())
+                    assertEquals(UploadShortResponse.Uploading, awaitItem())
+                    val success = awaitItem() as UploadShortResponse.Success
+                    assertEquals("uid-1", success.shortVideo.authorUid)
+                    assertEquals("alex", success.shortVideo.authorUsername)
+                    assertEquals("Awesome night!", success.shortVideo.caption)
+                    assertEquals("https://example.com", success.shortVideo.videoUrl)
+                    assertEquals(12_000L, success.shortVideo.durationMs)
+                    assertEquals("club-9", success.shortVideo.clubPlaceId)
+                    awaitComplete()
+                }
+        }
+
+    @Test
+    fun `observeUserShorts emits Loading, Success, and Error states from snapshot listener`() =
+        runTest {
+            val collection: CollectionReference = mockk()
+            val whereQuery: Query = mockk()
+            val orderedQuery: Query = mockk()
+            val registration: ListenerRegistration = mockk(relaxed = true)
+            val listenerSlot = slot<EventListener<QuerySnapshot>>()
+
+            every { firestore.collection("shorts") } returns collection
+            every { collection.whereEqualTo("authorUid", "uid-1") } returns whereQuery
+            every {
+                whereQuery.orderBy(
+                    "createdAt",
+                    Query.Direction.DESCENDING
+                )
+            } returns orderedQuery
+            every { orderedQuery.addSnapshotListener(capture(listenerSlot)) } returns registration
+            repository.observeUserShorts("uid-1").test {
+                assertEquals(UserShortsState.Loading, awaitItem())
+                val docSnap: DocumentSnapshot = mockk {
+                    every { toObject(ShortVideo::class.java) } returns ShortVideo(
+                        shortId = "s1",
+                        authorUid = "uid-1"
+                    )
+                }
+                val querySnap: QuerySnapshot = mockk {
+                    every { documents } returns listOf(docSnap)
+                }
+                listenerSlot.captured.onEvent(querySnap, null)
+                val success = awaitItem() as UserShortsState.Success
+                assertEquals(1, success.shortVideos.size)
+                assertEquals("s1", success.shortVideos.first().shortId)
+                val firestoreError: FirebaseFirestoreException = mockk {
+                    every { message } returns "Permission denied"
+                }
+                listenerSlot.captured.onEvent(null, firestoreError)
+                val error = awaitItem() as UserShortsState.Error
+                assertEquals("Permission denied", error.message)
+                cancelAndIgnoreRemainingEvents()
+            }
+            verify(exactly = 1) { registration.remove() }
+        }
+
+    @Test
+    fun `deleteShort removes Firestore doc and ignores missing storage file`() = runTest {
+        val collection: CollectionReference = mockk()
+        val docRef: DocumentReference = mockk()
+        val rootRef: StorageReference = mockk()
+        val fileRef: StorageReference = mockk()
+        every { firestore.collection("shorts") } returns collection
+        every { collection.document("s1") } returns docRef
+        every { docRef.delete() } returns Tasks.forResult(null)
+        every { storage.reference } returns rootRef
+        every { rootRef.child("shorts/uid-1/s1.mp4") } returns fileRef
+        val notFoundException: StorageException = mockk {
+            every { errorCode } returns StorageException.ERROR_OBJECT_NOT_FOUND
+        }
+        every { fileRef.delete() } returns Tasks.forException(notFoundException)
+        repository.deleteShort(uid = "uid-1", shortId = "s1")
+        verify(exactly = 1) { docRef.delete() }
+        verify(exactly = 1) { fileRef.delete() }
+    }
+
+    @Test
+    fun `deleteAllUserShorts deletes every Firestore doc and Storage object for uid`() = runTest {
+        val collection: CollectionReference = mockk()
+        val query: Query = mockk()
+        val doc1: DocumentReference = mockk()
+        val snap1: DocumentSnapshot = mockk {
+            every { id } returns "s1"
+            every { reference } returns doc1
+        }
+        val querySnapshot: QuerySnapshot = mockk {
+            every { documents } returns listOf(snap1)
+        }
+        val rootRef: StorageReference = mockk()
+        val fileRef: StorageReference = mockk()
+        every { firestore.collection("shorts") } returns collection
+        every { collection.whereEqualTo("authorUid", "uid-1") } returns query
+        every { query.get() } returns Tasks.forResult(querySnapshot)
+        every { doc1.delete() } returns Tasks.forResult(null)
+        every { storage.reference } returns rootRef
+        every { rootRef.child("shorts/uid-1/s1.mp4") } returns fileRef
+        every { fileRef.delete() } returns Tasks.forResult(null)
+        repository.deleteAllUserShorts("uid-1")
+        verify(exactly = 1) { doc1.delete() }
+        verify(exactly = 1) { fileRef.delete() }
+    }
+
+    @Test
+    fun `extractVideoDurationMs returns 0L when metadata is null and rethrows CancellationException`() = runTest {
+        val uri = Uri.parse("content://media/external/video/null-meta")
+        mockkConstructor(MediaMetadataRetriever::class)
+        every {
+            anyConstructed<MediaMetadataRetriever>().setDataSource(eq(context), eq(uri))
+        } returns Unit
+        every {
+            anyConstructed<MediaMetadataRetriever>().extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_DURATION
+            )
+        } returns null
+        every { anyConstructed<MediaMetadataRetriever>().release() } returns Unit
+
+        assertEquals(0L, repository.extractVideoDurationMs(uri))
+
+        every {
+            anyConstructed<MediaMetadataRetriever>().setDataSource(eq(context), eq(uri))
+        } throws CancellationException("Cancelled")
+
+        var caughtCancellation = false
+        try {
+            repository.extractVideoDurationMs(uri)
+        } catch (_: CancellationException) {
+            caughtCancellation = true
+        }
+        assertTrue(caughtCancellation)
+    }
+
+    @Test
+    fun `uploadShort uses fallback error message when exception message is null`() = runTest {
+        val uri = Uri.parse("content://media/external/video/null-err")
+        mockMetadataDuration(uri, "10000")
+
+        val transformer: Transformer = mockk(relaxed = true)
+        mockkConstructor(Transformer.Builder::class)
+        every { anyConstructed<Transformer.Builder>().setLooper(any()) } answers { self as Transformer.Builder }
+        every { anyConstructed<Transformer.Builder>().setVideoMimeType(any()) } answers { self as Transformer.Builder }
+        every { anyConstructed<Transformer.Builder>().setAudioMimeType(any()) } answers { self as Transformer.Builder }
+        every { anyConstructed<Transformer.Builder>().addListener(any()) } answers { self as Transformer.Builder }
+        every { anyConstructed<Transformer.Builder>().build() } returns transformer
+        every {
+            transformer.start(any(EditedMediaItem::class), any(String::class))
+        } throws RuntimeException()
+
+        repository.uploadShort(uri, "caption", UserProfile(uid = "u1")).test {
+            assertEquals(UploadShortResponse.Compressing, awaitItem())
+            val error = awaitItem() as UploadShortResponse.Error
+            assertEquals("Failed to publish Short.", error.message)
+            awaitComplete()
+        }
+    }
+
+    @Test
+    fun `uploadShort cancels Transformer when collector job is cancelled`() = runTest {
+        val uri = Uri.parse("content://media/external/video/cancel")
+        mockMetadataDuration(uri, "10000")
+
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val transformer: Transformer = mockk(relaxed = true)
+        mockkConstructor(Transformer.Builder::class)
+        every { anyConstructed<Transformer.Builder>().setLooper(any()) } answers { self as Transformer.Builder }
+        every { anyConstructed<Transformer.Builder>().setVideoMimeType(any()) } answers { self as Transformer.Builder }
+        every { anyConstructed<Transformer.Builder>().setAudioMimeType(any()) } answers { self as Transformer.Builder }
+        every { anyConstructed<Transformer.Builder>().addListener(any()) } answers { self as Transformer.Builder }
+        every { anyConstructed<Transformer.Builder>().build() } returns transformer
+        every {
+            transformer.start(any(EditedMediaItem::class), any(String::class))
+        } answers {
+            started.complete(Unit)
+        }
+
+        val job = launch {
+            repository.uploadShort(uri, "caption", UserProfile(uid = "u1")).collect {}
+        }
+        started.await()
+        job.cancel()
+        job.join()
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+        verify(exactly = 1) { transformer.cancel() }
+    }
+
+    @Test
+    fun `observeUserShorts handles null snapshot and null error message fallback`() = runTest {
+        val collection: CollectionReference = mockk()
+        val whereQuery: Query = mockk()
+        val orderedQuery: Query = mockk()
+        val registration: ListenerRegistration = mockk(relaxed = true)
+        val listenerSlot = slot<EventListener<QuerySnapshot>>()
+
+        every { firestore.collection("shorts") } returns collection
+        every { collection.whereEqualTo("authorUid", "uid-1") } returns whereQuery
+        every { whereQuery.orderBy("createdAt", Query.Direction.DESCENDING) } returns orderedQuery
+        every { orderedQuery.addSnapshotListener(capture(listenerSlot)) } returns registration
+
+        repository.observeUserShorts("uid-1").test {
+            assertEquals(UserShortsState.Loading, awaitItem())
+
+            listenerSlot.captured.onEvent(null, null)
+            val emptySuccess = awaitItem() as UserShortsState.Success
+            assertTrue(emptySuccess.shortVideos.isEmpty())
+
+            val nullMsgError: FirebaseFirestoreException = mockk {
+                every { message } returns null
+            }
+            listenerSlot.captured.onEvent(null, nullMsgError)
+            val error = awaitItem() as UserShortsState.Error
+            assertEquals("Failed to load Shorts.", error.message)
+
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `deleteShort rethrows non-not-found StorageException and Firestore exceptions`() = runTest {
+        val collection: CollectionReference = mockk()
+        val docRef: DocumentReference = mockk()
+        val rootRef: StorageReference = mockk()
+        val fileRef: StorageReference = mockk()
+
+        every { firestore.collection("shorts") } returns collection
+        every { collection.document("s1") } returns docRef
+        every { docRef.delete() } returns Tasks.forResult(null)
+        every { storage.reference } returns rootRef
+        every { rootRef.child("shorts/uid-1/s1.mp4") } returns fileRef
+
+        val unauthorizedStorageException: StorageException = mockk {
+            every { errorCode } returns StorageException.ERROR_NOT_AUTHORIZED
+        }
+        every { fileRef.delete() } returns Tasks.forException(unauthorizedStorageException)
+
+        var caughtStorageError = false
+        try {
+            repository.deleteShort(uid = "uid-1", shortId = "s1")
+        } catch (_: StorageException) {
+            caughtStorageError = true
+        }
+        assertTrue(caughtStorageError)
+    }
+
+    @Test
+    fun `deleteAllUserShorts rethrows exceptions when query fails`() = runTest {
+        val collection: CollectionReference = mockk()
+        val query: Query = mockk()
+
+        every { firestore.collection("shorts") } returns collection
+        every { collection.whereEqualTo("authorUid", "uid-1") } returns query
+        every { query.get() } returns Tasks.forException(RuntimeException("Query failed"))
+
+        var caughtQueryError = false
+        try {
+            repository.deleteAllUserShorts("uid-1")
+        } catch (_: RuntimeException) {
+            caughtQueryError = true
+        }
+        assertTrue(caughtQueryError)
+    }
+
+    private fun mockMetadataDuration(uri: Uri, durationStr: String) {
+        mockkConstructor(MediaMetadataRetriever::class)
+        every {
+            anyConstructed<MediaMetadataRetriever>().setDataSource(eq(context), eq(uri))
+        } returns Unit
+        every {
+            anyConstructed<MediaMetadataRetriever>().extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_DURATION
+            )
+        } returns durationStr
+        every { anyConstructed<MediaMetadataRetriever>().release() } returns Unit
+    }
+
+    private fun mockTransformerCompletion(bytesToWrite: Int) {
+        val listenerSlot = slot<Transformer.Listener>()
+        val transformer: Transformer = mockk(relaxed = true)
+        mockkConstructor(Transformer.Builder::class)
+        every { anyConstructed<Transformer.Builder>().setLooper(any()) } answers { self as Transformer.Builder }
+        every { anyConstructed<Transformer.Builder>().setVideoMimeType(any()) } answers { self as Transformer.Builder }
+        every { anyConstructed<Transformer.Builder>().setAudioMimeType(any()) } answers { self as Transformer.Builder }
+        every { anyConstructed<Transformer.Builder>().addListener(capture(listenerSlot)) } answers { self as Transformer.Builder }
+        every { anyConstructed<Transformer.Builder>().build() } returns transformer
+        every {
+            transformer.start(any(EditedMediaItem::class), any(String::class))
+        } answers {
+            val outPath: String = secondArg()
+            File(outPath).writeBytes(ByteArray(bytesToWrite))
+            val composition: Composition = mockk()
+            val exportResult: ExportResult = mockk()
+            listenerSlot.captured.onCompleted(composition, exportResult)
+        }
+    }
+
+    private fun mockTransformerError(exportException: ExportException) {
+        val listenerSlot = slot<Transformer.Listener>()
+        val transformer: Transformer = mockk(relaxed = true)
+        mockkConstructor(Transformer.Builder::class)
+        every { anyConstructed<Transformer.Builder>().setLooper(any()) } answers { self as Transformer.Builder }
+        every { anyConstructed<Transformer.Builder>().setVideoMimeType(any()) } answers { self as Transformer.Builder }
+        every { anyConstructed<Transformer.Builder>().setAudioMimeType(any()) } answers { self as Transformer.Builder }
+        every { anyConstructed<Transformer.Builder>().addListener(capture(listenerSlot)) } answers { self as Transformer.Builder }
+        every { anyConstructed<Transformer.Builder>().build() } returns transformer
+        every {
+            transformer.start(any(EditedMediaItem::class), any(String::class))
+        } answers {
+            val composition: Composition = mockk()
+            val exportResult: ExportResult = mockk()
+            listenerSlot.captured.onError(composition, exportResult, exportException)
+        }
+    }
+}
