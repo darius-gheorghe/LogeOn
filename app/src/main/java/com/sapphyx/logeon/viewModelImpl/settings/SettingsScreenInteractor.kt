@@ -5,6 +5,7 @@ import com.sapphyx.logeon.data.repository.AuthenticationRepository
 import com.sapphyx.logeon.data.repository.ThemeRepository
 import com.sapphyx.logeon.data.repository.UserProfileState
 import com.sapphyx.logeon.data.repository.UserRepository
+import com.sapphyx.logeon.data.repository.VideoRepository
 import com.sapphyx.logeon.viewModel.BaseInteractor
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
@@ -17,6 +18,7 @@ class SettingsScreenInteractor @Inject constructor(
     private val themeRepository: ThemeRepository,
     private val authRepository: AuthenticationRepository,
     private val userRepository: UserRepository,
+    private val videoRepository: VideoRepository
 ) : BaseInteractor<SettingsScreenAction, SettingsScreenResult> {
 
     override fun initResults(): Flow<SettingsScreenResult> = merge(
@@ -133,6 +135,7 @@ class SettingsScreenInteractor @Inject constructor(
             ?.profile
             ?.username
             .orEmpty()
+        videoRepository.deleteAllUserShorts(uid = uid)
         userRepository.deleteUserData(uid = uid, username = username)
     }
 

@@ -9,6 +9,7 @@ import com.sapphyx.logeon.data.repository.AuthenticationRepository
 import com.sapphyx.logeon.data.repository.ThemeRepository
 import com.sapphyx.logeon.data.repository.UserProfileState
 import com.sapphyx.logeon.data.repository.UserRepository
+import com.sapphyx.logeon.data.repository.VideoRepository
 import com.sapphyx.logeon.data.repository.util.authentication.PasswordValidationResult
 import com.sapphyx.logeon.viewModelImpl.settings.SettingsScreenAction
 import com.sapphyx.logeon.viewModelImpl.settings.SettingsScreenInteractor
@@ -33,6 +34,7 @@ class SettingsScreenInteractorTest {
     private lateinit var themeRepository: ThemeRepository
     private lateinit var authRepository: AuthenticationRepository
     private lateinit var userRepository: UserRepository
+    private lateinit var videoRepository: VideoRepository
     private lateinit var interactor: SettingsScreenInteractor
 
     @Before
@@ -40,10 +42,12 @@ class SettingsScreenInteractorTest {
         themeRepository = mockk(relaxed = true)
         authRepository = mockk(relaxed = true)
         userRepository = mockk(relaxed = true)
+        videoRepository = mockk(relaxed = true)
         interactor = SettingsScreenInteractor(
             themeRepository = themeRepository,
             authRepository = authRepository,
             userRepository = userRepository,
+            videoRepository = videoRepository
         )
     }
 
@@ -196,6 +200,7 @@ class SettingsScreenInteractorTest {
                 UserProfileState.Success(profile)
             )
             coEvery { userRepository.deleteUserData(uid = "uid-1", username = "alex") } just runs
+            coEvery { videoRepository.deleteAllUserShorts(uid = "uid-1") } just runs
 
             every {
                 authRepository.deleteAccount(
@@ -236,6 +241,9 @@ class SettingsScreenInteractorTest {
                     username = "alex"
                 )
             }
+            coVerify(exactly = 1) {
+                videoRepository.deleteAllUserShorts(uid = "uid-1")
+            }
         }
 
     @Test
@@ -247,6 +255,7 @@ class SettingsScreenInteractorTest {
             UserProfileState.NotFound
         )
         coEvery { userRepository.deleteUserData(uid = "uid-1", username = "") } just runs
+        coEvery { videoRepository.deleteAllUserShorts(uid = "uid-1") } just runs
         every {
             authRepository.deleteAccount(
                 currentPassword = "secret",
@@ -259,6 +268,9 @@ class SettingsScreenInteractorTest {
         }
         beforeDeleteSlot.captured.invoke("uid-1")
         coVerify(exactly = 1) { userRepository.deleteUserData(uid = "uid-1", username = "") }
+        coVerify(exactly = 1) {
+            videoRepository.deleteAllUserShorts(uid = "uid-1")
+        }
     }
 
     @Test
@@ -283,6 +295,7 @@ class SettingsScreenInteractorTest {
                 username = "alex_g"
             )
         } just runs
+        coEvery { videoRepository.deleteAllUserShorts(uid = "uid-google-1") } just runs
         every {
             authRepository.deleteAccountWithGoogle(
                 context = mockContext,
@@ -312,6 +325,9 @@ class SettingsScreenInteractorTest {
                 uid = "uid-google-1",
                 username = "alex_g"
             )
+        }
+        coVerify(exactly = 1) {
+            videoRepository.deleteAllUserShorts(uid = "uid-google-1")
         }
     }
 }
