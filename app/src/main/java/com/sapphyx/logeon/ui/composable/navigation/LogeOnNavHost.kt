@@ -14,12 +14,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.navArgument
 import com.sapphyx.logeon.navigation.LogeOnDestinations
+import com.sapphyx.logeon.navigation.ParameterizedDestination
 import com.sapphyx.logeon.navigation.bottomNavigation.BottomNavItem
 
 private const val TRANSITION_DURATION_MS = 300
@@ -68,6 +72,18 @@ fun LogeOnNavHost(
                 composable(destination.route) {
                     destination.content()
                 }
+            }
+
+            //Parameterised destinations
+            composable(
+                route = ParameterizedDestination.UserProfile.PATTERN,
+                arguments = listOf(
+                    navArgument(ParameterizedDestination.UserProfile.ARG_UID) {
+                        type = NavType.StringType
+                    }
+                )
+            ) {
+                //UserProfileScreen.Content(hiltViewModel())
             }
         }
     }

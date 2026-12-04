@@ -24,8 +24,11 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageException
 import com.google.firebase.storage.storageMetadata
+import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
+import com.sapphyx.logeon.data.model.UserTasteProfile
+import com.sapphyx.logeon.data.repository.util.video.ShortVideoRecommender
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -56,10 +59,20 @@ class VideoRepository @OptIn(UnstableApi::class)
     private val externalScope: CoroutineScope,
     private val firestore: FirebaseFirestore,
     private val storage: FirebaseStorage,
-    val cacheDataSourceFactory: CacheDataSource.Factory
+    val cacheDataSourceFactory: CacheDataSource.Factory,
+    private val shortVideoRecommender: ShortVideoRecommender = ShortVideoRecommender()
 ) {
 
     private val userShortsFlowCache = ConcurrentHashMap<String, SharedFlow<UserShortsState>>()
+    private val feedCache = ConcurrentHashMap<String, CachedFeedEntry>()
+    private val tasteProfileFlowCache = ConcurrentHashMap<String, SharedFlow<UserTasteProfile>>()
+    private val likedShortsCache = ConcurrentHashMap<String, Boolean>()
+    private val commentsFlowCache = ConcurrentHashMap<String, SharedFlow<List<ShortComment>>>()
+
+    private data class CachedFeedEntry(
+        val shorts: List<ShortVideo>,
+        val fetchedAtMillis: Long
+    )
 
     fun observeUserShorts(uid: String): Flow<UserShortsState> {
         return userShortsFlowCache.getOrPut(uid) {
@@ -129,6 +142,7 @@ class VideoRepository @OptIn(UnstableApi::class)
         videoUri: Uri,
         caption: String,
         authorProfile: UserProfile,
+        //Add implementation for adding clubPlaceId after implementing home page
         clubPlaceId: String? = null
     ): Flow<UploadShortResponse> = flow {
         val durationMs = extractVideoDurationMs(videoUri)
@@ -181,7 +195,8 @@ class VideoRepository @OptIn(UnstableApi::class)
                 createdAt = System.currentTimeMillis(),
                 likeCount = 0L,
                 commentCount = 0L,
-                clubPlaceId = clubPlaceId
+                clubPlaceId = clubPlaceId,
+                tags = shortVideoRecommender.extractHashtags(caption)
             )
 
             firestore.collection(SHORTS_COLLECTION)
@@ -212,6 +227,8 @@ class VideoRepository @OptIn(UnstableApi::class)
                 .await()
 
             deleteShortStorageFile(uid = uid, shortId = shortId)
+            feedCache.clear()
+            commentsFlowCache.remove(shortId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -230,8 +247,11 @@ class VideoRepository @OptIn(UnstableApi::class)
             for (doc in snapshot.documents) {
                 doc.reference.delete().await()
                 deleteShortStorageFile(uid = uid, shortId = doc.id)
+                commentsFlowCache.remove(doc.id)
             }
             userShortsFlowCache.remove(uid)
+            feedCache.clear()
+            tasteProfileFlowCache.remove(uid)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -305,6 +325,313 @@ class VideoRepository @OptIn(UnstableApi::class)
         }
     }
 
+    fun observeUserTasteProfile(uid: String): Flow<UserTasteProfile> {
+        return tasteProfileFlowCache.getOrPut(uid) {
+            callbackFlow {
+                val registration = firestore.collection(USERS_COLLECTION)
+                    .document(uid)
+                    .collection(TASTE_PROFILE_SUBCOLLECTION)
+                    .document(TASTE_SUMMARY_DOC)
+                    .addSnapshotListener { snapshot, error ->
+                        if (error != null) {
+                            Log.e(LOG_TAG, LOG_TASTE_PROFILE_ERROR, error)
+                            trySend(UserTasteProfile())
+                            return@addSnapshotListener
+                        }
+                        trySend(
+                            snapshot?.toObject(UserTasteProfile::class.java) ?: UserTasteProfile()
+                        )
+                    }
+
+                awaitClose { registration.remove() }
+            }.shareIn(
+                scope = externalScope,
+                started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
+                replay = 1
+            )
+        }
+    }
+
+    suspend fun getRecommendedShorts(
+        uid: String,
+        forceRefresh: Boolean = false
+    ): List<ShortVideo> {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            val cached = feedCache[uid]
+            if (cached != null && (now - cached.fetchedAtMillis) < FEED_CACHE_TTL_MS) {
+                return cached.shorts
+            }
+        }
+
+        return try {
+            val candidatesSnapshot = firestore.collection(SHORTS_COLLECTION)
+                .orderBy(FIELD_CREATED_AT, Query.Direction.DESCENDING)
+                .limit(FEED_CANDIDATE_LIMIT)
+                .get()
+                .await()
+
+            val candidates = candidatesSnapshot.documents
+                .mapNotNull { it.toObject(ShortVideo::class.java) }
+
+            val tasteProfile = if (uid.isNotBlank()) {
+                firestore.collection(USERS_COLLECTION)
+                    .document(uid)
+                    .collection(TASTE_PROFILE_SUBCOLLECTION)
+                    .document(TASTE_SUMMARY_DOC)
+                    .get()
+                    .await()
+                    .toObject(UserTasteProfile::class.java)
+                    ?: UserTasteProfile()
+            } else {
+                UserTasteProfile()
+            }
+
+            val ranked = shortVideoRecommender.rankCandidates(
+                candidates = candidates,
+                tasteProfile = tasteProfile,
+                currentUserUid = uid,
+                nowMillis = now
+            )
+
+            feedCache[uid] = CachedFeedEntry(shorts = ranked, fetchedAtMillis = now)
+            ranked
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_FEED_ERROR, e)
+            throw e
+        }
+    }
+
+    suspend fun isShortLiked(uid: String, shortId: String): Boolean {
+        if (uid.isBlank() || shortId.isBlank()) return false
+        val cacheKey = "${uid}_$shortId"
+        likedShortsCache[cacheKey]?.let { return it }
+
+        return try {
+            val doc = firestore.collection(SHORTS_COLLECTION)
+                .document(shortId)
+                .collection(LIKES_SUBCOLLECTION)
+                .document(uid)
+                .get()
+                .await()
+            val liked = doc.exists()
+            likedShortsCache[cacheKey] = liked
+            liked
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_LIKE_CHECK_ERROR, e)
+            false
+        }
+    }
+
+    suspend fun toggleShortLike(
+        uid: String,
+        short: ShortVideo,
+        currentlyLiked: Boolean
+    ): Boolean {
+        val newLiked = !currentlyLiked
+        val cacheKey = "${uid}_${short.shortId}"
+        likedShortsCache[cacheKey] = newLiked
+
+        val shortRef = firestore.collection(SHORTS_COLLECTION).document(short.shortId)
+        val likeRef = shortRef.collection(LIKES_SUBCOLLECTION).document(uid)
+
+        return try {
+            firestore.runTransaction { transaction ->
+                val snapshot = transaction.get(shortRef)
+                val currentCount = snapshot.getLong(FIELD_LIKE_COUNT) ?: short.likeCount
+                if (newLiked) {
+                    transaction.set(
+                        likeRef,
+                        mapOf(FIELD_UID to uid, FIELD_CREATED_AT to System.currentTimeMillis())
+                    )
+                    transaction.update(shortRef, FIELD_LIKE_COUNT, currentCount + 1L)
+                } else {
+                    transaction.delete(likeRef)
+                    transaction.update(
+                        shortRef,
+                        FIELD_LIKE_COUNT,
+                        (currentCount - 1L).coerceAtLeast(0L)
+                    )
+                }
+            }.await()
+
+            if (newLiked) {
+                recordShortSignal(
+                    uid = uid,
+                    short = short,
+                    deltaScore = SIGNAL_LIKE_DELTA,
+                    markWatched = true
+                )
+            }
+            newLiked
+        } catch (e: CancellationException) {
+            likedShortsCache[cacheKey] = currentlyLiked
+            throw e
+        } catch (e: Exception) {
+            likedShortsCache[cacheKey] = currentlyLiked
+            Log.e(LOG_TAG, LOG_TOGGLE_LIKE_ERROR, e)
+            throw e
+        }
+    }
+
+    fun observeShortComments(shortId: String): Flow<List<ShortComment>> {
+        return commentsFlowCache.getOrPut(shortId) {
+            callbackFlow {
+                val registration = firestore.collection(SHORTS_COLLECTION)
+                    .document(shortId)
+                    .collection(COMMENTS_SUBCOLLECTION)
+                    .orderBy(FIELD_CREATED_AT, Query.Direction.ASCENDING)
+                    .limit(COMMENTS_LIMIT)
+                    .addSnapshotListener { snapshot, error ->
+                        if (error != null) {
+                            Log.e(LOG_TAG, LOG_COMMENTS_ERROR, error)
+                            trySend(emptyList())
+                            return@addSnapshotListener
+                        }
+                        val comments = snapshot?.documents
+                            ?.mapNotNull { it.toObject(ShortComment::class.java) }
+                            .orEmpty()
+                        trySend(comments)
+                    }
+
+                awaitClose { registration.remove() }
+            }.shareIn(
+                scope = externalScope,
+                started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
+                replay = 1
+            )
+        }
+    }
+
+    suspend fun addComment(
+        short: ShortVideo,
+        authorProfile: UserProfile,
+        text: String
+    ): ShortComment {
+        val trimmedText = text.trim().take(MAX_COMMENT_LENGTH)
+        require(trimmedText.isNotEmpty()) { "Comment text cannot be blank." }
+
+        val commentId = UUID.randomUUID().toString()
+        val comment = ShortComment(
+            commentId = commentId,
+            shortId = short.shortId,
+            authorUid = authorProfile.uid,
+            authorUsername = authorProfile.username,
+            authorDisplayName = authorProfile.displayName,
+            authorPhotoUrl = authorProfile.photoUrl,
+            text = trimmedText,
+            createdAt = System.currentTimeMillis()
+        )
+
+        val shortRef = firestore.collection(SHORTS_COLLECTION).document(short.shortId)
+        val commentRef = shortRef.collection(COMMENTS_SUBCOLLECTION).document(commentId)
+
+        try {
+            firestore.runTransaction { transaction ->
+                val snapshot = transaction.get(shortRef)
+                val currentCount = snapshot.getLong(FIELD_COMMENT_COUNT) ?: short.commentCount
+                transaction.set(commentRef, comment)
+                transaction.update(shortRef, FIELD_COMMENT_COUNT, currentCount + 1L)
+            }.await()
+
+            recordShortSignal(
+                uid = authorProfile.uid,
+                short = short,
+                deltaScore = SIGNAL_COMMENT_DELTA,
+                markWatched = true
+            )
+            return comment
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_ADD_COMMENT_ERROR, e)
+            throw e
+        }
+    }
+
+    suspend fun recordWatchProgress(
+        uid: String,
+        short: ShortVideo,
+        watchedMs: Long
+    ) {
+        if (uid.isBlank() || short.durationMs <= 0L) return
+        val watchRatio = watchedMs.toDouble() / short.durationMs.toDouble()
+
+        val deltaScore = when {
+            watchRatio >= HIGH_WATCH_RATIO -> SIGNAL_COMPLETION_DELTA
+            watchRatio <= LOW_WATCH_RATIO -> SIGNAL_SKIP_DELTA
+            else -> return
+        }
+
+        recordShortSignal(
+            uid = uid,
+            short = short,
+            deltaScore = deltaScore,
+            markWatched = watchRatio >= HIGH_WATCH_RATIO
+        )
+    }
+
+    private suspend fun recordShortSignal(
+        uid: String,
+        short: ShortVideo,
+        deltaScore: Double,
+        markWatched: Boolean
+    ) {
+        if (uid.isBlank()) return
+        try {
+            val summaryRef = firestore.collection(USERS_COLLECTION)
+                .document(uid)
+                .collection(TASTE_PROFILE_SUBCOLLECTION)
+                .document(TASTE_SUMMARY_DOC)
+
+            firestore.runTransaction { transaction ->
+                val current = transaction.get(summaryRef)
+                    .toObject(UserTasteProfile::class.java)
+                    ?: UserTasteProfile()
+
+                val updatedWatched = if (markWatched) {
+                    (current.watchedShortIds + short.shortId)
+                        .distinct()
+                        .takeLast(MAX_WATCHED_HISTORY)
+                } else {
+                    current.watchedShortIds
+                }
+                val updatedAuthors = current.authorScores.toMutableMap().apply {
+                    if (short.authorUid.isNotBlank() && short.authorUid != uid) {
+                        val next = ((this[short.authorUid] ?: 0.0) + deltaScore)
+                            .coerceIn(MIN_AFFINITY_SCORE, MAX_AFFINITY_SCORE)
+                        this[short.authorUid] = next
+                    }
+                }
+                val updatedTags = current.tagScores.toMutableMap().apply {
+                    short.tags.forEach { rawTag ->
+                        val tag = rawTag.lowercase()
+                        val next = ((this[tag] ?: 0.0) + deltaScore)
+                            .coerceIn(MIN_AFFINITY_SCORE, MAX_AFFINITY_SCORE)
+                        this[tag] = next
+                    }
+                }
+                transaction.set(
+                    summaryRef,
+                    UserTasteProfile(
+                        watchedShortIds = updatedWatched,
+                        authorScores = updatedAuthors,
+                        tagScores = updatedTags,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+            }.await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_SIGNAL_ERROR, e)
+        }
+    }
+
     companion object {
         const val MAX_SHORT_DURATION_MS = 60_000L
         const val MAX_SHORT_SIZE_BYTES = 5L * 1024L * 1024L
@@ -325,6 +652,34 @@ class VideoRepository @OptIn(UnstableApi::class)
         private const val DEFAULT_COMPRESSION_ERROR = "Failed to compress video."
         private const val DEFAULT_UPLOAD_ERROR = "Failed to publish Short."
         private const val DEFAULT_OBSERVE_ERROR = "Failed to load Shorts."
+        const val MAX_COMMENT_LENGTH = 300
+        private const val USERS_COLLECTION = "users"
+        private const val TASTE_PROFILE_SUBCOLLECTION = "taste_profile"
+        private const val TASTE_SUMMARY_DOC = "summary"
+        private const val LIKES_SUBCOLLECTION = "likes"
+        private const val COMMENTS_SUBCOLLECTION = "comments"
+        private const val FIELD_UID = "uid"
+        private const val FIELD_LIKE_COUNT = "likeCount"
+        private const val FIELD_COMMENT_COUNT = "commentCount"
+        private const val FEED_CACHE_TTL_MS = 3L * 60L * 1000L
+        private const val FEED_CANDIDATE_LIMIT = 60L
+        private const val COMMENTS_LIMIT = 50L
+        private const val MAX_WATCHED_HISTORY = 150
+        private const val HIGH_WATCH_RATIO = 0.80
+        private const val LOW_WATCH_RATIO = 0.15
+        private const val SIGNAL_LIKE_DELTA = 4.0
+        private const val SIGNAL_COMMENT_DELTA = 5.0
+        private const val SIGNAL_COMPLETION_DELTA = 3.0
+        private const val SIGNAL_SKIP_DELTA = -1.0
+        private const val MIN_AFFINITY_SCORE = -5.0
+        private const val MAX_AFFINITY_SCORE = 25.0
+        private const val LOG_TASTE_PROFILE_ERROR = "Error observing taste profile"
+        private const val LOG_FEED_ERROR = "Error loading recommended shorts"
+        private const val LOG_LIKE_CHECK_ERROR = "Error checking short like status"
+        private const val LOG_TOGGLE_LIKE_ERROR = "Error toggling short like"
+        private const val LOG_COMMENTS_ERROR = "Error observing short comments"
+        private const val LOG_ADD_COMMENT_ERROR = "Error adding short comment"
+        private const val LOG_SIGNAL_ERROR = "Error recording short interaction signal"
     }
 }
 

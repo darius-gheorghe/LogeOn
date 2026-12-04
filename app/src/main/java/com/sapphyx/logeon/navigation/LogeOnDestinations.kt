@@ -58,6 +58,13 @@ enum class LogeOnDestinations(
         route = DestinationRoutes.SETTINGS_ROUTE,
         hasBottomNavigation = false,
         content = { SettingsScreen.Content(hiltViewModel()) }),
+    UserSearch(
+        route = DestinationRoutes.USER_SEARCH_ROUTE,
+        hasBottomNavigation = false,
+        content = { //UserSearchScreen.Content(hiltViewModel())
+             }
+    ),
+
 }
 
 private object DestinationRoutes {
@@ -71,4 +78,5 @@ private object DestinationRoutes {
     const val ADD_ROUTE = "add"
     const val PROFILE_ROUTE = "profile"
     const val SETTINGS_ROUTE = "settings"
+    const val USER_SEARCH_ROUTE = "user-search"
 }

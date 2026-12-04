@@ -14,7 +14,7 @@ import com.sapphyx.logeon.data.repository.AppThemeMode
 import com.sapphyx.logeon.data.repository.ThemeRepository
 import com.sapphyx.logeon.ui.composable.mainScreen.MainScreen
 import com.sapphyx.logeon.ui.theme.LogeOnTheme
-import com.sapphyx.logeon.viewModelImpl.main.MainViewModel
+import com.sapphyx.logeon.viewModelImpl.main.MainScreenViewModel
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
@@ -24,7 +24,7 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var themeRepository: ThemeRepository
 
-    private val viewModel: MainViewModel by viewModels<MainViewModel>()
+    private val viewModel: MainScreenViewModel by viewModels<MainScreenViewModel>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

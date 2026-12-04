@@ -10,7 +10,7 @@ import com.sapphyx.logeon.data.repository.UserRepository
 import com.sapphyx.logeon.navigation.LogeOnDestinations
 import com.sapphyx.logeon.navigation.NavigationCommands
 import com.sapphyx.logeon.navigation.NavigationManager
-import com.sapphyx.logeon.viewModelImpl.main.MainInteractor
+import com.sapphyx.logeon.viewModelImpl.main.MainScreenInteractor
 import com.sapphyx.logeon.viewModelImpl.main.MainScreenAction
 import com.sapphyx.logeon.viewModelImpl.main.MainScreenResult
 import io.mockk.every
@@ -23,7 +23,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-class MainInteractorTest {
+class MainScreenInteractorTest {
 
     private val authRepository: AuthenticationRepository = mockk(relaxed = true)
     private val userRepository: UserRepository = mockk()
@@ -31,7 +31,7 @@ class MainInteractorTest {
         every { navigateCommands } returns MutableSharedFlow()
     }
 
-    private val interactor = MainInteractor(authRepository, userRepository, navigationManager)
+    private val interactor = MainScreenInteractor(authRepository, userRepository, navigationManager)
 
     @Test
     fun `initResults emits NotLoggedIn when AuthStatus is LoggedOut`() = runTest {

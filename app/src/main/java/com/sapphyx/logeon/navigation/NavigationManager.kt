@@ -12,6 +12,10 @@ class NavigationManager {
         _commands.tryEmit(navigationCommand)
     }
 
+    fun navigate(destination: ParameterizedDestination) {
+        _commands.tryEmit(NavigationCommands.NavigateRouteCommand(destination.buildRoute()))
+    }
+
     fun navigateBack() {
         val popBackCommand = NavigationCommands.PopBackCommand
         _commands.tryEmit(popBackCommand)
@@ -20,5 +24,20 @@ class NavigationManager {
 
 sealed interface NavigationCommands {
     data class NavigateCommand(val destination: LogeOnDestinations) : NavigationCommands
+    data class NavigateRouteCommand(val route: String) : NavigationCommands
     object PopBackCommand : NavigationCommands
+}
+
+sealed interface ParameterizedDestination {
+    fun buildRoute(): String
+
+    data class UserProfile(val uid: String) : ParameterizedDestination {
+        override fun buildRoute(): String = createRoute(uid)
+
+        companion object {
+            const val ARG_UID = "uid"
+            const val PATTERN = "user-profile/{$ARG_UID}"
+            fun createRoute(uid: String): String = "user-profile/$uid"
+        }
+    }
 }

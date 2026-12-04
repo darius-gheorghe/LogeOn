@@ -6,7 +6,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 
 @HiltViewModel
-class MainViewModel @Inject constructor(interactor: MainInteractor) :
+class MainScreenViewModel @Inject constructor(interactor: MainScreenInteractor) :
     BaseViewModel<MainScreenState, MainScreenAction, MainScreenEffect, MainScreenResult>(
         interactor = interactor,
         initialUiState = MainScreenState.Loading
@@ -66,6 +66,11 @@ class MainViewModel @Inject constructor(interactor: MainInteractor) :
                 previousState
             }
 
+            is MainScreenResult.NavigateWithRoute -> {
+                emitEffect(MainScreenEffect.NavigateWithDestination(result.route))
+                previousState
+            }
+
             is MainScreenResult.NavigateWithNavBar -> {
                 emitEffect(MainScreenEffect.NavigateWithNavBar(result.route))
                 previousState
@@ -111,4 +116,5 @@ sealed interface MainScreenResult {
     data class NavigateWithDestination(val destination: LogeOnDestinations) : MainScreenResult
     data class NavigateWithNavBar(val route: String) : MainScreenResult
     data object PopBack : MainScreenResult
+    data class NavigateWithRoute(val route: String) : MainScreenResult
 }

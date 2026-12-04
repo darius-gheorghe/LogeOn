@@ -28,11 +28,11 @@ import com.sapphyx.logeon.ui.composable.navigation.LogeOnNavHost
 import com.sapphyx.logeon.viewModelImpl.main.MainScreenAction
 import com.sapphyx.logeon.viewModelImpl.main.MainScreenEffect
 import com.sapphyx.logeon.viewModelImpl.main.MainScreenState
-import com.sapphyx.logeon.viewModelImpl.main.MainViewModel
+import com.sapphyx.logeon.viewModelImpl.main.MainScreenViewModel
 import kotlinx.coroutines.flow.SharedFlow
 
 object MainScreen :
-    BaseScreen<MainScreenState, MainScreenAction, MainScreenEffect, MainViewModel>() {
+    BaseScreen<MainScreenState, MainScreenAction, MainScreenEffect, MainScreenViewModel>() {
 
     @Composable
     override fun Screen(

@@ -3,12 +3,12 @@ package com.sapphyx.logeon.test.viewModelImpl.main
 import app.cash.turbine.test
 import com.sapphyx.logeon.navigation.LogeOnDestinations
 import com.sapphyx.logeon.util.MainDispatcherRule
-import com.sapphyx.logeon.viewModelImpl.main.MainInteractor
+import com.sapphyx.logeon.viewModelImpl.main.MainScreenInteractor
 import com.sapphyx.logeon.viewModelImpl.main.MainScreenAction
 import com.sapphyx.logeon.viewModelImpl.main.MainScreenEffect
 import com.sapphyx.logeon.viewModelImpl.main.MainScreenResult
 import com.sapphyx.logeon.viewModelImpl.main.MainScreenState
-import com.sapphyx.logeon.viewModelImpl.main.MainViewModel
+import com.sapphyx.logeon.viewModelImpl.main.MainScreenViewModel
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -18,7 +18,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
-class MainViewModelTest {
+class MainScreenViewModelTest {
 
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
@@ -27,11 +27,11 @@ class MainViewModelTest {
     fun `initial auth state from Loading updates uiState without emitting AuthNavigation`() =
         runTest {
             val resultsFlow = MutableSharedFlow<MainScreenResult>(extraBufferCapacity = 4)
-            val interactor: MainInteractor = mockk {
+            val interactor: MainScreenInteractor = mockk {
                 every { initResults() } returns resultsFlow
             }
 
-            val viewModel = MainViewModel(interactor)
+            val viewModel = MainScreenViewModel(interactor)
             assertEquals(MainScreenState.Loading, viewModel.uiState.value)
 
             viewModel.uiEffect.test {
@@ -49,11 +49,11 @@ class MainViewModelTest {
     @Test
     fun `transitions between auth and onboarding states emit AuthNavigation effects`() = runTest {
         val resultsFlow = MutableSharedFlow<MainScreenResult>(extraBufferCapacity = 8)
-        val interactor: MainInteractor = mockk {
+        val interactor: MainScreenInteractor = mockk {
             every { initResults() } returns resultsFlow
         }
 
-        val viewModel = MainViewModel(interactor)
+        val viewModel = MainScreenViewModel(interactor)
 
         viewModel.uiEffect.test {
             // Initial transition from Loading -> NotLoggedIn (no effect)
@@ -99,11 +99,11 @@ class MainViewModelTest {
     fun `ProfileError transitions to Error state and recovery emits no AuthNavigation`() =
         runTest {
             val resultsFlow = MutableSharedFlow<MainScreenResult>(extraBufferCapacity = 4)
-            val interactor: MainInteractor = mockk {
+            val interactor: MainScreenInteractor = mockk {
                 every { initResults() } returns resultsFlow
             }
 
-            val viewModel = MainViewModel(interactor)
+            val viewModel = MainScreenViewModel(interactor)
 
             viewModel.uiEffect.test {
                 resultsFlow.tryEmit(MainScreenResult.ProfileError("Network timeout"))
@@ -123,14 +123,14 @@ class MainViewModelTest {
     @Test
     fun `navigation results and BottomBarClick emit expected navigation effects`() = runTest {
         val resultsFlow = MutableSharedFlow<MainScreenResult>(extraBufferCapacity = 4)
-        val interactor: MainInteractor = mockk {
+        val interactor: MainScreenInteractor = mockk {
             every { initResults() } returns resultsFlow
             every {
                 actionToResult(MainScreenAction.BottomBarClick(LogeOnDestinations.Profile.route))
             } returns flowOf(MainScreenResult.NavigateWithNavBar(LogeOnDestinations.Profile.route))
         }
 
-        val viewModel = MainViewModel(interactor)
+        val viewModel = MainScreenViewModel(interactor)
 
         viewModel.uiEffect.test {
             resultsFlow.tryEmit(MainScreenResult.NavigateWithDestination(LogeOnDestinations.SignUp))

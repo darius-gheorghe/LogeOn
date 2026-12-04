@@ -12,5 +12,6 @@ data class ShortVideo(
     val createdAt: Long = 0L,
     val likeCount: Long = 0L,
     val commentCount: Long = 0L,
-    val clubPlaceId: String? = null
+    val clubPlaceId: String? = null,
+    val tags: List<String> = emptyList()
 )

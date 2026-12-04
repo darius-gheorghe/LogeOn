@@ -18,7 +18,7 @@ import kotlinx.coroutines.flow.onStart
 import javax.inject.Inject
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class MainInteractor @Inject constructor(
+class MainScreenInteractor @Inject constructor(
     private val authRepository: AuthenticationRepository,
     private val userRepository: UserRepository,
     private val navigationManager: NavigationManager
@@ -78,6 +78,9 @@ class MainInteractor @Inject constructor(
             when (command) {
                 is NavigationCommands.NavigateCommand ->
                     MainScreenResult.NavigateWithDestination(command.destination)
+
+                is NavigationCommands.NavigateRouteCommand ->
+                    MainScreenResult.NavigateWithRoute(command.route)
 
                 is NavigationCommands.PopBackCommand ->
                     MainScreenResult.PopBack

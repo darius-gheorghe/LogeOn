@@ -43,6 +43,7 @@ class UserRepository @Inject constructor(
 ) {
 
     private val profileFlowCache = ConcurrentHashMap<String, SharedFlow<UserProfileState>>()
+    private val searchCache = ConcurrentHashMap<String, List<UserProfile>>()
 
     fun observeUserProfile(uid: String): Flow<UserProfileState> {
         return profileFlowCache.getOrPut(uid) {
@@ -295,11 +296,44 @@ class UserRepository @Inject constructor(
                 transaction.delete(userDocRef)
             }.await()
             deleteProfilePhoto(uid)
+            searchCache.clear()
             profileFlowCache.remove(uid)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(LOG_TAG, LOG_DELETE_USER_DATA_ERROR, e)
+            throw e
+        }
+    }
+
+    suspend fun searchUsers(query: String, excludeUid: String = ""): List<UserProfile> {
+        val normalized = query.trim().lowercase()
+        if (normalized.length < MIN_SEARCH_QUERY_LENGTH) return emptyList()
+
+        val cached = searchCache[normalized]
+        if (cached != null) {
+            return cached.filterNot { it.uid == excludeUid }
+        }
+
+        return try {
+            val snapshot = firestore.collection(USERS_COLLECTION)
+                .orderBy(FIELD_USERNAME)
+                .startAt(normalized)
+                .endAt(normalized + SEARCH_PREFIX_END)
+                .limit(SEARCH_RESULT_LIMIT)
+                .get()
+                .await()
+
+            val results = snapshot.documents
+                .mapNotNull { it.toObject(UserProfile::class.java) }
+                .filter { it.onboardingCompleted }
+
+            searchCache[normalized] = results
+            results.filterNot { it.uid == excludeUid }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_SEARCH_USERS_ERROR, e)
             throw e
         }
     }
@@ -398,6 +432,10 @@ class UserRepository @Inject constructor(
         const val LOG_DELETE_USER_DATA_ERROR = "Error deleting user data"
         const val LOG_UPLOAD_PHOTO_ERROR = "Error uploading profile photo"
         const val LOG_DELETE_PHOTO_ERROR = "Error deleting profile photo"
+        const val SEARCH_PREFIX_END = "\uf8ff"
+        const val MIN_SEARCH_QUERY_LENGTH = 2
+        const val SEARCH_RESULT_LIMIT = 20L
+        const val LOG_SEARCH_USERS_ERROR = "Error searching users"
     }
 }
 
