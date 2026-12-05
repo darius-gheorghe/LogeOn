@@ -195,6 +195,7 @@ sealed interface PulseScreenAction {
     data class SubmitCommentClick(val shortVideo: ShortVideo, val text: String) : PulseScreenAction
     data class RecordWatchProgress(val shortVideo: ShortVideo, val watchedMs: Long) :
         PulseScreenAction
+    data class PrecacheShort(val videoUrl: String) : PulseScreenAction
 }
 
 sealed interface PulseScreenEffect {

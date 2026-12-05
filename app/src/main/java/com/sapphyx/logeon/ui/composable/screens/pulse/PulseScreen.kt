@@ -84,8 +84,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -100,14 +98,9 @@ import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenAction
 import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenEffect
 import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenState
 import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenViewModel
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.withContext
-import androidx.core.net.toUri
 import com.sapphyx.logeon.R
 import java.util.Locale
-
-private const val PRECACHE_BYTES = 512L * 1024L
 
 object PulseScreen :
     BaseScreen<PulseScreenState, PulseScreenAction, PulseScreenEffect, PulseScreenViewModel>() {
@@ -358,20 +351,10 @@ object PulseScreen :
         }
         // Pre-cache first 512 KB of next Short for instant swipe playback
         val nextShort = state.shorts.getOrNull(settledIndex + 1)
-        LaunchedEffect(nextShort?.shortId, state.cacheDataSourceFactory) {
-            val factory = state.cacheDataSourceFactory ?: return@LaunchedEffect
-            val upcoming = nextShort ?: return@LaunchedEffect
-            if (upcoming.videoUrl.isBlank()) return@LaunchedEffect
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    val dataSource = factory.createDataSource()
-                    val dataSpec = DataSpec.Builder()
-                        .setUri(upcoming.videoUrl.toUri())
-                        .setPosition(0L)
-                        .setLength(PRECACHE_BYTES)
-                        .build()
-                    CacheWriter(dataSource, dataSpec, null, null).cache()
-                }
+        LaunchedEffect(nextShort?.shortId) {
+            val upcomingUrl = nextShort?.videoUrl ?: return@LaunchedEffect
+            if (upcomingUrl.isNotBlank()) {
+                processUiAction(PulseScreenAction.PrecacheShort(upcomingUrl))
             }
         }
         VerticalPager(

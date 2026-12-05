@@ -11,7 +11,9 @@ import androidx.core.content.FileProvider
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
@@ -68,6 +70,7 @@ class VideoRepository @OptIn(UnstableApi::class)
     private val tasteProfileFlowCache = ConcurrentHashMap<String, SharedFlow<UserTasteProfile>>()
     private val likedShortsCache = ConcurrentHashMap<String, Boolean>()
     private val commentsFlowCache = ConcurrentHashMap<String, SharedFlow<List<ShortComment>>>()
+    private val prefetchedUrls = ConcurrentHashMap.newKeySet<String>()
 
     private data class CachedFeedEntry(
         val shorts: List<ShortVideo>,
@@ -575,6 +578,24 @@ class VideoRepository @OptIn(UnstableApi::class)
         )
     }
 
+    @OptIn(UnstableApi::class)
+    suspend fun precacheShort(videoUrl: String) {
+        if (videoUrl.isBlank() || !prefetchedUrls.add(videoUrl)) return
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val dataSource = cacheDataSourceFactory.createDataSource()
+                val dataSpec = DataSpec.Builder()
+                    .setUri(videoUrl)
+                    .setPosition(0L)
+                    .setLength(PRECACHE_BYTES)
+                    .build()
+                CacheWriter(dataSource, dataSpec, null, null).cache()
+            }.onFailure {
+                prefetchedUrls.remove(videoUrl)
+            }
+        }
+    }
+
     private suspend fun recordShortSignal(
         uid: String,
         short: ShortVideo,
@@ -680,6 +701,7 @@ class VideoRepository @OptIn(UnstableApi::class)
         private const val LOG_COMMENTS_ERROR = "Error observing short comments"
         private const val LOG_ADD_COMMENT_ERROR = "Error adding short comment"
         private const val LOG_SIGNAL_ERROR = "Error recording short interaction signal"
+        const val PRECACHE_BYTES = 512L * 1024L
     }
 }
 

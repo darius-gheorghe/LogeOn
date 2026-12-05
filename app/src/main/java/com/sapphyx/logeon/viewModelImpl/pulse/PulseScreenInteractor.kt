@@ -90,6 +90,9 @@ class PulseScreenInteractor @Inject constructor(
 
             is PulseScreenAction.RecordWatchProgress ->
                 recordWatch(action.shortVideo, action.watchedMs)
+
+            is PulseScreenAction.PrecacheShort ->
+                flow { videoRepository.precacheShort(action.videoUrl) }
         }
 
     private fun observeRecommendedFeed(): Flow<PulseScreenResult> =
