@@ -28,7 +28,7 @@ class UserSearchScreenViewModel @Inject constructor(
                     errorMessage = null
                 )
 
-            is UserSearchScreenResult.SearchScreenCleared ->
+            is UserSearchScreenResult.SearchCleared ->
                 previousState.copy(
                     isSearching = false,
                     results = emptyList(),
@@ -41,20 +41,20 @@ class UserSearchScreenViewModel @Inject constructor(
                     errorMessage = null
                 )
 
-            is UserSearchScreenResult.SearchScreenLoaded ->
+            is UserSearchScreenResult.SearchLoaded ->
                 previousState.copy(
                     isSearching = false,
                     results = result.users,
                     errorMessage = null
                 )
 
-            is UserSearchScreenResult.SearchScreenError ->
+            is UserSearchScreenResult.SearchError ->
                 previousState.copy(
                     isSearching = false,
                     errorMessage = result.message
                 )
 
-            is UserSearchScreenResult.NavigateToUserScreen -> {
+            is UserSearchScreenResult.NavigateToUser -> {
                 if (result.isCurrentUser) {
                     navigationManager.navigate(LogeOnDestinations.Profile)
                 } else {
@@ -81,7 +81,7 @@ data class UserSearchScreenState(
 sealed interface UserSearchScreenAction {
     data class QueryChanged(val query: String) : UserSearchScreenAction
     data object ClearQueryClick : UserSearchScreenAction
-    data class UserClickScreen(val uid: String) : UserSearchScreenAction
+    data class UserClick(val uid: String) : UserSearchScreenAction
     data object BackClick : UserSearchScreenAction
 }
 
@@ -89,11 +89,11 @@ sealed interface UserSearchScreenEffect
 
 sealed interface UserSearchScreenResult {
     data class QueryUpdated(val query: String) : UserSearchScreenResult
-    data object SearchScreenCleared : UserSearchScreenResult
+    data object SearchCleared : UserSearchScreenResult
     data object Searching : UserSearchScreenResult
-    data class SearchScreenLoaded(val users: List<UserProfile>) : UserSearchScreenResult
-    data class SearchScreenError(val message: String) : UserSearchScreenResult
-    data class NavigateToUserScreen(val targetUid: String, val isCurrentUser: Boolean) :
+    data class SearchLoaded(val users: List<UserProfile>) : UserSearchScreenResult
+    data class SearchError(val message: String) : UserSearchScreenResult
+    data class NavigateToUser(val targetUid: String, val isCurrentUser: Boolean) :
         UserSearchScreenResult
 
     data object NavigateBack : UserSearchScreenResult

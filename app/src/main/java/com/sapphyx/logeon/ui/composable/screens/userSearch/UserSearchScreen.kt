@@ -186,7 +186,7 @@ object UserSearchScreen :
                                         user = user,
                                         onClick = {
                                             processUiAction(
-                                                UserSearchScreenAction.UserClickScreen(
+                                                UserSearchScreenAction.UserClick(
                                                     user.uid
                                                 )
                                             )

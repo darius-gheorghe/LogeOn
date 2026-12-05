@@ -31,15 +31,15 @@ class UserSearchScreenInteractor @Inject constructor(
             .flatMapLatest { rawQuery ->
                 val trimmed = rawQuery.trim().removePrefix(AT_SYMBOL_STRING)
                 if (trimmed.isEmpty()) {
-                    flowOf(UserSearchScreenResult.SearchScreenCleared)
+                    flowOf(UserSearchScreenResult.SearchCleared)
                 } else {
                     flow {
                         emit(UserSearchScreenResult.Searching)
                         val users = userRepository.searchUsers(query = trimmed)
-                        emit(UserSearchScreenResult.SearchScreenLoaded(users))
+                        emit(UserSearchScreenResult.SearchLoaded(users))
                     }.catch { throwable ->
                         emit(
-                            UserSearchScreenResult.SearchScreenError(
+                            UserSearchScreenResult.SearchError(
                                 throwable.message ?: DEFAULT_SEARCH_ERROR
                             )
                         )
@@ -58,13 +58,13 @@ class UserSearchScreenInteractor @Inject constructor(
                 searchQueries.tryEmit(EMPTY_STRING)
                 flowOf(
                     UserSearchScreenResult.QueryUpdated(EMPTY_STRING),
-                    UserSearchScreenResult.SearchScreenCleared
+                    UserSearchScreenResult.SearchCleared
                 )
             }
 
-            is UserSearchScreenAction.UserClickScreen ->
+            is UserSearchScreenAction.UserClick ->
                 flowOf(
-                    UserSearchScreenResult.NavigateToUserScreen(
+                    UserSearchScreenResult.NavigateToUser(
                         targetUid = action.uid,
                         isCurrentUser = action.uid == authRepository.currentUser?.uid
                     )
