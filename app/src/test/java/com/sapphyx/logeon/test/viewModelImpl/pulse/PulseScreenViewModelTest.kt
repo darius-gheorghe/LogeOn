@@ -1,0 +1,218 @@
+package com.sapphyx.logeon.test.viewModelImpl.pulse
+
+import androidx.media3.datasource.cache.CacheDataSource
+import app.cash.turbine.test
+import com.sapphyx.logeon.data.model.ShortComment
+import com.sapphyx.logeon.data.model.ShortVideo
+import com.sapphyx.logeon.data.repository.VideoRepository
+import com.sapphyx.logeon.navigation.LogeOnDestinations
+import com.sapphyx.logeon.navigation.NavigationManager
+import com.sapphyx.logeon.navigation.ParameterizedDestination
+import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenEffect
+import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenInteractor
+import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenResult
+import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenState
+import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenViewModel
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PulseScreenViewModelTest {
+
+    private val testDispatcher = StandardTestDispatcher()
+    private lateinit var interactor: PulseScreenInteractor
+    private lateinit var navigationManager: NavigationManager
+    private lateinit var viewModel: PulseScreenViewModel
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+        interactor = mockk(relaxed = true)
+        navigationManager = mockk(relaxed = true)
+        every { interactor.initResults() } returns emptyFlow()
+
+        viewModel = PulseScreenViewModel(
+            interactor = interactor,
+            navigationManager = navigationManager
+        )
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `handleResult updates feed loading, refreshing, loaded with hidden filter, and error states`() =
+        runTest {
+            val factory: CacheDataSource.Factory = mockk()
+            val s1 = ShortVideo(shortId = "s1", likeCount = 5L, commentCount = 2L)
+            val s2 = ShortVideo(shortId = "s2", likeCount = 0L, commentCount = 0L)
+
+            val stateWithFactory = viewModel.handleResult(
+                PulseScreenState(),
+                PulseScreenResult.CacheFactoryReady(factory)
+            )
+            assertSame(factory, stateWithFactory.cacheDataSourceFactory)
+
+            val refreshingState = viewModel.handleResult(
+                stateWithFactory.copy(loadError = "old error"),
+                PulseScreenResult.FeedRefreshing
+            )
+            assertTrue(refreshingState.isRefreshing)
+            assertNull(refreshingState.loadError)
+
+            val hiddenState = viewModel.handleResult(
+                refreshingState.copy(shorts = listOf(s1, s2)),
+                PulseScreenResult.ShortHidden("s2")
+            )
+            assertEquals(setOf("s2"), hiddenState.hiddenShortIds)
+            assertEquals(listOf(s1), hiddenState.shorts)
+
+            val loadedState = viewModel.handleResult(
+                hiddenState,
+                PulseScreenResult.FeedLoaded(shorts = listOf(s1, s2), likedShortIds = setOf("s1"))
+            )
+            assertFalse(loadedState.isLoading)
+            assertFalse(loadedState.isRefreshing)
+            assertNull(loadedState.loadError)
+            assertEquals(listOf(s1), loadedState.shorts)
+            assertEquals(setOf("s1"), loadedState.likedShortIds)
+
+            val errorState = viewModel.handleResult(
+                loadedState,
+                PulseScreenResult.FeedError("Network error")
+            )
+            assertFalse(errorState.isLoading)
+            assertFalse(errorState.isRefreshing)
+            assertEquals("Network error", errorState.loadError)
+
+            val loadingState = viewModel.handleResult(
+                errorState,
+                PulseScreenResult.FeedLoading
+            )
+            assertTrue(loadingState.isLoading)
+            assertFalse(loadingState.isRefreshing)
+            assertNull(loadingState.loadError)
+        }
+
+    @Test
+    fun `handleResult navigates to UserSearch, Profile, or UserProfile`() = runTest {
+        val initial = PulseScreenState(isLoading = false)
+
+        val afterSearch = viewModel.handleResult(initial, PulseScreenResult.NavigateToSearch)
+        assertEquals(initial, afterSearch)
+        verify(exactly = 1) { navigationManager.navigate(LogeOnDestinations.UserSearch) }
+
+        val afterOwnProfile = viewModel.handleResult(
+            initial,
+            PulseScreenResult.NavigateToUser(targetUid = "uid-1", isCurrentUser = true)
+        )
+        assertEquals(initial, afterOwnProfile)
+        verify(exactly = 1) { navigationManager.navigate(LogeOnDestinations.Profile) }
+
+        val afterOtherProfile = viewModel.handleResult(
+            initial,
+            PulseScreenResult.NavigateToUser(targetUid = "uid-2", isCurrentUser = false)
+        )
+        assertEquals(initial, afterOtherProfile)
+        verify(exactly = 1) { navigationManager.navigate(ParameterizedDestination.UserProfile("uid-2")) }
+    }
+
+    @Test
+    fun `handleResult toggles mute and updates likes without going below zero`() = runTest {
+        val s1 = ShortVideo(shortId = "s1", likeCount = 1L)
+        val s2 = ShortVideo(shortId = "s2", likeCount = 0L)
+        val base = PulseScreenState(isLoading = false, shorts = listOf(s1, s2))
+
+        val muted = viewModel.handleResult(base, PulseScreenResult.MuteToggled)
+        assertTrue(muted.isMuted)
+        val unmuted = viewModel.handleResult(muted, PulseScreenResult.MuteToggled)
+        assertFalse(unmuted.isMuted)
+
+        // Like s1 -> likeCount becomes 2
+        val likedS1 = viewModel.handleResult(
+            unmuted,
+            PulseScreenResult.LikeUpdated(shortId = "s1", isLiked = true, deltaCount = 1L)
+        )
+        assertEquals(setOf("s1"), likedS1.likedShortIds)
+        assertEquals(2L, likedS1.shorts.first { it.shortId == "s1" }.likeCount)
+
+        // Unlike s2 when count is already 0 -> coerced to 0L
+        val unlikedS2 = viewModel.handleResult(
+            likedS1,
+            PulseScreenResult.LikeUpdated(shortId = "s2", isLiked = false, deltaCount = -1L)
+        )
+        assertEquals(0L, unlikedS2.shorts.first { it.shortId == "s2" }.likeCount)
+    }
+
+    @Test
+    fun `handleResult manages comments sheet lifecycle, input cap, submission, and error snackbar`() =
+        runTest {
+            val s1 = ShortVideo(shortId = "s1", commentCount = 3L)
+            val s2 = ShortVideo(shortId = "s2", commentCount = 0L)
+            val base = PulseScreenState(isLoading = false, shorts = listOf(s1, s2))
+
+            // Open sheet
+            val opened = viewModel.handleResult(base, PulseScreenResult.CommentsSheetOpened(s1))
+            assertEquals(s1, opened.activeCommentsShort)
+            assertTrue(opened.isCommentsLoading)
+
+            // Comments loaded
+            val comments = listOf(ShortComment(commentId = "c1", text = "Fire"))
+            val loaded = viewModel.handleResult(opened, PulseScreenResult.CommentsUpdated(comments))
+            assertEquals(comments, loaded.comments)
+            assertFalse(loaded.isCommentsLoading)
+
+            // Input capped at MAX_COMMENT_LENGTH
+            val longInput = "a".repeat(VideoRepository.MAX_COMMENT_LENGTH + 25)
+            val typed =
+                viewModel.handleResult(loaded, PulseScreenResult.CommentInputUpdated(longInput))
+            assertEquals(VideoRepository.MAX_COMMENT_LENGTH, typed.commentInput.length)
+
+            // Submitting
+            val submitting = viewModel.handleResult(typed, PulseScreenResult.CommentSubmitting)
+            assertTrue(submitting.isSubmittingComment)
+
+            // Submitted -> increments commentCount on s1, clears input
+            val submitted =
+                viewModel.handleResult(submitting, PulseScreenResult.CommentSubmitted("s1"))
+            assertFalse(submitted.isSubmittingComment)
+            assertEquals("", submitted.commentInput)
+            assertEquals(4L, submitted.shorts.first { it.shortId == "s1" }.commentCount)
+            assertEquals(0L, submitted.shorts.first { it.shortId == "s2" }.commentCount)
+
+            // Error emits ShowSnackbar effect
+            viewModel.uiEffect.test {
+                val errored = viewModel.handleResult(
+                    submitted.copy(isSubmittingComment = true),
+                    PulseScreenResult.CommentSubmitError("Failed to post")
+                )
+                assertFalse(errored.isSubmittingComment)
+                assertEquals(PulseScreenEffect.ShowSnackbar("Failed to post"), awaitItem())
+            }
+
+            // Dismiss sheet
+            val dismissed =
+                viewModel.handleResult(submitted, PulseScreenResult.CommentsSheetDismissed)
+            assertNull(dismissed.activeCommentsShort)
+            assertTrue(dismissed.comments.isEmpty())
+            assertFalse(dismissed.isCommentsLoading)
+        }
+}
