@@ -883,4 +883,32 @@ class VideoRepositoryTest {
             repository.recordWatchProgress(uid = "uid-1", short = short, watchedMs = 1_000L)
             verify(exactly = 2) { firestore.runTransaction(any<com.google.firebase.firestore.Transaction.Function<Any?>>()) }
         }
+
+    @Test
+    fun `precacheShort caches once per URL, skips blank URLs, and retries after failure`() =
+        runTest {
+            mockkConstructor(androidx.media3.datasource.cache.CacheWriter::class)
+            every { anyConstructed<androidx.media3.datasource.cache.CacheWriter>().cache() } returns Unit
+
+            val url1 = "https://loge-on.app"
+            val url2 = "https://logeon.app"
+
+            // 1. Blank URL is ignored
+            repository.precacheShort("   ")
+            verify(exactly = 0) { anyConstructed<androidx.media3.datasource.cache.CacheWriter>().cache() }
+
+            // 2. Valid URL caches once and deduplicates subsequent calls
+            repository.precacheShort(url1)
+            repository.precacheShort(url1)
+            verify(exactly = 1) { anyConstructed<androidx.media3.datasource.cache.CacheWriter>().cache() }
+
+            // 3. Failure on url2 removes it from prefetchedUrls so a later retry succeeds
+            every { anyConstructed<androidx.media3.datasource.cache.CacheWriter>().cache() } throws
+                    RuntimeException("Cache I/O error")
+            repository.precacheShort(url2)
+
+            every { anyConstructed<androidx.media3.datasource.cache.CacheWriter>().cache() } returns Unit
+            repository.precacheShort(url2)
+            verify(exactly = 3) { anyConstructed<androidx.media3.datasource.cache.CacheWriter>().cache() }
+        }
 }

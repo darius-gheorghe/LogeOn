@@ -470,4 +470,14 @@ class PulseScreenInteractorTest {
             coVerify(exactly = 1) { videoRepository.recordWatchProgress(any(), any(), any()) }
             assertTrue(true)
         }
+
+    @Test
+    fun `PrecacheShort delegates to videoRepository precacheShort`() = runTest {
+        interactor.actionToResult(PulseScreenAction.PrecacheShort("https://example.com"))
+            .test {
+                awaitComplete()
+            }
+
+        coVerify(exactly = 1) { videoRepository.precacheShort("https://example.com") }
+    }
 }
