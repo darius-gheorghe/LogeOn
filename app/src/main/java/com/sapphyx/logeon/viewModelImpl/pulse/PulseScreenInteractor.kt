@@ -1,15 +1,219 @@
 package com.sapphyx.logeon.viewModelImpl.pulse
 
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import com.sapphyx.logeon.data.model.ShortComment
+import com.sapphyx.logeon.data.model.ShortVideo
+import com.sapphyx.logeon.data.model.UserProfile
+import com.sapphyx.logeon.data.repository.AuthenticationRepository
+import com.sapphyx.logeon.data.repository.UserProfileState
+import com.sapphyx.logeon.data.repository.UserRepository
+import com.sapphyx.logeon.data.repository.VideoRepository
 import com.sapphyx.logeon.viewModel.BaseInteractor
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onStart
+import javax.inject.Inject
 
-object PulseScreenInteractor : BaseInteractor<PulseScreenAction, PulseScreenResult> {
-    override fun actionToResult(action: PulseScreenAction): Flow<PulseScreenResult> {
-        TODO("Not yet implemented")
+@OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalCoroutinesApi::class)
+class PulseScreenInteractor @Inject constructor(
+    private val authRepository: AuthenticationRepository,
+    private val userRepository: UserRepository,
+    private val videoRepository: VideoRepository
+) : BaseInteractor<PulseScreenAction, PulseScreenResult> {
+
+    private val feedRefreshTrigger = MutableSharedFlow<Boolean>(extraBufferCapacity = 1)
+    private val activeCommentsShortId = MutableSharedFlow<String?>(extraBufferCapacity = 1)
+
+    override fun initResults(): Flow<PulseScreenResult> = merge(
+        flowOf(PulseScreenResult.CacheFactoryReady(videoRepository.cacheDataSourceFactory)),
+        observeRecommendedFeed(),
+        observeActiveShortComments()
+    )
+
+    override fun actionToResult(action: PulseScreenAction): Flow<PulseScreenResult> =
+        when (action) {
+            is PulseScreenAction.RefreshFeed -> {
+                feedRefreshTrigger.tryEmit(true)
+                flowOf(PulseScreenResult.FeedRefreshing)
+            }
+
+            is PulseScreenAction.RetryFeedLoad -> {
+                feedRefreshTrigger.tryEmit(false)
+                flowOf(PulseScreenResult.FeedLoading)
+            }
+
+            is PulseScreenAction.SearchClick ->
+                flowOf(PulseScreenResult.NavigateToSearch)
+
+            is PulseScreenAction.AuthorClick ->
+                flowOf(
+                    PulseScreenResult.NavigateToUser(
+                        targetUid = action.authorUid,
+                        isCurrentUser = action.authorUid == authRepository.currentUser?.uid
+                    )
+                )
+
+            is PulseScreenAction.ToggleMuteClick ->
+                flowOf(PulseScreenResult.MuteToggled)
+
+            is PulseScreenAction.HideShortClick ->
+                flowOf(PulseScreenResult.ShortHidden(action.shortId))
+
+            is PulseScreenAction.ToggleLikeClick ->
+                toggleLike(action.shortVideo, action.currentlyLiked)
+
+            is PulseScreenAction.OpenCommentsClick -> {
+                activeCommentsShortId.tryEmit(action.shortVideo.shortId)
+                flowOf(PulseScreenResult.CommentsSheetOpened(action.shortVideo))
+            }
+
+            is PulseScreenAction.DismissCommentsClick -> {
+                activeCommentsShortId.tryEmit(null)
+                flowOf(PulseScreenResult.CommentsSheetDismissed)
+            }
+
+            is PulseScreenAction.CommentInputChanged ->
+                flowOf(PulseScreenResult.CommentInputUpdated(action.text))
+
+            is PulseScreenAction.SubmitCommentClick ->
+                submitComment(action.shortVideo, action.text)
+
+            is PulseScreenAction.RecordWatchProgress ->
+                recordWatch(action.shortVideo, action.watchedMs)
+        }
+
+    private fun observeRecommendedFeed(): Flow<PulseScreenResult> =
+        feedRefreshTrigger.onStart { emit(false) }.flatMapLatest { forceRefresh ->
+            flow {
+                if (!forceRefresh) {
+                    emit(PulseScreenResult.FeedLoading)
+                }
+                val uid = authRepository.currentUser?.uid.orEmpty()
+                val shorts = videoRepository.getRecommendedShorts(
+                    uid = uid,
+                    forceRefresh = forceRefresh
+                )
+                val likedIds = if (uid.isNotBlank()) {
+                    shorts.filter { videoRepository.isShortLiked(uid, it.shortId) }
+                        .map { it.shortId }
+                        .toSet()
+                } else {
+                    emptySet()
+                }
+                emit(
+                    PulseScreenResult.FeedLoaded(
+                        shorts = shorts,
+                        likedShortIds = likedIds
+                    )
+                )
+            }.catch { throwable ->
+                emit(PulseScreenResult.FeedError(throwable.message ?: DEFAULT_FEED_ERROR))
+            }
+        }
+
+    private fun observeActiveShortComments(): Flow<PulseScreenResult> =
+        activeCommentsShortId.flatMapLatest { shortId ->
+            if (shortId.isNullOrBlank()) {
+                flowOf(PulseScreenResult.CommentsUpdated(emptyList()))
+            } else {
+                videoRepository.observeShortComments(shortId)
+                    .map<List<ShortComment>, PulseScreenResult> { comments ->
+                        PulseScreenResult.CommentsUpdated(comments)
+                    }
+                    .catch {
+                        emit(PulseScreenResult.CommentsUpdated(emptyList()))
+                    }
+            }
+        }
+
+    private fun toggleLike(
+        shortVideo: ShortVideo,
+        currentlyLiked: Boolean
+    ): Flow<PulseScreenResult> = flow {
+        val uid = authRepository.currentUser?.uid ?: return@flow
+        val optimisticLiked = !currentlyLiked
+        emit(
+            PulseScreenResult.LikeUpdated(
+                shortId = shortVideo.shortId,
+                isLiked = optimisticLiked,
+                deltaCount = if (optimisticLiked) 1L else -1L
+            )
+        )
+        try {
+            videoRepository.toggleShortLike(
+                uid = uid,
+                short = shortVideo,
+                currentlyLiked = currentlyLiked
+            )
+        } catch (_: Exception) {
+            emit(
+                PulseScreenResult.LikeUpdated(
+                    shortId = shortVideo.shortId,
+                    isLiked = currentlyLiked,
+                    deltaCount = if (currentlyLiked) 1L else -1L
+                )
+            )
+        }
     }
 
-    override fun initResults(): Flow<PulseScreenResult> {
-        return emptyFlow()
+    private fun submitComment(
+        shortVideo: ShortVideo,
+        text: String
+    ): Flow<PulseScreenResult> = flow {
+        val uid = authRepository.currentUser?.uid ?: return@flow
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return@flow
+
+        emit(PulseScreenResult.CommentSubmitting)
+        try {
+            val profileState = userRepository.observeUserProfile(uid)
+                .firstOrNull { it !is UserProfileState.Loading }
+            val profile = (profileState as? UserProfileState.Success)?.profile
+                ?: UserProfile(
+                    uid = uid,
+                    username = authRepository.currentUser?.displayName
+                        ?.lowercase()
+                        ?.replace(" ", "_")
+                        .orEmpty()
+                        .ifBlank { DEFAULT_USERNAME }
+                )
+
+            videoRepository.addComment(
+                short = shortVideo,
+                authorProfile = profile,
+                text = trimmed
+            )
+            emit(PulseScreenResult.CommentSubmitted(shortId = shortVideo.shortId))
+        } catch (e: Exception) {
+            emit(PulseScreenResult.CommentSubmitError(e.message ?: DEFAULT_COMMENT_ERROR))
+        }
+    }
+
+    private fun recordWatch(
+        shortVideo: ShortVideo,
+        watchedMs: Long
+    ): Flow<PulseScreenResult> = flow {
+        val uid = authRepository.currentUser?.uid ?: return@flow
+        videoRepository.recordWatchProgress(
+            uid = uid,
+            short = shortVideo,
+            watchedMs = watchedMs
+        )
+    }
+
+    private companion object {
+        const val DEFAULT_FEED_ERROR = "Unable to load Pulse feed."
+        const val DEFAULT_COMMENT_ERROR = "Unable to post comment."
+        const val DEFAULT_USERNAME = "user"
     }
 }

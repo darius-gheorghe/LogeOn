@@ -145,4 +145,32 @@
     <string name="add_short_error_duration_exceeded">Videos must be 60 seconds or shorter.</string>
     <string name="add_short_error_size_exceeded">Compressed video still exceeds 5 MB. Please try a shorter clip.</string>
     <string name="add_short_caption_limit_reached">Maximum 220 characters reached</string>
+
+    <!-- Pulse Screen -->
+    <string name="pulse_screen_title">Pulse</string>
+    <string name="pulse_refresh_cd">Refresh Pulse feed</string>
+    <string name="pulse_search_users_cd">Search users</string>
+    <string name="pulse_retry_button">Retry</string>
+    <string name="pulse_empty_title">No Shorts yet</string>
+    <string name="pulse_empty_subtitle">Be the first to share a moment on Pulse!</string>
+    <string name="pulse_refresh_button">Refresh</string>
+    <string name="pulse_paused_cd">Paused</string>
+    <string name="pulse_open_author_cd">Open author profile</string>
+    <string name="pulse_like_short_cd">Like short</string>
+    <string name="pulse_unlike_short_cd">Unlike short</string>
+    <string name="pulse_comments_cd">Comments</string>
+    <string name="pulse_mute_cd">Mute</string>
+    <string name="pulse_unmute_cd">Unmute</string>
+    <string name="pulse_muted_label">Muted</string>
+    <string name="pulse_sound_label">Sound</string>
+    <string name="pulse_more_options_cd">More options</string>
+    <string name="pulse_hide_short_option">Not interested / Hide</string>
+    <string name="pulse_comments_sheet_title">Comments (%1$d)</string>
+    <string name="pulse_comments_empty">No comments yet. Start the conversation!</string>
+    <string name="pulse_comment_input_placeholder">Add a comment…</string>
+    <string name="pulse_send_comment_cd">Send comment</string>
+    <string name="pulse_user_avatar_cd">User avatar</string>
+    <string name="pulse_avatar_fallback_initial" translatable="false">\?</string>
+    <string name="pulse_count_millions" translatable="false">%.1fM</string>
+    <string name="pulse_count_thousands" translatable="false">%.1fK</string>
 </resources>
