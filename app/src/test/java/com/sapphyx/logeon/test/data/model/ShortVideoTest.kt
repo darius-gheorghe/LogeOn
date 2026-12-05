@@ -3,6 +3,7 @@ package com.sapphyx.logeon.test.data.model
 import com.sapphyx.logeon.data.model.ShortVideo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ShortVideoTest {
@@ -58,5 +59,11 @@ class ShortVideoTest {
         val copied = original.copy(likeCount = 13L)
         assertEquals(13L, copied.likeCount)
         assertEquals(original.shortId, copied.shortId)
+    }
+
+    @Test
+    fun `ShortVideo defaults tags to empty list`() {
+        val video = ShortVideo()
+        assertTrue(video.tags.isEmpty())
     }
 }

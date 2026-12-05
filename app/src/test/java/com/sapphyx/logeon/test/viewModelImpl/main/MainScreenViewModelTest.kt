@@ -11,8 +11,11 @@ import com.sapphyx.logeon.viewModelImpl.main.MainScreenState
 import com.sapphyx.logeon.viewModelImpl.main.MainScreenViewModel
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -151,4 +154,29 @@ class MainScreenViewModelTest {
             assertEquals(MainScreenEffect.PopBack, awaitItem())
         }
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `handleResult with NavigateWithRoute emits NavigateWithDestination effect and keeps state`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val resultsFlow = MutableSharedFlow<MainScreenResult>(extraBufferCapacity = 4)
+            val interactor: MainScreenInteractor = mockk {
+                every { initResults() } returns resultsFlow
+            }
+            val viewModel = MainScreenViewModel(interactor)
+            val effects = mutableListOf<MainScreenEffect>()
+            val job = launch { viewModel.uiEffect.collect { effects.add(it) } }
+
+            val nextState = viewModel.handleResult(
+                previousState = MainScreenState.LoggedIn,
+                result = MainScreenResult.NavigateWithRoute("user-profile/user-99")
+            )
+            job.cancel()
+
+            assertEquals(MainScreenState.LoggedIn, nextState)
+            assertEquals(
+                listOf(MainScreenEffect.NavigateWithDestination("user-profile/user-99")),
+                effects
+            )
+        }
 }

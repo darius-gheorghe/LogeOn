@@ -10,17 +10,22 @@ import com.sapphyx.logeon.data.repository.UserRepository
 import com.sapphyx.logeon.navigation.LogeOnDestinations
 import com.sapphyx.logeon.navigation.NavigationCommands
 import com.sapphyx.logeon.navigation.NavigationManager
+import com.sapphyx.logeon.navigation.ParameterizedDestination
 import com.sapphyx.logeon.viewModelImpl.main.MainScreenInteractor
 import com.sapphyx.logeon.viewModelImpl.main.MainScreenAction
 import com.sapphyx.logeon.viewModelImpl.main.MainScreenResult
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MainScreenInteractorTest {
@@ -115,7 +120,14 @@ class MainScreenInteractorTest {
         every { authRepository.currentUser } returns mockUser
         every { userRepository.observeUserProfile("uid-123") } returnsMany listOf(
             flowOf(UserProfileState.Error("Temporary error")),
-            flowOf(UserProfileState.Success(UserProfile(uid = "uid-123", onboardingCompleted = true)))
+            flowOf(
+                UserProfileState.Success(
+                    UserProfile(
+                        uid = "uid-123",
+                        onboardingCompleted = true
+                    )
+                )
+            )
         )
 
         interactor.initResults().test {
@@ -152,4 +164,24 @@ class MainScreenInteractorTest {
                 awaitComplete()
             }
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `initResults emits NavigateWithRoute when navigationManager emits NavigateRouteCommand`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val navigationManager = NavigationManager()
+            val interactor = MainScreenInteractor(
+                authRepository = authRepository,
+                userRepository = userRepository,
+                navigationManager = navigationManager
+            )
+
+            val results = mutableListOf<MainScreenResult>()
+            val job = launch { interactor.initResults().collect { results.add(it) } }
+
+            navigationManager.navigate(ParameterizedDestination.UserProfile("user-99"))
+            job.cancel()
+
+            assertTrue(results.contains(MainScreenResult.NavigateWithRoute("user-profile/user-99")))
+        }
 }
