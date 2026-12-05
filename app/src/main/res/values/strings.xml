@@ -173,4 +173,17 @@
     <string name="pulse_avatar_fallback_initial" translatable="false">\?</string>
     <string name="pulse_count_millions" translatable="false">%.1fM</string>
     <string name="pulse_count_thousands" translatable="false">%.1fK</string>
+
+    <!-- User Search & Public Profile -->
+    <string name="user_search_title">Find people</string>
+    <string name="user_search_back_cd">Navigate back</string>
+    <string name="user_search_placeholder">Search by @username…</string>
+    <string name="user_search_clear_cd">Clear search</string>
+    <string name="user_search_empty_prompt">Search for friends and creators by username</string>
+    <string name="user_search_no_results">No users found matching “%1$s”</string>
+    <string name="user_search_open_profile_cd">Open %1$s\'s profile</string>
+    <string name="user_profile_fallback_title">Profile</string>
+    <string name="user_profile_shorts_empty">No Shorts posted yet</string>
+    <string name="username_prefix" translatable="false">\@</string>
+    <string name="username_handle" translatable="false">\@%1$s</string>
 </resources>

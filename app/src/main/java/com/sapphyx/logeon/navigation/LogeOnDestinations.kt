@@ -11,6 +11,7 @@ import com.sapphyx.logeon.ui.composable.screens.profile.ProfileScreen
 import com.sapphyx.logeon.ui.composable.screens.pulse.PulseScreen
 import com.sapphyx.logeon.ui.composable.screens.settings.SettingsScreen
 import com.sapphyx.logeon.ui.composable.screens.signUp.SignUpScreen
+import com.sapphyx.logeon.ui.composable.screens.userSearch.UserSearchScreen
 import com.sapphyx.logeon.ui.composable.screens.verifyEmail.VerifyEmailScreen
 
 enum class LogeOnDestinations(
@@ -61,10 +62,7 @@ enum class LogeOnDestinations(
     UserSearch(
         route = DestinationRoutes.USER_SEARCH_ROUTE,
         hasBottomNavigation = false,
-        content = { //UserSearchScreen.Content(hiltViewModel())
-             }
-    ),
-
+        content = { UserSearchScreen.Content(hiltViewModel()) }),
 }
 
 private object DestinationRoutes {
