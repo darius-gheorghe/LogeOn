@@ -523,7 +523,10 @@ object PulseScreen :
                             )
                         }
                         Text(
-                            text = "@${shortVideo.authorUsername}",
+                            text = stringResource(
+                                R.string.username_handle,
+                                shortVideo.authorUsername
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White.copy(alpha = 0.9f)
@@ -709,7 +712,10 @@ object PulseScreen :
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = "@${comment.authorUsername}",
+                                                text = stringResource(
+                                                    R.string.username_handle,
+                                                    comment.authorUsername
+                                                ),
                                                 style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = MaterialTheme.colorScheme.primary,
@@ -828,11 +834,13 @@ object PulseScreen :
             stringResource(R.string.pulse_count_millions),
             count / 1_000_000.0
         )
+
         count >= 1_000L -> String.format(
             Locale.US,
             stringResource(R.string.pulse_count_thousands),
             count / 1_000.0
         )
+
         else -> count.coerceAtLeast(0L).toString()
     }
 }

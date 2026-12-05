@@ -25,6 +25,7 @@ import androidx.navigation.navArgument
 import com.sapphyx.logeon.navigation.LogeOnDestinations
 import com.sapphyx.logeon.navigation.ParameterizedDestination
 import com.sapphyx.logeon.navigation.bottomNavigation.BottomNavItem
+import com.sapphyx.logeon.ui.composable.screens.userProfile.UserProfileScreen
 
 private const val TRANSITION_DURATION_MS = 300
 private const val FADE_DURATION_MS = 220
@@ -83,7 +84,7 @@ fun LogeOnNavHost(
                     }
                 )
             ) {
-                //UserProfileScreen.Content(hiltViewModel())
+                UserProfileScreen.Content(hiltViewModel())
             }
         }
     }

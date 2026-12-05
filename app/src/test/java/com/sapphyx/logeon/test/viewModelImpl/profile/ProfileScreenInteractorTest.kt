@@ -57,12 +57,6 @@ class ProfileScreenInteractorTest {
         interactor = ProfileScreenInteractor(authRepository, userRepository, videoRepository)
     }
 
-    private fun utcMillis(year: Int, monthZeroBased: Int, day: Int): Long =
-        Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
-            clear()
-            set(year, monthZeroBased, day)
-        }.timeInMillis
-
     @Test
     fun `initResults emits LoadError when currentUser is null`() = runTest {
         every { authRepository.currentUser } returns null
@@ -74,17 +68,16 @@ class ProfileScreenInteractorTest {
     }
 
     @Test
-    fun `initResults emits VideoCacheReady, maps UserProfileState and UserShortsState, and calculates exact age`() =
+    fun `initResults emits VideoCacheReady and maps UserProfileState and UserShortsState`() =
         runTest {
             val mockUser: FirebaseUser = mockk { every { uid } returns "uid-1" }
-            val birthMillis = utcMillis(2000, Calendar.JUNE, 15)
             val profile = UserProfile(
                 uid = "uid-1",
                 username = "alex",
                 displayName = "Alex",
                 bio = "Bio",
                 country = "Romania",
-                dateOfBirthMillis = birthMillis
+                dateOfBirthMillis = utcMillis(2000, Calendar.JUNE, 15)
             )
             val short1 = ShortVideo(shortId = "s1", authorUid = "uid-1", durationMs = 15_000L)
 
@@ -99,44 +92,24 @@ class ProfileScreenInteractorTest {
             )
             every { videoRepository.formatDurationSeconds(15_000L) } returns "0:15"
 
-            // One month before 26th birthday -> should still be 25
-            interactor.currentTimeMillisProvider = { utcMillis(2026, Calendar.MAY, 15) }
-            val resultsBeforeMonth = interactor.initResults().toList()
+            val results = interactor.initResults().toList()
+
+            assertTrue(results.contains(ProfileScreenResult.VideoCacheReady(cacheDataSourceFactory)))
+            assertTrue(results.contains(ProfileScreenResult.Loading))
             assertTrue(
-                resultsBeforeMonth.contains(
-                    ProfileScreenResult.VideoCacheReady(cacheDataSourceFactory)
-                )
-            )
-            assertTrue(resultsBeforeMonth.contains(ProfileScreenResult.Loading))
-            assertTrue(
-                resultsBeforeMonth.contains(
-                    ProfileScreenResult.ProfileLoaded(profile = profile, age = 25)
-                )
-            )
-            assertTrue(resultsBeforeMonth.contains(ProfileScreenResult.ShortsLoading))
-            assertTrue(
-                resultsBeforeMonth.contains(
-                    ProfileScreenResult.ShortsLoaded(
-                        listOf(ProfileShortItem(shortVideo = short1, formattedDuration = "0:15"))
+                results.contains(
+                    ProfileScreenResult.ProfileLoaded(
+                        profile = profile,
+                        age = profile.calculateAge()
                     )
                 )
             )
-
-            // One day before 26th birthday -> should still be 25
-            interactor.currentTimeMillisProvider = { utcMillis(2026, Calendar.JUNE, 14) }
-            val resultsBeforeDay = interactor.initResults().toList()
+            assertTrue(results.contains(ProfileScreenResult.ShortsLoading))
             assertTrue(
-                resultsBeforeDay.contains(
-                    ProfileScreenResult.ProfileLoaded(profile = profile, age = 25)
-                )
-            )
-
-            // On 26th birthday -> should be 26
-            interactor.currentTimeMillisProvider = { utcMillis(2026, Calendar.JUNE, 15) }
-            val resultsOnBirthday = interactor.initResults().toList()
-            assertTrue(
-                resultsOnBirthday.contains(
-                    ProfileScreenResult.ProfileLoaded(profile = profile, age = 26)
+                results.contains(
+                    ProfileScreenResult.ShortsLoaded(
+                        listOf(ProfileShortItem(shortVideo = short1, formattedDuration = "0:15"))
+                    )
                 )
             )
         }
@@ -525,7 +498,9 @@ class ProfileScreenInteractorTest {
             UserProfileState.Success(profile)
         )
         every { videoRepository.observeUserShorts("uid-1") } returns flowOf()
+
         val results = interactor.initResults().toList()
+
         assertTrue(
             results.contains(
                 ProfileScreenResult.ProfileLoaded(
@@ -554,7 +529,9 @@ class ProfileScreenInteractorTest {
         )
         every { videoRepository.observeUserShorts("uid-1") } returns flowOf()
         interactor.currentTimeMillisProvider = { utcMillis(2026, Calendar.NOVEMBER, 28) }
+
         val results = interactor.initResults().toList()
+
         assertTrue(results.contains(ProfileScreenResult.ProfileLoaded(profile = profile, age = 0)))
     }
 
@@ -578,4 +555,10 @@ class ProfileScreenInteractorTest {
         }
         coVerify(exactly = 1) { userRepository.checkUsernameAvailable("alex_new") }
     }
+
+    private fun utcMillis(year: Int, month: Int, day: Int): Long =
+        Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            clear()
+            set(year, month, day)
+        }.timeInMillis
 }

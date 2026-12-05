@@ -18,8 +18,6 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
-import java.util.Calendar
-import java.util.TimeZone
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -45,8 +43,7 @@ class ProfileScreenInteractor @Inject constructor(
                 is UserProfileState.Loading -> ProfileScreenResult.Loading
                 is UserProfileState.Success -> ProfileScreenResult.ProfileLoaded(
                     profile = profileState.profile,
-                    age = profileState.profile.dateOfBirthMillis.takeIf { it > 0L }
-                        ?.let(::calculateAge)
+                    age = profileState.profile.calculateAge()
                 )
 
                 is UserProfileState.NotFound -> ProfileScreenResult.LoadError(
@@ -212,34 +209,11 @@ class ProfileScreenInteractor @Inject constructor(
             )
         }
 
-    private fun calculateAge(dateOfBirthMillis: Long): Int {
-        val utc = TimeZone.getTimeZone(TIMEZONE_ID)
-        val birthCal = Calendar.getInstance(utc).apply {
-            timeInMillis = dateOfBirthMillis
-        }
-        val todayCal = Calendar.getInstance(utc).apply {
-            timeInMillis = currentTimeMillisProvider()
-        }
-
-        var age = todayCal.get(Calendar.YEAR) - birthCal.get(Calendar.YEAR)
-        val todayMonth = todayCal.get(Calendar.MONTH)
-        val birthMonth = birthCal.get(Calendar.MONTH)
-
-        if (todayMonth < birthMonth ||
-            (todayMonth == birthMonth && todayCal.get(Calendar.DAY_OF_MONTH) < birthCal.get(Calendar.DAY_OF_MONTH))
-        ) {
-            age--
-        }
-
-        return age.coerceAtLeast(0)
-    }
-
     private companion object {
         const val USERNAME_CHECK_DEBOUNCE_MS = 400L
         const val DEFAULT_PHOTO_UPLOAD_ERROR = "Failed to update profile photo"
         const val DEFAULT_DELETE_SHORT_ERROR = "Failed to delete Short."
         const val SESSION_EXPIRED_ERROR = "User session expired."
         const val PROFILE_NOT_FOUND_ERROR = "Profile not found."
-        const val TIMEZONE_ID = "UTC"
     }
 }

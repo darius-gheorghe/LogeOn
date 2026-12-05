@@ -7,6 +7,8 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Calendar
+import java.util.TimeZone
 
 class UserProfileTest {
 
@@ -30,7 +32,7 @@ class UserProfileTest {
         val original = UserProfile(
             uid = "uid-42",
             email = "alex@example.com",
-            username = "alexm",
+            username = "alex.m",
             displayName = "Alex M",
             bio = "Nightlife & music",
             dateOfBirthMillis = 946_684_800_000L,
@@ -41,7 +43,7 @@ class UserProfileTest {
 
         assertEquals("uid-42", original.uid)
         assertEquals("alex@example.com", original.email)
-        assertEquals("alexm", original.username)
+        assertEquals("alex.m", original.username)
         assertEquals("Alex M", original.displayName)
         assertEquals("Nightlife & music", original.bio)
         assertEquals(946_684_800_000L, original.dateOfBirthMillis)
@@ -59,4 +61,38 @@ class UserProfileTest {
         assertNotEquals(original, updated)
         assertEquals(original, original.copy())
     }
+
+    @Test
+    fun `calculateAge returns null when dateOfBirthMillis is zero, or negative`() {
+        assertNull(UserProfile(dateOfBirthMillis = 0L).calculateAge())
+        assertNull(UserProfile(dateOfBirthMillis = -100L).calculateAge())
+    }
+
+    @Test
+    fun `calculateAge clamps future birth dates to 0`() {
+        val profile = UserProfile(dateOfBirthMillis = utcMillis(2030, Calendar.JANUARY, 1))
+        val now = utcMillis(2026, Calendar.NOVEMBER, 28)
+
+        assertEquals(0, profile.calculateAge(nowMillis = now))
+    }
+
+    @Test
+    fun `calculateAge handles month before, day before, and exact birthday`() {
+        val profile = UserProfile(dateOfBirthMillis = utcMillis(2000, Calendar.JUNE, 15))
+
+        // One month before 26th birthday -> 25
+        assertEquals(25, profile.calculateAge(nowMillis = utcMillis(2026, Calendar.MAY, 15)))
+
+        // Same month, one day before 26th birthday -> 25
+        assertEquals(25, profile.calculateAge(nowMillis = utcMillis(2026, Calendar.JUNE, 14)))
+
+        // On exact 26th birthday -> 26
+        assertEquals(26, profile.calculateAge(nowMillis = utcMillis(2026, Calendar.JUNE, 15)))
+    }
+
+    private fun utcMillis(year: Int, month: Int, day: Int): Long =
+        Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            clear()
+            set(year, month, day)
+        }.timeInMillis
 }
