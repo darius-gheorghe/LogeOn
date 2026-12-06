@@ -102,6 +102,9 @@
     <string name="profile_delete_short_confirm">Delete</string>
     <string name="profile_short_deleted_message">Short deleted</string>
 
+    <string name="profile_photo_cd">Profile photo</string>
+    <string name="profile_select_photo_cd">Select profile photo</string>
+
     <!-- Settings Screen -->
     <string name="settings_screen_title">Settings</string>
     <string name="settings_back_content_description">Back</string>

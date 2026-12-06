@@ -3,7 +3,6 @@ package com.sapphyx.logeon.ui.composable.screens.pulse
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -65,7 +64,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -89,8 +87,6 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
-import coil.request.ImageRequest
-import coil.request.videoFrameMillis
 import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.ui.composable.baseScreen.BaseScreen
@@ -100,6 +96,8 @@ import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenState
 import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenViewModel
 import kotlinx.coroutines.flow.SharedFlow
 import com.sapphyx.logeon.R
+import com.sapphyx.logeon.ui.composable.components.LogeOnUserAvatar
+import com.sapphyx.logeon.ui.composable.components.rememberShortThumbnailRequest
 import java.util.Locale
 
 object PulseScreen :
@@ -413,19 +411,12 @@ object PulseScreen :
         onMuteClick: () -> Unit,
         onHideClick: () -> Unit
     ) {
-        val context = LocalContext.current
         var captionExpanded by remember(shortVideo.shortId) { mutableStateOf(false) }
         var showMoreMenu by remember(shortVideo.shortId) { mutableStateOf(false) }
-        val thumbnailRequest = remember(shortVideo.shortId, shortVideo.videoUrl, context) {
-            val cacheKey = "short_thumb_${shortVideo.shortId}"
-            ImageRequest.Builder(context)
-                .data(shortVideo.videoUrl)
-                .videoFrameMillis(1_000L)
-                .memoryCacheKey(cacheKey)
-                .diskCacheKey(cacheKey)
-                .crossfade(true)
-                .build()
-        }
+        val thumbnailRequest = rememberShortThumbnailRequest(
+            shortId = shortVideo.shortId,
+            videoUrl = shortVideo.videoUrl
+        )
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -507,11 +498,13 @@ object PulseScreen :
                         onClick = onAuthorClick
                     )
                 ) {
-                    SmallUserAvatar(
-                        photoUrl = shortVideo.authorPhotoUrl,
+                    LogeOnUserAvatar(
+                        photoModel = shortVideo.authorPhotoUrl,
                         username = shortVideo.authorUsername,
                         displayName = shortVideo.authorDisplayName,
-                        sizeDp = 40
+                        size = 40.dp,
+                        borderColor = Color.White.copy(alpha = 0.5f),
+                        initialStyle = MaterialTheme.typography.labelLarge
                     )
                     Column {
                         if (!shortVideo.authorDisplayName.isNullOrBlank()) {
@@ -701,11 +694,13 @@ object PulseScreen :
                                         verticalAlignment = Alignment.Top,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        SmallUserAvatar(
-                                            photoUrl = comment.authorPhotoUrl,
+                                        LogeOnUserAvatar(
+                                            photoModel = comment.authorPhotoUrl,
                                             username = comment.authorUsername,
                                             displayName = comment.authorDisplayName,
-                                            sizeDp = 34,
+                                            size = 34.dp,
+                                            borderColor = Color.White.copy(alpha = 0.5f),
+                                            initialStyle = MaterialTheme.typography.labelLarge,
                                             modifier = Modifier.clickable {
                                                 onAuthorClick(comment.authorUid)
                                             }
@@ -772,56 +767,6 @@ object PulseScreen :
                             )
                         }
                     }
-                }
-            }
-        }
-    }
-
-    @Composable
-    private fun SmallUserAvatar(
-        photoUrl: String?,
-        username: String,
-        displayName: String?,
-        sizeDp: Int,
-        modifier: Modifier = Modifier
-    ) {
-        val fallbackInitial = stringResource(R.string.pulse_avatar_fallback_initial)
-        val fallbackLetter = remember(displayName, username, fallbackInitial) {
-            val initialChar = displayName?.trim()?.firstOrNull() ?: username.firstOrNull()
-            initialChar?.uppercaseChar()?.toString() ?: fallbackInitial
-        }
-        Surface(
-            modifier = modifier
-                .size(sizeDp.dp)
-                .clip(CircleShape),
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.primaryContainer,
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f))
-        ) {
-            if (!photoUrl.isNullOrBlank()) {
-                val context = LocalContext.current
-                val request = remember(photoUrl, context) {
-                    ImageRequest.Builder(context)
-                        .data(photoUrl)
-                        .memoryCacheKey(photoUrl)
-                        .diskCacheKey(photoUrl)
-                        .crossfade(true)
-                        .build()
-                }
-                AsyncImage(
-                    model = request,
-                    contentDescription = stringResource(R.string.pulse_user_avatar_cd),
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = fallbackLetter,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
                 }
             }
         }
