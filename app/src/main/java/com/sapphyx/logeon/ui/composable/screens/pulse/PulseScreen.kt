@@ -64,6 +64,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -96,6 +97,7 @@ import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenState
 import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenViewModel
 import kotlinx.coroutines.flow.SharedFlow
 import com.sapphyx.logeon.R
+import com.sapphyx.logeon.ui.composable.components.LogeOnBottomVideoScrim
 import com.sapphyx.logeon.ui.composable.components.LogeOnUserAvatar
 import com.sapphyx.logeon.ui.composable.components.rememberShortThumbnailRequest
 import java.util.Locale
@@ -417,6 +419,7 @@ object PulseScreen :
             shortId = shortVideo.shortId,
             videoUrl = shortVideo.videoUrl
         )
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -470,16 +473,10 @@ object PulseScreen :
                 }
             }
             // Bottom gradient for readable text & icons
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(240.dp)
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))
-                        )
-                    )
+            LogeOnBottomVideoScrim(
+                height = 240.dp,
+                endAlpha = 0.85f,
+                modifier = Modifier.align(Alignment.BottomCenter)
             )
             // Bottom-left author info + caption
             Column(
@@ -699,11 +696,10 @@ object PulseScreen :
                                             username = comment.authorUsername,
                                             displayName = comment.authorDisplayName,
                                             size = 34.dp,
-                                            borderColor = Color.White.copy(alpha = 0.5f),
                                             initialStyle = MaterialTheme.typography.labelLarge,
-                                            modifier = Modifier.clickable {
-                                                onAuthorClick(comment.authorUid)
-                                            }
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .clickable { onAuthorClick(comment.authorUid) }
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(

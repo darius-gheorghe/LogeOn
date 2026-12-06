@@ -1,27 +1,13 @@
 package com.sapphyx.logeon.ui.composable.screens.userProfile
 
 import androidx.annotation.OptIn
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.outlined.Cake
-import androidx.compose.material.icons.outlined.LocationOn
-import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -38,13 +24,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
 import com.sapphyx.logeon.R
-import com.sapphyx.logeon.data.model.ShortVideo
-import com.sapphyx.logeon.data.model.UserProfile
 import com.sapphyx.logeon.ui.composable.baseScreen.BaseScreen
 import com.sapphyx.logeon.ui.composable.components.LogeOnFullScreenShortPlayerDialog
-import com.sapphyx.logeon.ui.composable.components.LogeOnShortsGrid
+import com.sapphyx.logeon.ui.composable.components.LogeOnProfileDetailsSection
 import com.sapphyx.logeon.ui.composable.components.LogeOnUserAvatar
-import com.sapphyx.logeon.viewModelImpl.profile.ProfileShortItem
 import com.sapphyx.logeon.viewModelImpl.userProfile.UserProfileScreenAction
 import com.sapphyx.logeon.viewModelImpl.userProfile.UserProfileScreenEffect
 import com.sapphyx.logeon.viewModelImpl.userProfile.UserProfileScreenState
@@ -111,14 +94,30 @@ object UserProfileScreen :
                     }
 
                     state.profile != null -> {
-                        PublicProfileContent(
-                            profile = state.profile,
+                        val profile = state.profile
+                        LogeOnProfileDetailsSection(
+                            username = profile.username,
+                            displayName = profile.displayName,
+                            bio = profile.bio,
+                            country = profile.country,
                             age = state.age,
                             userShorts = state.userShorts,
                             isShortsLoading = state.isShortsLoading,
                             shortsLoadError = state.shortsLoadError,
+                            emptyShortsText = stringResource(R.string.user_profile_shorts_empty),
                             onShortClick = { shortVideo ->
                                 processUiAction(UserProfileScreenAction.ShortClicked(shortVideo))
+                            },
+                            avatarContent = {
+                                LogeOnUserAvatar(
+                                    photoModel = profile.photoUrl,
+                                    username = profile.username,
+                                    displayName = profile.displayName,
+                                    size = 104.dp,
+                                    borderWidth = 2.dp,
+                                    initialStyle = MaterialTheme.typography.headlineLarge,
+                                    initialFontWeight = FontWeight.Normal
+                                )
                             }
                         )
                     }
@@ -132,174 +131,6 @@ object UserProfileScreen :
                 cacheDataSourceFactory = state.cacheDataSourceFactory,
                 onDismiss = { processUiAction(UserProfileScreenAction.CloseShortPlayerClick) }
             )
-        }
-    }
-
-    @Composable
-    private fun PublicProfileContent(
-        profile: UserProfile,
-        age: Int?,
-        userShorts: List<ProfileShortItem>,
-        isShortsLoading: Boolean,
-        shortsLoadError: String?,
-        onShortClick: (ShortVideo) -> Unit
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            LogeOnUserAvatar(
-                photoModel = profile.photoUrl,
-                username = profile.username,
-                displayName = profile.displayName,
-                size = 104.dp,
-                borderWidth = 2.dp,
-                initialStyle = MaterialTheme.typography.headlineLarge,
-                initialFontWeight = FontWeight.Normal
-            )
-
-            if (!profile.displayName.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(16.dp))
-                Text(
-                    text = profile.displayName,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center
-                )
-            }
-
-            Spacer(modifier = Modifier.height(if (profile.displayName.isNullOrBlank()) 16.dp else 4.dp))
-            Text(
-                text = stringResource(R.string.username_handle, profile.username),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary,
-                textAlign = TextAlign.Center
-            )
-
-            if (!profile.bio.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = profile.bio,
-                    style = MaterialTheme.typography.bodyLarge,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            if (profile.country.isNotBlank() || age != null) {
-                Spacer(modifier = Modifier.height(20.dp))
-                HorizontalDivider()
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-
-            if (profile.country.isNotBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.LocationOn,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text(
-                        text = profile.country,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            if (age != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Cake,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text(
-                        text = stringResource(R.string.profile_age_label, age),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-            HorizontalDivider()
-            Spacer(modifier = Modifier.height(16.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.VideoLibrary,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Text(
-                    text = stringResource(R.string.profile_shorts_section_title, userShorts.size),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            when {
-                isShortsLoading && userShorts.isEmpty() -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(140.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator()
-                    }
-                }
-
-                shortsLoadError != null && userShorts.isEmpty() -> {
-                    Text(
-                        text = shortsLoadError,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodyMedium,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 24.dp)
-                    )
-                }
-
-                userShorts.isEmpty() -> {
-                    Text(
-                        text = stringResource(R.string.user_profile_shorts_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 32.dp)
-                    )
-                }
-
-                else -> {
-                    LogeOnShortsGrid(
-                        shortItems = userShorts,
-                        onShortClick = onShortClick
-                    )
-                }
-            }
         }
     }
 }

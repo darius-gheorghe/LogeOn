@@ -24,7 +24,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -133,22 +132,23 @@ fun LogeOnFullScreenShortPlayerDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.BottomStart)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    Color.Black.copy(alpha = 0.75f)
-                                )
-                            )
-                        )
-                        .padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 72.dp)
                 ) {
+                    LogeOnBottomVideoScrim(
+                        endAlpha = 0.75f,
+                        modifier = Modifier.matchParentSize()
+                    )
                     Text(
                         text = shortVideo.caption,
                         style = MaterialTheme.typography.bodyMedium,
                         color = Color.White,
                         maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = 24.dp,
+                            bottom = 72.dp
+                        )
                     )
                 }
             }

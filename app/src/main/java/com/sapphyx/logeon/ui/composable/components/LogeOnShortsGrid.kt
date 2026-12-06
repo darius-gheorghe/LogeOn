@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -103,16 +104,10 @@ fun LogeOnShortGridTile(
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
         )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .align(Alignment.BottomCenter)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))
-                    )
-                )
+        LogeOnBottomVideoScrim(
+            height = 48.dp,
+            endAlpha = 0.7f,
+            modifier = Modifier.align(Alignment.BottomCenter)
         )
         Row(
             modifier = Modifier
@@ -135,6 +130,25 @@ fun LogeOnShortGridTile(
             )
         }
     }
+}
+
+@Composable
+fun LogeOnBottomVideoScrim(
+    modifier: Modifier = Modifier,
+    height: Dp? = null,
+    endAlpha: Float = 0.75f
+) {
+    val heightModifier = if (height != null) Modifier.height(height) else Modifier
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(heightModifier)
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = endAlpha))
+                )
+            )
+    )
 }
 
 @Composable

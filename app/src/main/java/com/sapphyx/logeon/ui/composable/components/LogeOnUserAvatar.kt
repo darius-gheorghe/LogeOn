@@ -9,7 +9,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,6 +54,7 @@ fun LogeOnUserAvatar(
         null -> false
         else -> true
     }
+    var loadFailed by remember(photoModel) { mutableStateOf(false) }
 
     Surface(
         modifier = modifier
@@ -60,7 +64,7 @@ fun LogeOnUserAvatar(
         color = MaterialTheme.colorScheme.primaryContainer,
         border = BorderStroke(width = borderWidth, color = borderColor)
     ) {
-        if (hasPhoto) {
+        if (hasPhoto && !loadFailed) {
             val context = LocalContext.current
             val imageRequest = remember(photoModel, context) {
                 ImageRequest.Builder(context)
@@ -78,6 +82,7 @@ fun LogeOnUserAvatar(
                 model = imageRequest,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
+                onError = { loadFailed = true },
                 modifier = Modifier.fillMaxSize()
             )
         } else {
