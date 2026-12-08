@@ -121,10 +121,10 @@ class VideoRepository @OptIn(UnstableApi::class)
 
     fun createTempCaptureUri(): Uri {
         val videoDir = File(context.cacheDir, TEMP_VIDEO_SUBDIR).apply { mkdirs() }
-        val tempFile = File(videoDir, "capture_${System.currentTimeMillis()}.mp4")
+        val tempFile = File(videoDir, "$CAPTURE_FILE_PREFIX${System.currentTimeMillis()}$MP4_EXTENSION")
         return FileProvider.getUriForFile(
             context,
-            "${context.packageName}.fileprovider",
+            "${context.packageName}$FILE_PROVIDER_SUFFIX",
             tempFile
         )
     }
@@ -133,7 +133,7 @@ class VideoRepository @OptIn(UnstableApi::class)
         val totalSeconds = (durationMs / 1000L).coerceAtLeast(1L)
         val minutes = totalSeconds / 60L
         val seconds = totalSeconds % 60L
-        return String.format(Locale.US, "%d:%02d", minutes, seconds)
+        return String.format(Locale.US, DURATION_FORMAT, minutes, seconds)
     }
 
     suspend fun extractVideoDurationMs(videoUri: Uri): Long = withContext(Dispatchers.IO) {
@@ -174,7 +174,7 @@ class VideoRepository @OptIn(UnstableApi::class)
 
         val tempDir = File(context.cacheDir, TEMP_VIDEO_SUBDIR).apply { mkdirs() }
         val shortId = UUID.randomUUID().toString()
-        val compressedFile = File(tempDir, "$shortId.mp4")
+        val compressedFile = File(tempDir, "$shortId$MP4_EXTENSION")
 
         try {
             compressVideoTo720p(inputUri = videoUri, outputFile = compressedFile)
@@ -191,7 +191,7 @@ class VideoRepository @OptIn(UnstableApi::class)
             emit(UploadShortResponse.Uploading)
 
             val storageRef = storage.reference
-                .child("$SHORTS_STORAGE_PATH/${authorProfile.uid}/$shortId.mp4")
+                .child("$SHORTS_STORAGE_PATH/${authorProfile.uid}/$shortId$MP4_EXTENSION")
             val metadata = storageMetadata {
                 contentType = VIDEO_CONTENT_TYPE
             }
@@ -245,7 +245,7 @@ class VideoRepository @OptIn(UnstableApi::class)
             deleteShortStorageFile(uid = uid, shortId = shortId)
             feedCache.clear()
             commentsFlowCache.remove(shortId)
-            likedShortsCache.keys.removeAll { it.endsWith("_$shortId") }
+            likedShortsCache.keys.removeAll { it.endsWith("$LIKE_CACHE_KEY_SEPARATOR$shortId") }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -281,7 +281,7 @@ class VideoRepository @OptIn(UnstableApi::class)
     private suspend fun deleteShortStorageFile(uid: String, shortId: String) {
         try {
             storage.reference
-                .child("$SHORTS_STORAGE_PATH/$uid/$shortId.mp4")
+                .child("$SHORTS_STORAGE_PATH/$uid/$shortId$MP4_EXTENSION")
                 .delete()
                 .await()
         } catch (e: CancellationException) {
@@ -423,7 +423,7 @@ class VideoRepository @OptIn(UnstableApi::class)
 
     suspend fun isShortLiked(uid: String, shortId: String): Boolean {
         if (uid.isBlank() || shortId.isBlank()) return false
-        val cacheKey = "${uid}_$shortId"
+        val cacheKey = "$uid$LIKE_CACHE_KEY_SEPARATOR$shortId"
         likedShortsCache[cacheKey]?.let { return it }
 
         return try {
@@ -450,7 +450,8 @@ class VideoRepository @OptIn(UnstableApi::class)
         currentlyLiked: Boolean
     ): Boolean {
         val newLiked = !currentlyLiked
-        val cacheKey = "${uid}_${short.shortId}"
+        val shortId = short.shortId
+        val cacheKey = "$uid$LIKE_CACHE_KEY_SEPARATOR$shortId"
         likedShortsCache[cacheKey] = newLiked
 
         val shortRef = firestore.collection(SHORTS_COLLECTION).document(short.shortId)
@@ -535,7 +536,7 @@ class VideoRepository @OptIn(UnstableApi::class)
         text: String
     ): ShortComment {
         val trimmedText = text.trim().take(MAX_COMMENT_LENGTH)
-        require(trimmedText.isNotEmpty()) { ADD_COMMENT_EXCEPTION }
+        require(trimmedText.isNotEmpty()) { EMPTY_COMMENT_ERROR }
 
         val commentId = UUID.randomUUID().toString()
         val comment = ShortComment(
@@ -624,7 +625,8 @@ class VideoRepository @OptIn(UnstableApi::class)
         if (uid.isBlank() || shortIds.isEmpty()) return emptySet()
         return coroutineScope {
             shortIds.distinct().mapNotNull { shortId ->
-                val cached = likedShortsCache["${uid}_$shortId"]
+                val cacheKey = "$uid$LIKE_CACHE_KEY_SEPARATOR$shortId"
+                val cached = likedShortsCache[cacheKey]
                 when (cached) {
                     true -> CompletableDeferred(shortId)
                     false -> null
@@ -768,7 +770,13 @@ class VideoRepository @OptIn(UnstableApi::class)
         private const val LOG_ADD_COMMENT_ERROR = "Error adding short comment"
         private const val LOG_SIGNAL_ERROR = "Error recording short interaction signal"
         const val PRECACHE_BYTES = 512L * 1024L
-        private const val ADD_COMMENT_EXCEPTION = "Comment text cannot be blank."
+        private const val CAPTURE_FILE_PREFIX = "capture_"
+        private const val MP4_EXTENSION = ".mp4"
+        private const val FILE_PROVIDER_SUFFIX = ".fileprovider"
+        private const val DURATION_FORMAT = "%d:%02d"
+        private const val LIKE_CACHE_KEY_SEPARATOR = "_"
+        private const val EMPTY_COMMENT_ERROR = "Comment text cannot be blank."
+
     }
 }
 
