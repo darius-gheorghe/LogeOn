@@ -723,14 +723,15 @@ class UserRepositoryTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun `searchUsers returns empty list when trimmed query has fewer than 2 characters`() = runTest {
-        val resultEmpty = repository.searchUsers("   ")
-        val resultSingle = repository.searchUsers(" a ")
+    fun `searchUsers returns empty list when trimmed query has fewer than 2 characters`() =
+        runTest {
+            val resultEmpty = repository.searchUsers("   ")
+            val resultSingle = repository.searchUsers(" a ")
 
-        assertTrue(resultEmpty.isEmpty())
-        assertTrue(resultSingle.isEmpty())
-        verify(exactly = 0) { usersCollection.orderBy(any<String>()) }
-    }
+            assertTrue(resultEmpty.isEmpty())
+            assertTrue(resultSingle.isEmpty())
+            verify(exactly = 0) { usersCollection.orderBy(any<String>()) }
+        }
 
     @Test
     fun `searchUsers queries Firestore, filters onboarded and excludeUid, and caches results`() =
@@ -738,11 +739,15 @@ class UserRepositoryTest {
             val query: com.google.firebase.firestore.Query = mockk(relaxed = true)
             val alex = UserProfile(uid = "uid-1", username = "alex", onboardingCompleted = true)
             val alexa = UserProfile(uid = "uid-2", username = "alexa", onboardingCompleted = true)
-            val incomplete = UserProfile(uid = "uid-3", username = "alex_draft", onboardingCompleted = false)
+            val incomplete =
+                UserProfile(uid = "uid-3", username = "alex_draft", onboardingCompleted = false)
 
-            val doc1: DocumentSnapshot = mockk { every { toObject(UserProfile::class.java) } returns alex }
-            val doc2: DocumentSnapshot = mockk { every { toObject(UserProfile::class.java) } returns alexa }
-            val doc3: DocumentSnapshot = mockk { every { toObject(UserProfile::class.java) } returns incomplete }
+            val doc1: DocumentSnapshot =
+                mockk { every { toObject(UserProfile::class.java) } returns alex }
+            val doc2: DocumentSnapshot =
+                mockk { every { toObject(UserProfile::class.java) } returns alexa }
+            val doc3: DocumentSnapshot =
+                mockk { every { toObject(UserProfile::class.java) } returns incomplete }
             val snapshot: com.google.firebase.firestore.QuerySnapshot = mockk {
                 every { documents } returns listOf(doc1, doc2, doc3)
             }
@@ -777,42 +782,166 @@ class UserRepositoryTest {
     }
 
     @Test
-    fun `deleteUserData clears searchCache so deleted users are not returned from cache`() = runTest {
-        val query: com.google.firebase.firestore.Query = mockk(relaxed = true)
-        val alex = UserProfile(uid = "uid-1", username = "alex", onboardingCompleted = true)
-        val doc1: DocumentSnapshot = mockk { every { toObject(UserProfile::class.java) } returns alex }
-        val snapshot: com.google.firebase.firestore.QuerySnapshot = mockk {
-            every { documents } returns listOf(doc1)
+    fun `deleteUserData clears searchCache so deleted users are not returned from cache`() =
+        runTest {
+            val query: com.google.firebase.firestore.Query = mockk(relaxed = true)
+            val alex = UserProfile(uid = "uid-1", username = "alex", onboardingCompleted = true)
+            val doc1: DocumentSnapshot =
+                mockk { every { toObject(UserProfile::class.java) } returns alex }
+            val snapshot: com.google.firebase.firestore.QuerySnapshot = mockk {
+                every { documents } returns listOf(doc1)
+            }
+
+            every { usersCollection.orderBy("username") } returns query
+            every { query.startAt("al") } returns query
+            every { query.endAt("al\uf8ff") } returns query
+            every { query.limit(20L) } returns query
+            every { query.get() } returns Tasks.forResult(snapshot)
+
+            // Populate searchCache
+            assertEquals(listOf(alex), repository.searchUsers("al"))
+
+            // Delete user data
+            val userDocRef: DocumentReference = mockk()
+            val usernameDocRef: DocumentReference = mockk()
+            val transaction: Transaction = mockk(relaxed = true)
+            val functionSlot = slot<Transaction.Function<Any?>>()
+            every { usersCollection.document("uid-1") } returns userDocRef
+            every { usernamesCollection.document("alex") } returns usernameDocRef
+            every { firestore.runTransaction(capture(functionSlot)) } answers {
+                functionSlot.captured.apply(transaction)
+                Tasks.forResult(null)
+            }
+            val photoRef: StorageReference = mockk()
+            every { storageRootRef.child("profile_photos/uid-1/avatar.jpg") } returns photoRef
+            every { photoRef.delete() } returns Tasks.forResult(null)
+
+            repository.deleteUserData(uid = "uid-1", username = "alex")
+
+            // Next searchUsers("al") must hit Firestore again instead of stale cache
+            repository.searchUsers("al")
+            verify(exactly = 2) { query.get() }
         }
 
-        every { usersCollection.orderBy("username") } returns query
-        every { query.startAt("al") } returns query
-        every { query.endAt("al\uf8ff") } returns query
-        every { query.limit(20L) } returns query
-        every { query.get() } returns Tasks.forResult(snapshot)
+    // -------------------------------------------------------------------------
+    // Snapshot & session cache helpers
+    // -------------------------------------------------------------------------
 
-        // Populate searchCache
-        assertEquals(listOf(alex), repository.searchUsers("al"))
+    @Test
+    fun `searchUsers seeds profileSnapshotCache for instant getCachedUserProfile and observeUserProfile`() =
+        runTest(testDispatcher) {
+            val query: com.google.firebase.firestore.Query = mockk(relaxed = true)
+            val userDocRef: DocumentReference = mockk()
+            val registration: ListenerRegistration = mockk(relaxed = true)
+            val alex = UserProfile(uid = "uid-1", username = "alex", onboardingCompleted = true)
+            val doc1: DocumentSnapshot =
+                mockk { every { toObject(UserProfile::class.java) } returns alex }
+            val snapshot: com.google.firebase.firestore.QuerySnapshot = mockk {
+                every { documents } returns listOf(doc1)
+            }
 
-        // Delete user data
-        val userDocRef: DocumentReference = mockk()
-        val usernameDocRef: DocumentReference = mockk()
-        val transaction: Transaction = mockk(relaxed = true)
-        val functionSlot = slot<Transaction.Function<Any?>>()
-        every { usersCollection.document("uid-1") } returns userDocRef
-        every { usernamesCollection.document("alex") } returns usernameDocRef
-        every { firestore.runTransaction(capture(functionSlot)) } answers {
-            functionSlot.captured.apply(transaction)
-            Tasks.forResult(null)
+            every { usersCollection.orderBy("username") } returns query
+            every { query.startAt("al") } returns query
+            every { query.endAt("al\uf8ff") } returns query
+            every { query.limit(20L) } returns query
+            every { query.get() } returns Tasks.forResult(snapshot)
+            every { usersCollection.document("uid-1") } returns userDocRef
+            every { userDocRef.addSnapshotListener(any()) } returns registration
+
+            assertEquals(null, repository.getCachedUserProfile("uid-1"))
+
+            repository.searchUsers("al")
+
+            // Synchronously available after search
+            assertEquals(alex, repository.getCachedUserProfile("uid-1"))
+
+            // observeUserProfile emits cached Success immediately instead of Loading
+            repository.observeUserProfile("uid-1").test {
+                assertEquals(UserProfileState.Success(alex), awaitItem())
+                cancelAndIgnoreRemainingEvents()
+            }
         }
-        val photoRef: StorageReference = mockk()
-        every { storageRootRef.child("profile_photos/uid-1/avatar.jpg") } returns photoRef
-        every { photoRef.delete() } returns Tasks.forResult(null)
 
-        repository.deleteUserData(uid = "uid-1", username = "alex")
+    @Test
+    fun `updateUserProfile invalidates searchCache and updates profileSnapshotCache`() =
+        runTest {
+            val query: com.google.firebase.firestore.Query = mockk(relaxed = true)
+            val userDocRef: DocumentReference = mockk()
+            val transaction: Transaction = mockk(relaxed = true)
+            val functionSlot = slot<Transaction.Function<Any?>>()
+            val alex = UserProfile(
+                uid = "uid-1",
+                username = "alex",
+                displayName = "Old Name",
+                country = "Romania",
+                onboardingCompleted = true
+            )
+            val doc1: DocumentSnapshot =
+                mockk { every { toObject(UserProfile::class.java) } returns alex }
+            val snapshot: com.google.firebase.firestore.QuerySnapshot = mockk {
+                every { documents } returns listOf(doc1)
+            }
 
-        // Next searchUsers("al") must hit Firestore again instead of stale cache
-        repository.searchUsers("al")
-        verify(exactly = 2) { query.get() }
-    }
+            every { usersCollection.orderBy("username") } returns query
+            every { query.startAt("al") } returns query
+            every { query.endAt("al\uf8ff") } returns query
+            every { query.limit(20L) } returns query
+            every { query.get() } returns Tasks.forResult(snapshot)
+            every { usernameValidator("alex") } returns UsernameValidationResult.CORRECT
+            every { usersCollection.document("uid-1") } returns userDocRef
+            every { firestore.runTransaction(capture(functionSlot)) } answers {
+                functionSlot.captured.apply(transaction)
+                Tasks.forResult(null)
+            }
+
+            // Prime searchCache & profileSnapshotCache
+            repository.searchUsers("al")
+
+            repository.updateUserProfile(
+                uid = "uid-1",
+                oldUsername = "alex",
+                newUsername = "alex",
+                displayName = "New Name",
+                bio = null,
+                country = "Romania",
+                photoUrl = null
+            ).test {
+                assertEquals(UpdateProfileResponse.Loading, awaitItem())
+                assertEquals(UpdateProfileResponse.Success, awaitItem())
+                awaitComplete()
+            }
+
+            assertEquals("New Name", repository.getCachedUserProfile("uid-1")?.displayName)
+
+            // Next search re-queries Firestore because searchCache was invalidated
+            repository.searchUsers("al")
+            verify(exactly = 2) { query.get() }
+        }
+
+    @Test
+    fun `clearUserCaches clears profileSnapshotCache and searchCache`() =
+        runTest {
+            val query: com.google.firebase.firestore.Query = mockk(relaxed = true)
+            val alex = UserProfile(uid = "uid-1", username = "alex", onboardingCompleted = true)
+            val doc1: DocumentSnapshot =
+                mockk { every { toObject(UserProfile::class.java) } returns alex }
+            val snapshot: com.google.firebase.firestore.QuerySnapshot = mockk {
+                every { documents } returns listOf(doc1)
+            }
+
+            every { usersCollection.orderBy("username") } returns query
+            every { query.startAt("al") } returns query
+            every { query.endAt("al\uf8ff") } returns query
+            every { query.limit(20L) } returns query
+            every { query.get() } returns Tasks.forResult(snapshot)
+
+            repository.searchUsers("al")
+            assertEquals(alex, repository.getCachedUserProfile("uid-1"))
+
+            repository.clearUserCaches()
+
+            assertEquals(null, repository.getCachedUserProfile("uid-1"))
+            repository.searchUsers("al")
+            verify(exactly = 2) { query.get() }
+        }
 }

@@ -43,6 +43,7 @@ class SettingsScreenInteractorTest {
         authRepository = mockk(relaxed = true)
         userRepository = mockk(relaxed = true)
         videoRepository = mockk(relaxed = true)
+        every { userRepository.getCachedUserProfile(any()) } returns null
         interactor = SettingsScreenInteractor(
             themeRepository = themeRepository,
             authRepository = authRepository,
@@ -329,5 +330,17 @@ class SettingsScreenInteractorTest {
         coVerify(exactly = 1) {
             videoRepository.deleteAllUserShorts(uid = "uid-google-1")
         }
+    }
+
+    @Test
+    fun `SignOutClick clears caches, signs out, and emits SignedOut`() = runTest {
+        interactor.actionToResult(SettingsScreenAction.SignOutClick).test {
+            assertEquals(SettingsScreenResult.SignedOut, awaitItem())
+            awaitComplete()
+        }
+
+        verify(exactly = 1) { videoRepository.clearSessionCaches() }
+        verify(exactly = 1) { userRepository.clearUserCaches() }
+        verify(exactly = 1) { authRepository.signOut() }
     }
 }

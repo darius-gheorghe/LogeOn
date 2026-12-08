@@ -911,4 +911,181 @@ class VideoRepositoryTest {
             repository.precacheShort(url2)
             verify(exactly = 3) { anyConstructed<androidx.media3.datasource.cache.CacheWriter>().cache() }
         }
+
+    // -------------------------------------------------------------------------
+    // Batch like checks, feed cache invalidation/count sync, offline fallback
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `getLikedShortIds batches uncached checks and reuses likedShortsCache`() = runTest {
+        val shortsCollection: CollectionReference = mockk()
+        val shortDoc1: DocumentReference = mockk()
+        val shortDoc2: DocumentReference = mockk()
+        val likes1: CollectionReference = mockk()
+        val likes2: CollectionReference = mockk()
+        val likeDoc1: DocumentReference = mockk()
+        val likeDoc2: DocumentReference = mockk()
+        val snapTrue: DocumentSnapshot = mockk { every { exists() } returns true }
+        val snapFalse: DocumentSnapshot = mockk { every { exists() } returns false }
+
+        every { firestore.collection("shorts") } returns shortsCollection
+        every { shortsCollection.document("s1") } returns shortDoc1
+        every { shortsCollection.document("s2") } returns shortDoc2
+        every { shortDoc1.collection("likes") } returns likes1
+        every { shortDoc2.collection("likes") } returns likes2
+        every { likes1.document("uid-1") } returns likeDoc1
+        every { likes2.document("uid-1") } returns likeDoc2
+        every { likeDoc1.get() } returns Tasks.forResult(snapTrue)
+        every { likeDoc2.get() } returns Tasks.forResult(snapFalse)
+
+        assertEquals(emptySet<String>(), repository.getLikedShortIds("", listOf("s1")))
+        assertEquals(emptySet<String>(), repository.getLikedShortIds("uid-1", emptyList()))
+
+        val firstBatch = repository.getLikedShortIds("uid-1", listOf("s1", "s2", "s1"))
+        assertEquals(setOf("s1"), firstBatch)
+
+        // Second call serves completely from likedShortsCache with 0 extra Firestore reads
+        val secondBatch = repository.getLikedShortIds("uid-1", listOf("s1", "s2"))
+        assertEquals(setOf("s1"), secondBatch)
+        verify(exactly = 1) { likeDoc1.get() }
+        verify(exactly = 1) { likeDoc2.get() }
+    }
+
+    @Test
+    fun `getRecommendedShorts updates cached counts on like and comment and falls back to cache on error`() =
+        runTest {
+            val shortsCollection: CollectionReference = mockk()
+            val orderedQuery: Query = mockk()
+            val limitedQuery: Query = mockk()
+            val shortDoc: DocumentReference = mockk()
+            val likesCollection: CollectionReference = mockk()
+            val likeDoc: DocumentReference = mockk()
+            val commentsCollection: CollectionReference = mockk()
+            val commentDoc: DocumentReference = mockk()
+            val usersCollection: CollectionReference = mockk()
+            val userDoc: DocumentReference = mockk()
+            val tasteCollection: CollectionReference = mockk()
+            val summaryDoc: DocumentReference = mockk()
+
+            val s1 = ShortVideo(
+                shortId = "s1",
+                authorUid = "a1",
+                likeCount = 2L,
+                commentCount = 1L,
+                createdAt = System.currentTimeMillis()
+            )
+            val doc1: DocumentSnapshot =
+                mockk { every { toObject(ShortVideo::class.java) } returns s1 }
+            val querySnap: QuerySnapshot = mockk { every { documents } returns listOf(doc1) }
+            val tasteSnap: DocumentSnapshot = mockk {
+                every { toObject(com.sapphyx.logeon.data.model.UserTasteProfile::class.java) } returns
+                        com.sapphyx.logeon.data.model.UserTasteProfile()
+            }
+
+            every { firestore.collection("shorts") } returns shortsCollection
+            every {
+                shortsCollection.orderBy(
+                    "createdAt",
+                    Query.Direction.DESCENDING
+                )
+            } returns orderedQuery
+            every { orderedQuery.limit(60L) } returns limitedQuery
+            every { limitedQuery.get() } returns Tasks.forResult(querySnap)
+            every { shortsCollection.document("s1") } returns shortDoc
+            every { shortDoc.collection("likes") } returns likesCollection
+            every { likesCollection.document("uid-1") } returns likeDoc
+            every { shortDoc.collection("comments") } returns commentsCollection
+            every { commentsCollection.document(any()) } returns commentDoc
+
+            every { firestore.collection("users") } returns usersCollection
+            every { usersCollection.document("uid-1") } returns userDoc
+            every { userDoc.collection("taste_profile") } returns tasteCollection
+            every { tasteCollection.document("summary") } returns summaryDoc
+            every { summaryDoc.get() } returns Tasks.forResult(tasteSnap)
+
+            val transaction: com.google.firebase.firestore.Transaction = mockk(relaxed = true)
+            val shortSnap: DocumentSnapshot = mockk {
+                every { getLong("likeCount") } returns 2L
+                every { getLong("commentCount") } returns 1L
+            }
+            every { transaction.get(shortDoc) } returns shortSnap
+            every { transaction.get(summaryDoc) } returns tasteSnap
+            val fnSlot = slot<com.google.firebase.firestore.Transaction.Function<Any?>>()
+            every { firestore.runTransaction(capture(fnSlot)) } answers {
+                fnSlot.captured.apply(transaction)
+                Tasks.forResult(null)
+            }
+
+            // Prime feedCache
+            repository.getRecommendedShorts(uid = "uid-1", forceRefresh = false)
+
+            // Like & comment update cached counts in place
+            repository.toggleShortLike("uid-1", s1, currentlyLiked = false)
+            repository.addComment(s1, UserProfile(uid = "uid-1", username = "alex"), "Nice!")
+
+            val cachedAfterInteractions =
+                repository.getRecommendedShorts(uid = "uid-1", forceRefresh = false)
+            assertEquals(3L, cachedAfterInteractions.first().likeCount)
+            assertEquals(2L, cachedAfterInteractions.first().commentCount)
+
+            // Offline fallback when forceRefresh fails
+            every { limitedQuery.get() } returns Tasks.forException(RuntimeException("Offline"))
+            val fallbackFeed = repository.getRecommendedShorts(uid = "uid-1", forceRefresh = true)
+            assertEquals(cachedAfterInteractions, fallbackFeed)
+        }
+
+    @Test
+    fun `clearSessionCaches evicts feedCache and likedShortsCache`() = runTest {
+        val shortsCollection: CollectionReference = mockk()
+        val orderedQuery: Query = mockk()
+        val limitedQuery: Query = mockk()
+        val shortDoc: DocumentReference = mockk()
+        val likesCollection: CollectionReference = mockk()
+        val likeDoc: DocumentReference = mockk()
+        val usersCollection: CollectionReference = mockk()
+        val userDoc: DocumentReference = mockk()
+        val tasteCollection: CollectionReference = mockk()
+        val summaryDoc: DocumentReference = mockk()
+
+        val s1 =
+            ShortVideo(shortId = "s1", authorUid = "a1", createdAt = System.currentTimeMillis())
+        val doc1: DocumentSnapshot = mockk { every { toObject(ShortVideo::class.java) } returns s1 }
+        val querySnap: QuerySnapshot = mockk { every { documents } returns listOf(doc1) }
+        val tasteSnap: DocumentSnapshot = mockk {
+            every { toObject(com.sapphyx.logeon.data.model.UserTasteProfile::class.java) } returns
+                    com.sapphyx.logeon.data.model.UserTasteProfile()
+        }
+        val likeSnap: DocumentSnapshot = mockk { every { exists() } returns true }
+
+        every { firestore.collection("shorts") } returns shortsCollection
+        every {
+            shortsCollection.orderBy(
+                "createdAt",
+                Query.Direction.DESCENDING
+            )
+        } returns orderedQuery
+        every { orderedQuery.limit(60L) } returns limitedQuery
+        every { limitedQuery.get() } returns Tasks.forResult(querySnap)
+        every { shortsCollection.document("s1") } returns shortDoc
+        every { shortDoc.collection("likes") } returns likesCollection
+        every { likesCollection.document("uid-1") } returns likeDoc
+        every { likeDoc.get() } returns Tasks.forResult(likeSnap)
+
+        every { firestore.collection("users") } returns usersCollection
+        every { usersCollection.document("uid-1") } returns userDoc
+        every { userDoc.collection("taste_profile") } returns tasteCollection
+        every { tasteCollection.document("summary") } returns summaryDoc
+        every { summaryDoc.get() } returns Tasks.forResult(tasteSnap)
+
+        repository.getRecommendedShorts("uid-1")
+        repository.isShortLiked("uid-1", "s1")
+
+        repository.clearSessionCaches()
+
+        repository.getRecommendedShorts("uid-1")
+        repository.isShortLiked("uid-1", "s1")
+
+        verify(exactly = 2) { limitedQuery.get() }
+        verify(exactly = 2) { likeDoc.get() }
+    }
 }

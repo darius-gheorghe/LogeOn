@@ -45,6 +45,7 @@ class PulseScreenInteractorTest {
         every { videoRepository.cacheDataSourceFactory } returns cacheDataSourceFactory
         every { authRepository.currentUser } returns firebaseUser
         every { firebaseUser.uid } returns "uid-1"
+        every { userRepository.getCachedUserProfile(any()) } returns null
 
         interactor = PulseScreenInteractor(
             authRepository = authRepository,
@@ -70,8 +71,10 @@ class PulseScreenInteractorTest {
                     forceRefresh = true
                 )
             } returns listOf(s2)
-            coEvery { videoRepository.isShortLiked("uid-1", "s1") } returns true
-            coEvery { videoRepository.isShortLiked("uid-1", "s2") } returns false
+            coEvery { videoRepository.getLikedShortIds("uid-1", listOf("s1", "s2")) } returns setOf(
+                "s1"
+            )
+            coEvery { videoRepository.getLikedShortIds("uid-1", listOf("s2")) } returns emptySet()
 
             interactor.initResults().test {
                 assertEquals(
@@ -388,10 +391,24 @@ class PulseScreenInteractorTest {
         runTest {
             val short = ShortVideo(shortId = "s1", authorUid = "a1")
             val profile = UserProfile(uid = "uid-1", username = "alex")
-            // 1. Blank text emits nothing
+            // 1a. Blank text emits nothing
             interactor.actionToResult(PulseScreenAction.SubmitCommentClick(short, "   ")).test {
                 awaitComplete()
             }
+
+            // 1b. Uses cached UserProfile immediately without calling observeUserProfile
+            every { userRepository.getCachedUserProfile("uid-1") } returns profile
+            coEvery { videoRepository.addComment(short, profile, "Cached!") } returns
+                    ShortComment(commentId = "c0", text = "Cached!")
+            interactor.actionToResult(PulseScreenAction.SubmitCommentClick(short, "Cached!"))
+                .test {
+                    assertEquals(PulseScreenResult.CommentSubmitting, awaitItem())
+                    assertEquals(PulseScreenResult.CommentSubmitted("s1"), awaitItem())
+                    awaitComplete()
+                }
+            coVerify(exactly = 0) { userRepository.observeUserProfile("uid-1") }
+            every { userRepository.getCachedUserProfile("uid-1") } returns null
+
             // 2. Success with loaded UserProfile
             every { userRepository.observeUserProfile("uid-1") } returns flowOf(
                 UserProfileState.Loading,
@@ -405,6 +422,7 @@ class PulseScreenInteractorTest {
                     assertEquals(PulseScreenResult.CommentSubmitted("s1"), awaitItem())
                     awaitComplete()
                 }
+
             // 3. Fallback profile when UserProfileState is NotFound (with displayName -> sanitized username)
             every { userRepository.observeUserProfile("uid-1") } returns flowOf(UserProfileState.NotFound)
             every { firebaseUser.displayName } returns "Alex Pop"
@@ -416,6 +434,7 @@ class PulseScreenInteractorTest {
                 assertEquals(PulseScreenResult.CommentSubmitted("s1"), awaitItem())
                 awaitComplete()
             }
+
             // 4. Fallback profile when displayName is null -> "user"
             every { firebaseUser.displayName } returns null
             val fallbackProfile2 = UserProfile(uid = "uid-1", username = "user")
@@ -426,6 +445,7 @@ class PulseScreenInteractorTest {
                 assertEquals(PulseScreenResult.CommentSubmitted("s1"), awaitItem())
                 awaitComplete()
             }
+
             // 5. Exception emits CommentSubmitError (explicit message and fallback message)
             coEvery {
                 videoRepository.addComment(
@@ -448,6 +468,7 @@ class PulseScreenInteractorTest {
                 )
                 awaitComplete()
             }
+
             // 6. Logged-out user -> emits nothing
             every { authRepository.currentUser } returns null
             interactor.actionToResult(PulseScreenAction.SubmitCommentClick(short, "Test")).test {
