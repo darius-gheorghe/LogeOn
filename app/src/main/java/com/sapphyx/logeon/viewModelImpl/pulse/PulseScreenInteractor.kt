@@ -106,13 +106,10 @@ class PulseScreenInteractor @Inject constructor(
                     uid = uid,
                     forceRefresh = forceRefresh
                 )
-                val likedIds = if (uid.isNotBlank()) {
-                    shorts.filter { videoRepository.isShortLiked(uid, it.shortId) }
-                        .map { it.shortId }
-                        .toSet()
-                } else {
-                    emptySet()
-                }
+                val likedIds = videoRepository.getLikedShortIds(
+                    uid = uid,
+                    shortIds = shorts.map { it.shortId }
+                )
                 emit(
                     PulseScreenResult.FeedLoaded(
                         shorts = shorts,
@@ -149,7 +146,7 @@ class PulseScreenInteractor @Inject constructor(
             PulseScreenResult.LikeUpdated(
                 shortId = shortVideo.shortId,
                 isLiked = optimisticLiked,
-                deltaCount = if (optimisticLiked) 1L else -1L
+                deltaCount = if (optimisticLiked) DELTA_COUNT_ADD else DELTA_COUNT_SUBTRACT
             )
         )
         try {
@@ -163,7 +160,7 @@ class PulseScreenInteractor @Inject constructor(
                 PulseScreenResult.LikeUpdated(
                     shortId = shortVideo.shortId,
                     isLiked = currentlyLiked,
-                    deltaCount = if (currentlyLiked) 1L else -1L
+                    deltaCount = if (currentlyLiked) DELTA_COUNT_ADD else DELTA_COUNT_SUBTRACT
                 )
             )
         }
@@ -179,17 +176,19 @@ class PulseScreenInteractor @Inject constructor(
 
         emit(PulseScreenResult.CommentSubmitting)
         try {
-            val profileState = userRepository.observeUserProfile(uid)
-                .firstOrNull { it !is UserProfileState.Loading }
-            val profile = (profileState as? UserProfileState.Success)?.profile
+            val cachedProfile = userRepository.getCachedUserProfile(uid)
+            val profile = cachedProfile
+                ?: (userRepository.observeUserProfile(uid)
+                    .firstOrNull { it !is UserProfileState.Loading } as? UserProfileState.Success)?.profile
                 ?: UserProfile(
                     uid = uid,
                     username = authRepository.currentUser?.displayName
                         ?.lowercase()
-                        ?.replace(" ", "_")
+                        ?.replace(SUBMIT_COMMENT_USER_OLD_VALUE, SUBMIT_COMMENT_USER_NEW_VALUE)
                         .orEmpty()
                         .ifBlank { DEFAULT_USERNAME }
                 )
+
 
             videoRepository.addComment(
                 short = shortVideo,
@@ -218,5 +217,9 @@ class PulseScreenInteractor @Inject constructor(
         const val DEFAULT_FEED_ERROR = "Unable to load Pulse feed."
         const val DEFAULT_COMMENT_ERROR = "Unable to post comment."
         const val DEFAULT_USERNAME = "user"
+        const val SUBMIT_COMMENT_USER_OLD_VALUE = " "
+        const val SUBMIT_COMMENT_USER_NEW_VALUE = "_"
+        const val DELTA_COUNT_ADD = 1L
+        const val DELTA_COUNT_SUBTRACT = -1L
     }
 }

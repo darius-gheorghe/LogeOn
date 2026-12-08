@@ -75,6 +75,8 @@ class SettingsScreenInteractor @Inject constructor(
                 confirmDeleteAccountWithGoogle(action)
 
             is SettingsScreenAction.SignOutClick -> {
+                videoRepository.clearSessionCaches()
+                userRepository.clearUserCaches()
                 authRepository.signOut()
                 flowOf(SettingsScreenResult.SignedOut)
             }
@@ -129,12 +131,12 @@ class SettingsScreenInteractor @Inject constructor(
         ).map(::mapDeleteResponse)
 
     private suspend fun deleteUserProfileData(uid: String) {
-        val profileState = userRepository.observeUserProfile(uid)
-            .firstOrNull { it !is UserProfileState.Loading }
-        val username = (profileState as? UserProfileState.Success)
-            ?.profile
-            ?.username
-            .orEmpty()
+        val username = userRepository.getCachedUserProfile(uid)?.username
+            ?: (userRepository.observeUserProfile(uid)
+                .firstOrNull { it !is UserProfileState.Loading } as? UserProfileState.Success)
+                ?.profile
+                ?.username
+                .orEmpty()
         videoRepository.deleteAllUserShorts(uid = uid)
         userRepository.deleteUserData(uid = uid, username = username)
     }

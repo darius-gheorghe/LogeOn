@@ -33,9 +33,13 @@ import com.sapphyx.logeon.data.model.UserTasteProfile
 import com.sapphyx.logeon.data.repository.util.video.ShortVideoRecommender
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -76,6 +80,14 @@ class VideoRepository @OptIn(UnstableApi::class)
         val shorts: List<ShortVideo>,
         val fetchedAtMillis: Long
     )
+
+    fun clearSessionCaches() {
+        feedCache.clear()
+        tasteProfileFlowCache.clear()
+        likedShortsCache.clear()
+        userShortsFlowCache.clear()
+        commentsFlowCache.clear()
+    }
 
     fun observeUserShorts(uid: String): Flow<UserShortsState> {
         return userShortsFlowCache.getOrPut(uid) {
@@ -207,6 +219,7 @@ class VideoRepository @OptIn(UnstableApi::class)
                 .set(shortVideo)
                 .await()
 
+            feedCache.clear()
             emit(UploadShortResponse.Success(shortVideo))
         } catch (e: CancellationException) {
             throw e
@@ -232,6 +245,7 @@ class VideoRepository @OptIn(UnstableApi::class)
             deleteShortStorageFile(uid = uid, shortId = shortId)
             feedCache.clear()
             commentsFlowCache.remove(shortId)
+            likedShortsCache.keys.removeAll { it.endsWith("_$shortId") }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -255,6 +269,7 @@ class VideoRepository @OptIn(UnstableApi::class)
             userShortsFlowCache.remove(uid)
             feedCache.clear()
             tasteProfileFlowCache.remove(uid)
+            likedShortsCache.clear()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -360,11 +375,9 @@ class VideoRepository @OptIn(UnstableApi::class)
         forceRefresh: Boolean = false
     ): List<ShortVideo> {
         val now = System.currentTimeMillis()
-        if (!forceRefresh) {
-            val cached = feedCache[uid]
-            if (cached != null && (now - cached.fetchedAtMillis) < FEED_CACHE_TTL_MS) {
-                return cached.shorts
-            }
+        val cached = feedCache[uid]
+        if (!forceRefresh && cached != null && (now - cached.fetchedAtMillis) < FEED_CACHE_TTL_MS) {
+            return cached.shorts
         }
 
         return try {
@@ -378,13 +391,14 @@ class VideoRepository @OptIn(UnstableApi::class)
                 .mapNotNull { it.toObject(ShortVideo::class.java) }
 
             val tasteProfile = if (uid.isNotBlank()) {
-                firestore.collection(USERS_COLLECTION)
-                    .document(uid)
-                    .collection(TASTE_PROFILE_SUBCOLLECTION)
-                    .document(TASTE_SUMMARY_DOC)
-                    .get()
-                    .await()
-                    .toObject(UserTasteProfile::class.java)
+                tasteProfileFlowCache[uid]?.replayCache?.firstOrNull()
+                    ?: firestore.collection(USERS_COLLECTION)
+                        .document(uid)
+                        .collection(TASTE_PROFILE_SUBCOLLECTION)
+                        .document(TASTE_SUMMARY_DOC)
+                        .get()
+                        .await()
+                        .toObject(UserTasteProfile::class.java)
                     ?: UserTasteProfile()
             } else {
                 UserTasteProfile()
@@ -403,7 +417,7 @@ class VideoRepository @OptIn(UnstableApi::class)
             throw e
         } catch (e: Exception) {
             Log.e(LOG_TAG, LOG_FEED_ERROR, e)
-            throw e
+            cached?.shorts ?: throw e
         }
     }
 
@@ -462,6 +476,11 @@ class VideoRepository @OptIn(UnstableApi::class)
                 }
             }.await()
 
+            updateCachedShortCounts(
+                shortId = short.shortId,
+                likeDelta = if (newLiked) 1L else -1L
+            )
+
             if (newLiked) {
                 recordShortSignal(
                     uid = uid,
@@ -516,7 +535,7 @@ class VideoRepository @OptIn(UnstableApi::class)
         text: String
     ): ShortComment {
         val trimmedText = text.trim().take(MAX_COMMENT_LENGTH)
-        require(trimmedText.isNotEmpty()) { "Comment text cannot be blank." }
+        require(trimmedText.isNotEmpty()) { ADD_COMMENT_EXCEPTION }
 
         val commentId = UUID.randomUUID().toString()
         val comment = ShortComment(
@@ -540,6 +559,11 @@ class VideoRepository @OptIn(UnstableApi::class)
                 transaction.set(commentRef, comment)
                 transaction.update(shortRef, FIELD_COMMENT_COUNT, currentCount + 1L)
             }.await()
+
+            updateCachedShortCounts(
+                shortId = short.shortId,
+                commentDelta = 1L
+            )
 
             recordShortSignal(
                 uid = authorProfile.uid,
@@ -595,6 +619,23 @@ class VideoRepository @OptIn(UnstableApi::class)
             }
         }
     }
+
+    suspend fun getLikedShortIds(uid: String, shortIds: List<String>): Set<String> {
+        if (uid.isBlank() || shortIds.isEmpty()) return emptySet()
+        return coroutineScope {
+            shortIds.distinct().mapNotNull { shortId ->
+                val cached = likedShortsCache["${uid}_$shortId"]
+                when (cached) {
+                    true -> CompletableDeferred(shortId)
+                    false -> null
+                    null -> async {
+                        if (isShortLiked(uid, shortId)) shortId else null
+                    }
+                }
+            }.awaitAll().filterNotNull().toSet()
+        }
+    }
+
 
     private suspend fun recordShortSignal(
         uid: String,
@@ -653,6 +694,31 @@ class VideoRepository @OptIn(UnstableApi::class)
         }
     }
 
+    private fun updateCachedShortCounts(
+        shortId: String,
+        likeDelta: Long = 0L,
+        commentDelta: Long = 0L
+    ) {
+        if (likeDelta == 0L && commentDelta == 0L) return
+        feedCache.forEach { (uid, entry) ->
+            var changed = false
+            val updatedShorts = entry.shorts.map { item ->
+                if (item.shortId == shortId) {
+                    changed = true
+                    item.copy(
+                        likeCount = (item.likeCount + likeDelta).coerceAtLeast(0L),
+                        commentCount = (item.commentCount + commentDelta).coerceAtLeast(0L)
+                    )
+                } else {
+                    item
+                }
+            }
+            if (changed) {
+                feedCache[uid] = entry.copy(shorts = updatedShorts)
+            }
+        }
+    }
+
     companion object {
         const val MAX_SHORT_DURATION_MS = 60_000L
         const val MAX_SHORT_SIZE_BYTES = 5L * 1024L * 1024L
@@ -702,6 +768,7 @@ class VideoRepository @OptIn(UnstableApi::class)
         private const val LOG_ADD_COMMENT_ERROR = "Error adding short comment"
         private const val LOG_SIGNAL_ERROR = "Error recording short interaction signal"
         const val PRECACHE_BYTES = 512L * 1024L
+        private const val ADD_COMMENT_EXCEPTION = "Comment text cannot be blank."
     }
 }
 
