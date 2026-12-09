@@ -7,31 +7,44 @@ import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -41,6 +54,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.sapphyx.logeon.R
+import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 
 @OptIn(UnstableApi::class)
@@ -49,10 +63,30 @@ fun LogeOnFullScreenShortPlayerDialog(
     shortVideo: ShortVideo,
     cacheDataSourceFactory: CacheDataSource.Factory?,
     dismissEnabled: Boolean = true,
+    isLiked: Boolean = false,
+    onLikeClick: (() -> Unit)? = null,
+    onCommentClick: (() -> Unit)? = null,
+    onWatchProgress: ((ShortVideo, Long) -> Unit)? = null,
+    isCommentsSheetOpen: Boolean = false,
+    comments: List<ShortComment> = emptyList(),
+    isCommentsLoading: Boolean = false,
+    commentInput: String = "",
+    isSubmittingComment: Boolean = false,
+    onCommentInputChanged: (String) -> Unit = {},
+    onSubmitCommentClick: () -> Unit = {},
+    onCommentAuthorClick: ((String) -> Unit)? = null,
+    onDismissComments: () -> Unit = {},
     onDismiss: () -> Unit,
     trailingTopAction: (@Composable RowScope.() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestShort by rememberUpdatedState(shortVideo)
+    val latestOnWatchProgress by rememberUpdatedState(onWatchProgress)
+    val startedAtMillis by remember(shortVideo.shortId) {
+        mutableLongStateOf(System.currentTimeMillis())
+    }
+
     val exoPlayer = remember(shortVideo.videoUrl, cacheDataSourceFactory) {
         ExoPlayer.Builder(context).build().apply {
             val mediaItem = MediaItem.fromUri(shortVideo.videoUrl)
@@ -70,8 +104,24 @@ fun LogeOnFullScreenShortPlayerDialog(
         }
     }
 
-    DisposableEffect(exoPlayer) {
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> exoPlayer.pause()
+                Lifecycle.Event.ON_RESUME -> exoPlayer.play()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    DisposableEffect(exoPlayer, shortVideo.shortId) {
+        onDispose {
+            val watchedMs = (System.currentTimeMillis() - startedAtMillis).coerceAtLeast(0L)
+            latestOnWatchProgress?.invoke(latestShort, watchedMs)
             exoPlayer.release()
         }
     }
@@ -85,7 +135,11 @@ fun LogeOnFullScreenShortPlayerDialog(
         )
     ) {
         BackHandler(enabled = dismissEnabled) {
-            onDismiss()
+            if (isCommentsSheetOpen) {
+                onDismissComments()
+            } else {
+                onDismiss()
+            }
         }
         Box(
             modifier = Modifier
@@ -127,31 +181,110 @@ fun LogeOnFullScreenShortPlayerDialog(
                 }
                 trailingTopAction?.invoke(this)
             }
-            if (shortVideo.caption.isNotBlank()) {
+
+            if (shortVideo.caption.isNotBlank() || onLikeClick != null || onCommentClick != null) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .align(Alignment.BottomStart)
+                        .align(Alignment.BottomCenter)
                 ) {
                     LogeOnBottomVideoScrim(
-                        endAlpha = 0.75f,
+                        endAlpha = 0.78f,
                         modifier = Modifier.matchParentSize()
                     )
-                    Text(
-                        text = shortVideo.caption,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(
-                            start = 16.dp,
-                            end = 16.dp,
-                            top = 24.dp,
-                            bottom = 72.dp
+                    if (shortVideo.caption.isNotBlank()) {
+                        Text(
+                            text = shortVideo.caption,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth(0.78f)
+                                .padding(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = 24.dp,
+                                    bottom = 96.dp
+                                )
                         )
-                    )
+                    }
+                    if (onLikeClick != null || onCommentClick != null) {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 12.dp, bottom = 96.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            if (onLikeClick != null) {
+                                ShortPlayerActionButton(
+                                    icon = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                    contentDescription = stringResource(
+                                        if (isLiked) R.string.pulse_unlike_short_cd
+                                        else R.string.pulse_like_short_cd
+                                    ),
+                                    label = formatCompactCount(shortVideo.likeCount),
+                                    tint = if (isLiked) Color(0xFFFF3B5C) else Color.White,
+                                    onClick = onLikeClick
+                                )
+                            }
+                            if (onCommentClick != null) {
+                                ShortPlayerActionButton(
+                                    icon = Icons.Outlined.ChatBubbleOutline,
+                                    contentDescription = stringResource(R.string.pulse_comments_cd),
+                                    label = formatCompactCount(shortVideo.commentCount),
+                                    tint = Color.White,
+                                    onClick = onCommentClick
+                                )
+                            }
+                        }
+                    }
                 }
             }
+            if (isCommentsSheetOpen) {
+                LogeOnCommentsBottomSheet(
+                    shortVideo = shortVideo,
+                    comments = comments,
+                    isLoading = isCommentsLoading,
+                    commentInput = commentInput,
+                    isSubmitting = isSubmittingComment,
+                    onInputChanged = onCommentInputChanged,
+                    onSubmitClick = onSubmitCommentClick,
+                    onAuthorClick = onCommentAuthorClick,
+                    onDismiss = onDismissComments
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun ShortPlayerActionButton(
+    icon: ImageVector,
+    contentDescription: String,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        IconButton(onClick = onClick) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier.size(30.dp)
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }

@@ -12,9 +12,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -45,12 +49,23 @@ object UserProfileScreen :
         effect: SharedFlow<UserProfileScreenEffect>,
         processUiAction: (action: UserProfileScreenAction) -> Unit
     ) {
+        val snackbarHostState = remember { SnackbarHostState() }
         val usernameHandle = state.profile?.username
             ?.takeIf { it.isNotBlank() }
             ?.let { stringResource(R.string.username_handle, it) }
         val topBarTitle = usernameHandle ?: stringResource(R.string.user_profile_fallback_title)
 
+        LaunchedEffect(Unit) {
+            effect.collect { currentEffect ->
+                when (currentEffect) {
+                    is UserProfileScreenEffect.ShowSnackbar ->
+                        snackbarHostState.showSnackbar(currentEffect.message)
+                }
+            }
+        }
+
         Scaffold(
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             topBar = {
                 TopAppBar(
                     title = {
@@ -126,9 +141,36 @@ object UserProfileScreen :
         }
 
         state.activeShort?.let { activeShort ->
+            val isLiked = activeShort.shortId in state.likedShortIds
             LogeOnFullScreenShortPlayerDialog(
                 shortVideo = activeShort,
                 cacheDataSourceFactory = state.cacheDataSourceFactory,
+                isLiked = isLiked,
+                onLikeClick = {
+                    processUiAction(UserProfileScreenAction.ToggleLikeClick(activeShort, isLiked))
+                },
+                onCommentClick = {
+                    processUiAction(UserProfileScreenAction.OpenCommentsClick(activeShort))
+                },
+                onWatchProgress = { short, watchedMs ->
+                    processUiAction(UserProfileScreenAction.RecordWatchProgress(short, watchedMs))
+                },
+                isCommentsSheetOpen = state.isCommentsSheetOpen,
+                comments = state.comments,
+                isCommentsLoading = state.isCommentsLoading,
+                commentInput = state.commentInput,
+                isSubmittingComment = state.isSubmittingComment,
+                onCommentInputChanged = {
+                    processUiAction(UserProfileScreenAction.CommentInputChanged(it))
+                },
+                onSubmitCommentClick = {
+                    processUiAction(
+                        UserProfileScreenAction.SubmitCommentClick(activeShort, state.commentInput)
+                    )
+                },
+                onDismissComments = {
+                    processUiAction(UserProfileScreenAction.DismissCommentsClick)
+                },
                 onDismiss = { processUiAction(UserProfileScreenAction.CloseShortPlayerClick) }
             )
         }

@@ -3,6 +3,7 @@ package com.sapphyx.logeon.viewModelImpl.userProfile
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.cache.CacheDataSource
+import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
 import com.sapphyx.logeon.navigation.NavigationManager
@@ -53,7 +54,11 @@ class UserProfileScreenViewModel @Inject constructor(
                 previousState.copy(
                     isShortsLoading = false,
                     shortsLoadError = null,
-                    userShorts = result.items
+                    userShorts = result.items,
+                    likedShortIds = result.likedShortIds,
+                    activeShort = previousState.activeShort?.let { current ->
+                        result.items.find { it.shortVideo.shortId == current.shortId }?.shortVideo
+                    }
                 )
 
             is UserProfileScreenResult.ShortsError ->
@@ -63,10 +68,117 @@ class UserProfileScreenViewModel @Inject constructor(
                 )
 
             is UserProfileScreenResult.ShortPlayerOpened ->
-                previousState.copy(activeShort = result.shortVideo)
+                previousState.copy(
+                    activeShort = result.shortVideo,
+                    isCommentsSheetOpen = false,
+                    comments = emptyList(),
+                    commentInput = "",
+                    isSubmittingComment = false
+                )
 
             is UserProfileScreenResult.ShortPlayerClosed ->
-                previousState.copy(activeShort = null)
+                previousState.copy(
+                    activeShort = null,
+                    isCommentsSheetOpen = false,
+                    comments = emptyList(),
+                    commentInput = "",
+                    isSubmittingComment = false
+                )
+
+            is UserProfileScreenResult.LikeUpdated -> {
+                val updatedLiked = if (result.isLiked) {
+                    previousState.likedShortIds + result.shortId
+                } else {
+                    previousState.likedShortIds - result.shortId
+                }
+                val updatedItems = previousState.userShorts.map { item ->
+                    if (item.shortVideo.shortId == result.shortId) {
+                        item.copy(
+                            shortVideo = item.shortVideo.copy(
+                                likeCount = (item.shortVideo.likeCount + result.deltaCount)
+                                    .coerceAtLeast(0L)
+                            )
+                        )
+                    } else {
+                        item
+                    }
+                }
+                val updatedActive = previousState.activeShort?.let { active ->
+                    if (active.shortId == result.shortId) {
+                        active.copy(
+                            likeCount = (active.likeCount + result.deltaCount).coerceAtLeast(0L)
+                        )
+                    } else {
+                        active
+                    }
+                }
+                previousState.copy(
+                    likedShortIds = updatedLiked,
+                    userShorts = updatedItems,
+                    activeShort = updatedActive
+                )
+            }
+
+            is UserProfileScreenResult.CommentsSheetOpened ->
+                previousState.copy(
+                    isCommentsSheetOpen = true,
+                    comments = emptyList(),
+                    isCommentsLoading = true,
+                    commentInput = ""
+                )
+
+            is UserProfileScreenResult.CommentsSheetDismissed ->
+                previousState.copy(
+                    isCommentsSheetOpen = false,
+                    comments = emptyList(),
+                    isCommentsLoading = false,
+                    commentInput = "",
+                    isSubmittingComment = false
+                )
+
+            is UserProfileScreenResult.CommentsUpdated ->
+                previousState.copy(
+                    comments = result.comments,
+                    isCommentsLoading = false
+                )
+
+            is UserProfileScreenResult.CommentInputUpdated ->
+                previousState.copy(commentInput = result.text)
+
+            is UserProfileScreenResult.CommentSubmitting ->
+                previousState.copy(isSubmittingComment = true)
+
+            is UserProfileScreenResult.CommentSubmitted -> {
+                val updatedItems = previousState.userShorts.map { item ->
+                    if (item.shortVideo.shortId == result.shortId) {
+                        item.copy(
+                            shortVideo = item.shortVideo.copy(
+                                commentCount = item.shortVideo.commentCount + 1L
+                            )
+                        )
+                    } else {
+                        item
+                    }
+                }
+                val updatedActive = previousState.activeShort?.let { active ->
+                    if (active.shortId == result.shortId) {
+                        active.copy(commentCount = active.commentCount + 1L)
+                    } else {
+                        active
+                    }
+                }
+                previousState.copy(
+                    userShorts = updatedItems,
+                    activeShort = updatedActive,
+                    commentInput = "",
+                    isSubmittingComment = false
+                )
+            }
+
+            is UserProfileScreenResult.CommentSubmitError -> {
+                emitEffect(UserProfileScreenEffect.ShowSnackbar(result.message))
+                previousState.copy(isSubmittingComment = false)
+            }
 
             is UserProfileScreenResult.NavigateBack -> {
                 navigationManager.navigateBack()
@@ -83,9 +195,15 @@ data class UserProfileScreenState(
     val profile: UserProfile? = null,
     val age: Int? = null,
     val userShorts: List<ProfileShortItem> = emptyList(),
+    val likedShortIds: Set<String> = emptySet(),
     val isShortsLoading: Boolean = true,
     val shortsLoadError: String? = null,
     val activeShort: ShortVideo? = null,
+    val isCommentsSheetOpen: Boolean = false,
+    val comments: List<ShortComment> = emptyList(),
+    val isCommentsLoading: Boolean = false,
+    val commentInput: String = "",
+    val isSubmittingComment: Boolean = false,
     val cacheDataSourceFactory: CacheDataSource.Factory? = null
 )
 
@@ -93,9 +211,22 @@ sealed interface UserProfileScreenAction {
     data object BackClick : UserProfileScreenAction
     data class ShortClicked(val shortVideo: ShortVideo) : UserProfileScreenAction
     data object CloseShortPlayerClick : UserProfileScreenAction
+    data class ToggleLikeClick(val shortVideo: ShortVideo, val currentlyLiked: Boolean) :
+        UserProfileScreenAction
+
+    data class OpenCommentsClick(val shortVideo: ShortVideo) : UserProfileScreenAction
+    data object DismissCommentsClick : UserProfileScreenAction
+    data class CommentInputChanged(val text: String) : UserProfileScreenAction
+    data class SubmitCommentClick(val shortVideo: ShortVideo, val text: String) :
+        UserProfileScreenAction
+
+    data class RecordWatchProgress(val shortVideo: ShortVideo, val watchedMs: Long) :
+        UserProfileScreenAction
 }
 
-sealed interface UserProfileScreenEffect
+sealed interface UserProfileScreenEffect {
+    data class ShowSnackbar(val message: String) : UserProfileScreenEffect
+}
 
 @OptIn(UnstableApi::class)
 sealed interface UserProfileScreenResult {
@@ -104,9 +235,26 @@ sealed interface UserProfileScreenResult {
     data class ProfileLoaded(val profile: UserProfile) : UserProfileScreenResult
     data class ProfileError(val message: String) : UserProfileScreenResult
     data object ShortsLoading : UserProfileScreenResult
-    data class ShortsLoaded(val items: List<ProfileShortItem>) : UserProfileScreenResult
+    data class ShortsLoaded(
+        val items: List<ProfileShortItem>,
+        val likedShortIds: Set<String> = emptySet()
+    ) : UserProfileScreenResult
+
     data class ShortsError(val message: String) : UserProfileScreenResult
     data class ShortPlayerOpened(val shortVideo: ShortVideo) : UserProfileScreenResult
     data object ShortPlayerClosed : UserProfileScreenResult
+    data class LikeUpdated(
+        val shortId: String,
+        val isLiked: Boolean,
+        val deltaCount: Long
+    ) : UserProfileScreenResult
+
+    data class CommentsSheetOpened(val shortVideo: ShortVideo) : UserProfileScreenResult
+    data object CommentsSheetDismissed : UserProfileScreenResult
+    data class CommentsUpdated(val comments: List<ShortComment>) : UserProfileScreenResult
+    data class CommentInputUpdated(val text: String) : UserProfileScreenResult
+    data object CommentSubmitting : UserProfileScreenResult
+    data class CommentSubmitted(val shortId: String) : UserProfileScreenResult
+    data class CommentSubmitError(val message: String) : UserProfileScreenResult
     data object NavigateBack : UserProfileScreenResult
 }

@@ -3,6 +3,7 @@ package com.sapphyx.logeon.viewModelImpl.profile
 import android.net.Uri
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.cache.CacheDataSource
+import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
@@ -57,6 +58,7 @@ class ProfileScreenViewModel @Inject constructor(
                 isShortsLoading = false,
                 shortsLoadError = null,
                 userShorts = result.shortItems,
+                likedShortIds = result.likedShortIds,
                 activeShort = previousState.activeShort?.let { current ->
                     result.shortItems.find { it.shortVideo.shortId == current.shortId }?.shortVideo
                 }
@@ -68,12 +70,20 @@ class ProfileScreenViewModel @Inject constructor(
             )
 
             is ProfileScreenResult.OpenShortPlayer -> previousState.copy(
-                activeShort = result.shortVideo
+                activeShort = result.shortVideo,
+                isCommentsSheetOpen = false,
+                comments = emptyList(),
+                commentInput = INPUT_COMMENT_EMPTY_STRING,
+                isSubmittingComment = false
             )
 
             is ProfileScreenResult.CloseShortPlayer -> previousState.copy(
                 activeShort = null,
-                isDeletingShort = false
+                isDeletingShort = false,
+                isCommentsSheetOpen = false,
+                comments = emptyList(),
+                commentInput = INPUT_COMMENT_EMPTY_STRING,
+                isSubmittingComment = false
             )
 
             is ProfileScreenResult.DeletingShort -> previousState.copy(
@@ -84,7 +94,11 @@ class ProfileScreenViewModel @Inject constructor(
                 emitEffect(ProfileScreenEffect.ShowShortDeletedMessage)
                 previousState.copy(
                     isDeletingShort = false,
-                    activeShort = null
+                    activeShort = null,
+                    isCommentsSheetOpen = false,
+                    comments = emptyList(),
+                    commentInput = INPUT_COMMENT_EMPTY_STRING,
+                    isSubmittingComment = false
                 )
             }
 
@@ -93,6 +107,100 @@ class ProfileScreenViewModel @Inject constructor(
                 previousState.copy(
                     isDeletingShort = false
                 )
+            }
+
+            is ProfileScreenResult.LikeUpdated -> {
+                val updatedLiked = if (result.isLiked) {
+                    previousState.likedShortIds + result.shortId
+                } else {
+                    previousState.likedShortIds - result.shortId
+                }
+                val updatedItems = previousState.userShorts.map { item ->
+                    if (item.shortVideo.shortId == result.shortId) {
+                        item.copy(
+                            shortVideo = item.shortVideo.copy(
+                                likeCount = (item.shortVideo.likeCount + result.deltaCount)
+                                    .coerceAtLeast(0L)
+                            )
+                        )
+                    } else {
+                        item
+                    }
+                }
+                val updatedActive = previousState.activeShort?.let { active ->
+                    if (active.shortId == result.shortId) {
+                        active.copy(
+                            likeCount = (active.likeCount + result.deltaCount).coerceAtLeast(0L)
+                        )
+                    } else {
+                        active
+                    }
+                }
+                previousState.copy(
+                    likedShortIds = updatedLiked,
+                    userShorts = updatedItems,
+                    activeShort = updatedActive
+                )
+            }
+
+            is ProfileScreenResult.CommentsSheetOpened -> previousState.copy(
+                isCommentsSheetOpen = true,
+                comments = emptyList(),
+                isCommentsLoading = true,
+                commentInput = INPUT_COMMENT_EMPTY_STRING
+            )
+
+            is ProfileScreenResult.CommentsSheetDismissed -> previousState.copy(
+                isCommentsSheetOpen = false,
+                comments = emptyList(),
+                isCommentsLoading = false,
+                commentInput = INPUT_COMMENT_EMPTY_STRING,
+                isSubmittingComment = false
+            )
+
+            is ProfileScreenResult.CommentsUpdated -> previousState.copy(
+                comments = result.comments,
+                isCommentsLoading = false
+            )
+
+            is ProfileScreenResult.CommentInputUpdated -> previousState.copy(
+                commentInput = result.text
+            )
+
+            is ProfileScreenResult.CommentSubmitting -> previousState.copy(
+                isSubmittingComment = true
+            )
+
+            is ProfileScreenResult.CommentSubmitted -> {
+                val updatedItems = previousState.userShorts.map { item ->
+                    if (item.shortVideo.shortId == result.shortId) {
+                        item.copy(
+                            shortVideo = item.shortVideo.copy(
+                                commentCount = item.shortVideo.commentCount + 1L
+                            )
+                        )
+                    } else {
+                        item
+                    }
+                }
+                val updatedActive = previousState.activeShort?.let { active ->
+                    if (active.shortId == result.shortId) {
+                        active.copy(commentCount = active.commentCount + 1L)
+                    } else {
+                        active
+                    }
+                }
+                previousState.copy(
+                    userShorts = updatedItems,
+                    activeShort = updatedActive,
+                    commentInput = INPUT_COMMENT_EMPTY_STRING,
+                    isSubmittingComment = false
+                )
+            }
+
+            is ProfileScreenResult.CommentSubmitError -> {
+                emitEffect(ProfileScreenEffect.ShowErrorMessage(result.message))
+                previousState.copy(isSubmittingComment = false)
             }
 
             is ProfileScreenResult.EditModeStarted -> {
@@ -212,6 +320,10 @@ class ProfileScreenViewModel @Inject constructor(
             }
         }
     }
+
+    private companion object {
+        const val INPUT_COMMENT_EMPTY_STRING = ""
+    }
 }
 
 data class ProfileShortItem(
@@ -226,10 +338,16 @@ data class ProfileScreenState(
     val profile: UserProfile? = null,
     val age: Int? = null,
     val userShorts: List<ProfileShortItem> = emptyList(),
+    val likedShortIds: Set<String> = emptySet(),
     val isShortsLoading: Boolean = true,
     val shortsLoadError: String? = null,
     val activeShort: ShortVideo? = null,
     val isDeletingShort: Boolean = false,
+    val isCommentsSheetOpen: Boolean = false,
+    val comments: List<ShortComment> = emptyList(),
+    val isCommentsLoading: Boolean = false,
+    val commentInput: String = "",
+    val isSubmittingComment: Boolean = false,
     val cacheDataSourceFactory: CacheDataSource.Factory? = null,
     val isEditing: Boolean = false,
     val isSaving: Boolean = false,
@@ -271,6 +389,17 @@ sealed interface ProfileScreenAction {
     data class ShortClicked(val shortVideo: ShortVideo) : ProfileScreenAction
     data object CloseShortPlayerClick : ProfileScreenAction
     data class DeleteShortClick(val shortId: String) : ProfileScreenAction
+    data class ToggleLikeClick(val shortVideo: ShortVideo, val currentlyLiked: Boolean) :
+        ProfileScreenAction
+
+    data class OpenCommentsClick(val shortVideo: ShortVideo) : ProfileScreenAction
+    data object DismissCommentsClick : ProfileScreenAction
+    data class CommentInputChanged(val text: String) : ProfileScreenAction
+    data class SubmitCommentClick(val shortVideo: ShortVideo, val text: String) :
+        ProfileScreenAction
+
+    data class RecordWatchProgress(val shortVideo: ShortVideo, val watchedMs: Long) :
+        ProfileScreenAction
 }
 
 sealed interface ProfileScreenEffect {
@@ -288,13 +417,31 @@ sealed interface ProfileScreenResult {
     data class ProfileLoaded(val profile: UserProfile, val age: Int?) : ProfileScreenResult
     data class LoadError(val message: String) : ProfileScreenResult
     data object ShortsLoading : ProfileScreenResult
-    data class ShortsLoaded(val shortItems: List<ProfileShortItem>) : ProfileScreenResult
+    data class ShortsLoaded(
+        val shortItems: List<ProfileShortItem>,
+        val likedShortIds: Set<String> = emptySet()
+    ) : ProfileScreenResult
+
     data class ShortsLoadError(val message: String) : ProfileScreenResult
     data class OpenShortPlayer(val shortVideo: ShortVideo) : ProfileScreenResult
     data object CloseShortPlayer : ProfileScreenResult
     data object DeletingShort : ProfileScreenResult
     data object DeleteShortSuccess : ProfileScreenResult
     data class DeleteShortError(val message: String) : ProfileScreenResult
+    data class LikeUpdated(
+        val shortId: String,
+        val isLiked: Boolean,
+        val deltaCount: Long
+    ) : ProfileScreenResult
+
+    data class CommentsSheetOpened(val shortVideo: ShortVideo) : ProfileScreenResult
+    data object CommentsSheetDismissed : ProfileScreenResult
+    data class CommentsUpdated(val comments: List<ShortComment>) : ProfileScreenResult
+    data class CommentInputUpdated(val text: String) : ProfileScreenResult
+    data object CommentSubmitting : ProfileScreenResult
+    data class CommentSubmitted(val shortId: String) : ProfileScreenResult
+    data class CommentSubmitError(val message: String) : ProfileScreenResult
+    data object NavigateToSettings : ProfileScreenResult
     data object EditModeStarted : ProfileScreenResult
     data object EditModeCancelled : ProfileScreenResult
     data class EditUsernameUpdated(val username: String) : ProfileScreenResult
@@ -314,5 +461,4 @@ sealed interface ProfileScreenResult {
     data class SaveUsernameError(val error: UsernameValidationResult) : ProfileScreenResult
     data object SaveCountryError : ProfileScreenResult
     data class SaveError(val message: String) : ProfileScreenResult
-    data object NavigateToSettings : ProfileScreenResult
 }

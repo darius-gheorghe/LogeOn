@@ -201,10 +201,37 @@ object ProfileScreen :
         }
 
         state.activeShort?.let { activeShort ->
+            val isLiked = activeShort.shortId in state.likedShortIds
             LogeOnFullScreenShortPlayerDialog(
                 shortVideo = activeShort,
                 cacheDataSourceFactory = state.cacheDataSourceFactory,
                 dismissEnabled = !state.isDeletingShort,
+                isLiked = isLiked,
+                onLikeClick = {
+                    processUiAction(ProfileScreenAction.ToggleLikeClick(activeShort, isLiked))
+                },
+                onCommentClick = {
+                    processUiAction(ProfileScreenAction.OpenCommentsClick(activeShort))
+                },
+                onWatchProgress = { short, watchedMs ->
+                    processUiAction(ProfileScreenAction.RecordWatchProgress(short, watchedMs))
+                },
+                isCommentsSheetOpen = state.isCommentsSheetOpen,
+                comments = state.comments,
+                isCommentsLoading = state.isCommentsLoading,
+                commentInput = state.commentInput,
+                isSubmittingComment = state.isSubmittingComment,
+                onCommentInputChanged = {
+                    processUiAction(ProfileScreenAction.CommentInputChanged(it))
+                },
+                onSubmitCommentClick = {
+                    processUiAction(
+                        ProfileScreenAction.SubmitCommentClick(activeShort, state.commentInput)
+                    )
+                },
+                onDismissComments = {
+                    processUiAction(ProfileScreenAction.DismissCommentsClick)
+                },
                 onDismiss = { processUiAction(ProfileScreenAction.CloseShortPlayerClick) },
                 trailingTopAction = {
                     IconButton(
