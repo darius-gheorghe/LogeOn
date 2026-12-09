@@ -3,8 +3,11 @@ package com.sapphyx.logeon.test.viewModelImpl.userProfile
 import androidx.lifecycle.SavedStateHandle
 import androidx.media3.datasource.cache.CacheDataSource
 import app.cash.turbine.test
+import com.google.firebase.auth.FirebaseUser
+import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
+import com.sapphyx.logeon.data.repository.AuthenticationRepository
 import com.sapphyx.logeon.data.repository.UserProfileState
 import com.sapphyx.logeon.data.repository.UserRepository
 import com.sapphyx.logeon.data.repository.UserShortsState
@@ -14,9 +17,13 @@ import com.sapphyx.logeon.viewModelImpl.profile.ProfileShortItem
 import com.sapphyx.logeon.viewModelImpl.userProfile.UserProfileScreenAction
 import com.sapphyx.logeon.viewModelImpl.userProfile.UserProfileScreenInteractor
 import com.sapphyx.logeon.viewModelImpl.userProfile.UserProfileScreenResult
+import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -26,88 +33,152 @@ import org.junit.Test
 
 class UserProfileScreenInteractorTest {
 
+    private lateinit var authRepository: AuthenticationRepository
     private lateinit var userRepository: UserRepository
     private lateinit var videoRepository: VideoRepository
     private lateinit var cacheDataSourceFactory: CacheDataSource.Factory
+    private lateinit var firebaseUser: FirebaseUser
 
     @Before
     fun setUp() {
+        authRepository = mockk(relaxed = true)
         userRepository = mockk(relaxed = true)
         videoRepository = mockk(relaxed = true)
         cacheDataSourceFactory = mockk(relaxed = true)
+        firebaseUser = mockk(relaxed = true)
+        every { firebaseUser.uid } returns "viewer-1"
+        every { authRepository.currentUser } returns firebaseUser
         every { videoRepository.cacheDataSourceFactory } returns cacheDataSourceFactory
+    }
+
+    private fun createInteractor(uid: String? = "uid-2"): UserProfileScreenInteractor {
+        val handle = if (uid != null) {
+            SavedStateHandle(mapOf(ParameterizedDestination.UserProfile.ARG_UID to uid))
+        } else {
+            SavedStateHandle()
+        }
+        return UserProfileScreenInteractor(
+            savedStateHandle = handle,
+            authRepository = authRepository,
+            userRepository = userRepository,
+            videoRepository = videoRepository
+        )
     }
 
     @Test
     fun `initResults emits ProfileError immediately when targetUid is missing or blank`() =
         runTest {
-            val interactor = UserProfileScreenInteractor(
-                savedStateHandle = SavedStateHandle(),
-                userRepository = userRepository,
-                videoRepository = videoRepository
-            )
-
-            val results = interactor.initResults().toList()
+            val missingResults = createInteractor(uid = null).initResults().toList()
             assertEquals(
                 listOf(UserProfileScreenResult.ProfileError("User profile not found.")),
-                results
+                missingResults
+            )
+
+            val blankResults = createInteractor(uid = "  ").initResults().toList()
+            assertEquals(
+                listOf(UserProfileScreenResult.ProfileError("User profile not found.")),
+                blankResults
             )
         }
 
     @Test
-    fun `initResults emits CacheFactoryReady and maps profile and shorts states`() = runTest {
-        val savedStateHandle = SavedStateHandle(
-            mapOf(ParameterizedDestination.UserProfile.ARG_UID to "uid-2")
-        )
-        val profile = UserProfile(uid = "uid-2", username = "alex")
-        val short1 = ShortVideo(shortId = "s1", authorUid = "uid-2", durationMs = 12_000L)
+    fun `initResults emits CacheFactoryReady, profile, shorts with likedIds, and comments`() =
+        runTest {
+            val profile = UserProfile(uid = "uid-2", username = "alex")
+            val short1 = ShortVideo(shortId = "s1", authorUid = "uid-2", durationMs = 12_000L)
 
-        every { userRepository.observeUserProfile("uid-2") } returns flowOf(
-            UserProfileState.Loading,
-            UserProfileState.Success(profile),
-            UserProfileState.NotFound,
-            UserProfileState.Error("Profile error")
-        )
+            every { userRepository.observeUserProfile("uid-2") } returns flowOf(
+                UserProfileState.Loading,
+                UserProfileState.Success(profile),
+                UserProfileState.NotFound,
+                UserProfileState.Error("Profile error")
+            )
+            every { videoRepository.observeUserShorts("uid-2") } returns flowOf(
+                UserShortsState.Loading,
+                UserShortsState.Success(listOf(short1)),
+                UserShortsState.Success(emptyList()),
+                UserShortsState.Error("Shorts error")
+            )
+            every { videoRepository.formatDurationSeconds(12_000L) } returns "0:12"
+            coEvery {
+                videoRepository.getLikedShortIds("viewer-1", listOf("s1"))
+            } returns setOf("s1")
+
+            val interactor = createInteractor("uid-2")
+
+            // 9 emissions from finite flows + 1 initial CommentsUpdated(emptyList()) from commentsShortIdFlow
+            val results = interactor.initResults().take(10).toList()
+            assertTrue(
+                results.contains(
+                    UserProfileScreenResult.CacheFactoryReady(
+                        cacheDataSourceFactory
+                    )
+                )
+            )
+            assertTrue(results.contains(UserProfileScreenResult.ProfileLoading))
+            assertTrue(results.contains(UserProfileScreenResult.ProfileLoaded(profile)))
+            assertTrue(results.contains(UserProfileScreenResult.ProfileError("User profile not found.")))
+            assertTrue(results.contains(UserProfileScreenResult.ProfileError("Profile error")))
+            assertTrue(results.contains(UserProfileScreenResult.ShortsLoading))
+            assertTrue(
+                results.contains(
+                    UserProfileScreenResult.ShortsLoaded(
+                        items = listOf(
+                            ProfileShortItem(
+                                shortVideo = short1,
+                                formattedDuration = "0:12"
+                            )
+                        ),
+                        likedShortIds = setOf("s1")
+                    )
+                )
+            )
+            assertTrue(
+                results.contains(
+                    UserProfileScreenResult.ShortsLoaded(
+                        items = emptyList(),
+                        likedShortIds = emptySet()
+                    )
+                )
+            )
+            assertTrue(results.contains(UserProfileScreenResult.ShortsError("Shorts error")))
+            assertTrue(results.contains(UserProfileScreenResult.CommentsUpdated(emptyList())))
+        }
+
+    @Test
+    fun `initResults skips likedShortIds query when user is signed out`() = runTest {
+        every { authRepository.currentUser } returns null
+        val short1 = ShortVideo(shortId = "s1", authorUid = "uid-2", durationMs = 5_000L)
+        every { userRepository.observeUserProfile("uid-2") } returns flowOf(UserProfileState.Loading)
         every { videoRepository.observeUserShorts("uid-2") } returns flowOf(
-            UserShortsState.Loading,
-            UserShortsState.Success(listOf(short1)),
-            UserShortsState.Error("Shorts error")
+            UserShortsState.Success(listOf(short1))
         )
-        every { videoRepository.formatDurationSeconds(12_000L) } returns "0:12"
+        every { videoRepository.formatDurationSeconds(5_000L) } returns "0:05"
 
-        val interactor = UserProfileScreenInteractor(
-            savedStateHandle = savedStateHandle,
-            userRepository = userRepository,
-            videoRepository = videoRepository
-        )
-
-        val results = interactor.initResults().toList()
-        assertTrue(results.contains(UserProfileScreenResult.CacheFactoryReady(cacheDataSourceFactory)))
-        assertTrue(results.contains(UserProfileScreenResult.ProfileLoading))
-        assertTrue(results.contains(UserProfileScreenResult.ProfileLoaded(profile)))
-        assertTrue(results.contains(UserProfileScreenResult.ProfileError("User profile not found.")))
-        assertTrue(results.contains(UserProfileScreenResult.ProfileError("Profile error")))
-        assertTrue(results.contains(UserProfileScreenResult.ShortsLoading))
+        val results = createInteractor("uid-2").initResults().take(4).toList()
         assertTrue(
             results.contains(
                 UserProfileScreenResult.ShortsLoaded(
-                    listOf(ProfileShortItem(shortVideo = short1, formattedDuration = "0:12"))
+                    items = listOf(
+                        ProfileShortItem(
+                            shortVideo = short1,
+                            formattedDuration = "0:05"
+                        )
+                    ),
+                    likedShortIds = emptySet()
                 )
             )
         )
-        assertTrue(results.contains(UserProfileScreenResult.ShortsError("Shorts error")))
+        coVerify(exactly = 0) { videoRepository.getLikedShortIds(any(), any()) }
     }
 
     @Test
-    fun `actionToResult maps BackClick, ShortClicked, and CloseShortPlayerClick`() = runTest {
-        val interactor = UserProfileScreenInteractor(
-            savedStateHandle = SavedStateHandle(
-                mapOf(ParameterizedDestination.UserProfile.ARG_UID to "uid-2")
-            ),
-            userRepository = userRepository,
-            videoRepository = videoRepository
-        )
+    fun `actionToResult maps navigation, player, and comment sheet actions`() = runTest {
+        val interactor = createInteractor("uid-2")
         val short1 = ShortVideo(shortId = "s1")
+        val comment = ShortComment(commentId = "c1", shortId = "s1", text = "Nice!")
+
+        every { videoRepository.observeShortComments("s1") } returns flowOf(listOf(comment))
 
         interactor.actionToResult(UserProfileScreenAction.BackClick).test {
             assertEquals(UserProfileScreenResult.NavigateBack, awaitItem())
@@ -119,9 +190,262 @@ class UserProfileScreenInteractorTest {
             awaitComplete()
         }
 
+        interactor.actionToResult(UserProfileScreenAction.OpenCommentsClick(short1)).test {
+            assertEquals(UserProfileScreenResult.CommentsSheetOpened(short1), awaitItem())
+            awaitComplete()
+        }
+
+        // CacheFactoryReady + CommentsUpdated(listOf(comment)) = 2 emissions
+        val activeCommentsResults = interactor.initResults().take(2).toList()
+        assertTrue(
+            activeCommentsResults.contains(
+                UserProfileScreenResult.CommentsUpdated(listOf(comment))
+            )
+        )
+
+        // Error in observeShortComments falls back to emptyList()
+        every { videoRepository.observeShortComments("s1") } returns flow {
+            throw RuntimeException("Stream failed")
+        }
+        val errorCommentsResults = interactor.initResults().take(2).toList()
+        assertTrue(
+            errorCommentsResults.contains(
+                UserProfileScreenResult.CommentsUpdated(emptyList())
+            )
+        )
+
+        interactor.actionToResult(UserProfileScreenAction.CommentInputChanged("hello")).test {
+            assertEquals(UserProfileScreenResult.CommentInputUpdated("hello"), awaitItem())
+            awaitComplete()
+        }
+
+        interactor.actionToResult(UserProfileScreenAction.DismissCommentsClick).test {
+            assertEquals(UserProfileScreenResult.CommentsSheetDismissed, awaitItem())
+            awaitComplete()
+        }
+
         interactor.actionToResult(UserProfileScreenAction.CloseShortPlayerClick).test {
             assertEquals(UserProfileScreenResult.ShortPlayerClosed, awaitItem())
             awaitComplete()
         }
     }
+
+    @Test
+    fun `ToggleLikeClick emits optimistic LikeUpdated and rolls back on failure`() = runTest {
+        val interactor = createInteractor("uid-2")
+        val short1 = ShortVideo(shortId = "s1", authorUid = "uid-2")
+
+        // Like success
+        coEvery { videoRepository.toggleShortLike("viewer-1", short1, false) } returns true
+        interactor.actionToResult(UserProfileScreenAction.ToggleLikeClick(short1, false)).test {
+            assertEquals(
+                UserProfileScreenResult.LikeUpdated(
+                    shortId = "s1",
+                    isLiked = true,
+                    deltaCount = 1L
+                ),
+                awaitItem()
+            )
+            awaitComplete()
+        }
+        // Unlike failure -> optimistic -1L then rollback +1L
+        coEvery {
+            videoRepository.toggleShortLike("viewer-1", short1, true)
+        } throws RuntimeException("Network error")
+        interactor.actionToResult(UserProfileScreenAction.ToggleLikeClick(short1, true)).test {
+            assertEquals(
+                UserProfileScreenResult.LikeUpdated(
+                    shortId = "s1",
+                    isLiked = false,
+                    deltaCount = -1L
+                ),
+                awaitItem()
+            )
+            assertEquals(
+                UserProfileScreenResult.LikeUpdated(
+                    shortId = "s1",
+                    isLiked = true,
+                    deltaCount = 1L
+                ),
+                awaitItem()
+            )
+            awaitComplete()
+        }
+        // Signed out -> no-op
+        every { authRepository.currentUser } returns null
+        interactor.actionToResult(UserProfileScreenAction.ToggleLikeClick(short1, false)).test {
+            awaitComplete()
+        }
+    }
+
+    @Test
+    fun `SubmitCommentClick resolves profile, posts comment, and handles blank or error states`() =
+        runTest {
+            val interactor = createInteractor("uid-2")
+            val short1 = ShortVideo(shortId = "s1", authorUid = "uid-2")
+            val cachedProfile = UserProfile(uid = "viewer-1", username = "viewer")
+            // Blank text -> no-op
+            interactor.actionToResult(UserProfileScreenAction.SubmitCommentClick(short1, "   "))
+                .test {
+                    awaitComplete()
+                }
+            // Cached profile fast-path
+            every { userRepository.getCachedUserProfile("viewer-1") } returns cachedProfile
+            coEvery {
+                videoRepository.addComment(
+                    short1,
+                    cachedProfile,
+                    "Great clip!"
+                )
+            } returns ShortComment()
+            interactor.actionToResult(
+                UserProfileScreenAction.SubmitCommentClick(short1, "  Great clip!  ")
+            ).test {
+                assertEquals(UserProfileScreenResult.CommentSubmitting, awaitItem())
+                assertEquals(UserProfileScreenResult.CommentSubmitted("s1"), awaitItem())
+                awaitComplete()
+            }
+            // Repository failure with custom & null message
+            coEvery {
+                videoRepository.addComment(short1, cachedProfile, "Fail 1")
+            } throws RuntimeException("Custom error")
+            interactor.actionToResult(UserProfileScreenAction.SubmitCommentClick(short1, "Fail 1"))
+                .test {
+                    assertEquals(UserProfileScreenResult.CommentSubmitting, awaitItem())
+                    assertEquals(
+                        UserProfileScreenResult.CommentSubmitError("Custom error"),
+                        awaitItem()
+                    )
+                    awaitComplete()
+                }
+            coEvery {
+                videoRepository.addComment(short1, cachedProfile, "Fail 2")
+            } throws RuntimeException()
+            interactor.actionToResult(UserProfileScreenAction.SubmitCommentClick(short1, "Fail 2"))
+                .test {
+                    assertEquals(UserProfileScreenResult.CommentSubmitting, awaitItem())
+                    assertEquals(
+                        UserProfileScreenResult.CommentSubmitError("Unable to post comment."),
+                        awaitItem()
+                    )
+                    awaitComplete()
+                }
+            // Cache miss -> observeUserProfile Success path
+            every { userRepository.getCachedUserProfile("viewer-1") } returns null
+            val observedProfile = UserProfile(uid = "viewer-1", username = "observed_user")
+            every { userRepository.observeUserProfile("viewer-1") } returns flowOf(
+                UserProfileState.Loading,
+                UserProfileState.Success(observedProfile)
+            )
+            coEvery {
+                videoRepository.addComment(
+                    short1,
+                    observedProfile,
+                    "Observed"
+                )
+            } returns ShortComment()
+            interactor.actionToResult(
+                UserProfileScreenAction.SubmitCommentClick(
+                    short1,
+                    "Observed"
+                )
+            )
+                .test {
+                    assertEquals(UserProfileScreenResult.CommentSubmitting, awaitItem())
+                    assertEquals(UserProfileScreenResult.CommentSubmitted("s1"), awaitItem())
+                    awaitComplete()
+                }
+            // Cache miss + NotFound -> FirebaseUser fallback (both displayName present & null)
+            every { userRepository.observeUserProfile("viewer-1") } returns flowOf(UserProfileState.NotFound)
+            every { firebaseUser.displayName } returns "Jane Doe!"
+            every { firebaseUser.photoUrl } returns null
+            coEvery {
+                videoRepository.addComment(
+                    short1,
+                    any(),
+                    "Fallback 1"
+                )
+            } returns ShortComment()
+            interactor.actionToResult(
+                UserProfileScreenAction.SubmitCommentClick(
+                    short1,
+                    "Fallback 1"
+                )
+            )
+                .test {
+                    assertEquals(UserProfileScreenResult.CommentSubmitting, awaitItem())
+                    assertEquals(UserProfileScreenResult.CommentSubmitted("s1"), awaitItem())
+                    awaitComplete()
+                }
+            coVerify {
+                videoRepository.addComment(
+                    short1,
+                    match { it.uid == "viewer-1" && it.username == "jane_doe_" },
+                    "Fallback 1"
+                )
+            }
+            every { firebaseUser.displayName } returns null
+            coEvery {
+                videoRepository.addComment(
+                    short1,
+                    any(),
+                    "Fallback 2"
+                )
+            } returns ShortComment()
+            interactor.actionToResult(
+                UserProfileScreenAction.SubmitCommentClick(
+                    short1,
+                    "Fallback 2"
+                )
+            )
+                .test {
+                    assertEquals(UserProfileScreenResult.CommentSubmitting, awaitItem())
+                    assertEquals(UserProfileScreenResult.CommentSubmitted("s1"), awaitItem())
+                    awaitComplete()
+                }
+            coVerify {
+                videoRepository.addComment(
+                    short1,
+                    match { it.uid == "viewer-1" && it.username == "user" },
+                    "Fallback 2"
+                )
+            }
+            // Signed out -> no-op
+            every { authRepository.currentUser } returns null
+            interactor.actionToResult(UserProfileScreenAction.SubmitCommentClick(short1, "Hi"))
+                .test {
+                    awaitComplete()
+                }
+        }
+
+    @Test
+    fun `RecordWatchProgress forwards watch duration when signed in and ignores when signed out `() =
+        runTest {
+            val interactor = createInteractor("uid-2")
+            val short1 = ShortVideo(shortId = "s1", authorUid = "uid-2")
+            coEvery { videoRepository.recordWatchProgress("viewer-1", short1, 7_500L) } returns Unit
+            interactor.actionToResult(UserProfileScreenAction.RecordWatchProgress(short1, 7_500L))
+                .test {
+                    awaitComplete()
+                }
+            coVerify(exactly = 1) {
+                videoRepository.recordWatchProgress(
+                    "viewer-1",
+                    short1,
+                    7_500L
+                )
+            }
+            every { authRepository.currentUser } returns null
+            interactor.actionToResult(UserProfileScreenAction.RecordWatchProgress(short1, 3_000L))
+                .test {
+                    awaitComplete()
+                }
+            coVerify(exactly = 0) {
+                videoRepository.recordWatchProgress(
+                    "viewer-1",
+                    short1,
+                    3_000L
+                )
+            }
+        }
 }

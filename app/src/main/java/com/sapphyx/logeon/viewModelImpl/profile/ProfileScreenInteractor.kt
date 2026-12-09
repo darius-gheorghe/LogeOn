@@ -357,8 +357,8 @@ class ProfileScreenInteractor @Inject constructor(
         const val SESSION_EXPIRED_ERROR = "User session expired."
         const val PROFILE_NOT_FOUND_ERROR = "Profile not found."
         const val DEFAULT_COMMENT_SUBMIT_ERROR = "Unable to post comment."
-        const val DISPLAY_NAME_REGEX = "[^a-z0-9.]"
-        const val DISPLAY_NAME_REPLACEMENT_STRING = ""
+        const val DISPLAY_NAME_REGEX = "[^a-z0-9._]"
+        const val DISPLAY_NAME_REPLACEMENT_STRING = "_"
         const val DISPLAY_NAME_NULL_STRING = "user"
     }
 }
