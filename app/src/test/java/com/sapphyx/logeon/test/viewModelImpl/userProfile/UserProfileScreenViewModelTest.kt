@@ -1,10 +1,13 @@
 package com.sapphyx.logeon.test.viewModelImpl.userProfile
 
 import androidx.media3.datasource.cache.CacheDataSource
+import app.cash.turbine.test
+import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
 import com.sapphyx.logeon.navigation.NavigationManager
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileShortItem
+import com.sapphyx.logeon.viewModelImpl.userProfile.UserProfileScreenEffect
 import com.sapphyx.logeon.viewModelImpl.userProfile.UserProfileScreenInteractor
 import com.sapphyx.logeon.viewModelImpl.userProfile.UserProfileScreenResult
 import com.sapphyx.logeon.viewModelImpl.userProfile.UserProfileScreenState
@@ -103,8 +106,11 @@ class UserProfileScreenViewModelTest {
     @Test
     fun `handleResult updates shorts states, short player dialog, and back navigation`() =
         runTest {
-            val short1 = ShortVideo(shortId = "s1", authorUid = "uid-2")
+            val short1 = ShortVideo(shortId = "s1", authorUid = "uid-2", likeCount = 1L)
+            val updatedShort1 = short1.copy(likeCount = 5L)
             val item = ProfileShortItem(shortVideo = short1, formattedDuration = "0:15")
+            val updatedItem =
+                ProfileShortItem(shortVideo = updatedShort1, formattedDuration = "0:15")
 
             val shortsLoading = viewModel.handleResult(
                 UserProfileScreenState(isLoading = false, shortsLoadError = "old"),
@@ -115,11 +121,15 @@ class UserProfileScreenViewModelTest {
 
             val shortsLoaded = viewModel.handleResult(
                 shortsLoading,
-                UserProfileScreenResult.ShortsLoaded(listOf(item))
+                UserProfileScreenResult.ShortsLoaded(
+                    items = listOf(item),
+                    likedShortIds = setOf("s1")
+                )
             )
             assertFalse(shortsLoaded.isShortsLoading)
             assertNull(shortsLoaded.shortsLoadError)
             assertEquals(listOf(item), shortsLoaded.userShorts)
+            assertEquals(setOf("s1"), shortsLoaded.likedShortIds)
 
             val shortsError = viewModel.handleResult(
                 shortsLoaded,
@@ -134,8 +144,18 @@ class UserProfileScreenViewModelTest {
             )
             assertEquals(short1, playerOpened.activeShort)
 
-            val playerClosed = viewModel.handleResult(
+            // Subsequent ShortsLoaded syncs activeShort when matching shortId is present
+            val syncedLoaded = viewModel.handleResult(
                 playerOpened,
+                UserProfileScreenResult.ShortsLoaded(
+                    items = listOf(updatedItem),
+                    likedShortIds = emptySet()
+                )
+            )
+            assertEquals(updatedShort1, syncedLoaded.activeShort)
+
+            val playerClosed = viewModel.handleResult(
+                syncedLoaded,
                 UserProfileScreenResult.ShortPlayerClosed
             )
             assertNull(playerClosed.activeShort)
@@ -146,5 +166,105 @@ class UserProfileScreenViewModelTest {
             )
             assertEquals(playerClosed, afterBack)
             verify(exactly = 1) { navigationManager.navigateBack() }
+        }
+
+    @Test
+    fun `handleResult updates likes and comments state transitions and emits snackbar on comment error`() =
+        runTest {
+            val short1 = ShortVideo(shortId = "s1", likeCount = 0L, commentCount = 2L)
+            val short2 = ShortVideo(shortId = "s2", likeCount = 4L, commentCount = 1L)
+            val initialState = UserProfileScreenState(
+                userShorts = listOf(
+                    ProfileShortItem(short1, "0:10"),
+                    ProfileShortItem(short2, "0:20")
+                ),
+                activeShort = short1
+            )
+
+            // Like short1 -> increments count & adds to likedShortIds
+            val likedState = viewModel.handleResult(
+                initialState,
+                UserProfileScreenResult.LikeUpdated(shortId = "s1", isLiked = true, deltaCount = 1L)
+            )
+            assertEquals(setOf("s1"), likedState.likedShortIds)
+            assertEquals(1L, likedState.userShorts[0].shortVideo.likeCount)
+            assertEquals(4L, likedState.userShorts[1].shortVideo.likeCount)
+            assertEquals(1L, likedState.activeShort?.likeCount)
+
+            // Unlike short1 twice -> removes from likedShortIds and clamps count at 0L
+            val unlikedState = viewModel.handleResult(
+                likedState,
+                UserProfileScreenResult.LikeUpdated(
+                    shortId = "s1",
+                    isLiked = false,
+                    deltaCount = -5L
+                )
+            )
+            assertEquals(emptySet<String>(), unlikedState.likedShortIds)
+            assertEquals(0L, unlikedState.userShorts[0].shortVideo.likeCount)
+            assertEquals(0L, unlikedState.activeShort?.likeCount)
+
+            // Open comments sheet
+            val sheetOpened = viewModel.handleResult(
+                unlikedState.copy(commentInput = "stale"),
+                UserProfileScreenResult.CommentsSheetOpened(short1)
+            )
+            assertTrue(sheetOpened.isCommentsSheetOpen)
+            assertTrue(sheetOpened.isCommentsLoading)
+            assertEquals(emptyList<ShortComment>(), sheetOpened.comments)
+            assertEquals("", sheetOpened.commentInput)
+
+            // Receive comments
+            val comment = ShortComment(commentId = "c1", shortId = "s1", text = "Hello")
+            val commentsLoaded = viewModel.handleResult(
+                sheetOpened,
+                UserProfileScreenResult.CommentsUpdated(listOf(comment))
+            )
+            assertFalse(commentsLoaded.isCommentsLoading)
+            assertEquals(listOf(comment), commentsLoaded.comments)
+
+            // Type input & submit
+            val inputUpdated = viewModel.handleResult(
+                commentsLoaded,
+                UserProfileScreenResult.CommentInputUpdated("Nice video!")
+            )
+            assertEquals("Nice video!", inputUpdated.commentInput)
+
+            val submitting = viewModel.handleResult(
+                inputUpdated,
+                UserProfileScreenResult.CommentSubmitting
+            )
+            assertTrue(submitting.isSubmittingComment)
+
+            val submitted = viewModel.handleResult(
+                submitting,
+                UserProfileScreenResult.CommentSubmitted("s1")
+            )
+            assertFalse(submitted.isSubmittingComment)
+            assertEquals("", submitted.commentInput)
+            assertEquals(3L, submitted.userShorts[0].shortVideo.commentCount)
+            assertEquals(1L, submitted.userShorts[1].shortVideo.commentCount)
+            assertEquals(3L, submitted.activeShort?.commentCount)
+            // Submit error emits ShowSnackbar effect
+            viewModel.uiEffect.test {
+                val errored = viewModel.handleResult(
+                    submitted.copy(isSubmittingComment = true),
+                    UserProfileScreenResult.CommentSubmitError("Failed to post")
+                )
+                assertFalse(errored.isSubmittingComment)
+                assertEquals(
+                    UserProfileScreenEffect.ShowSnackbar("Failed to post"),
+                    awaitItem()
+                )
+            }
+            // Dismiss comments sheet
+            val dismissed = viewModel.handleResult(
+                submitted,
+                UserProfileScreenResult.CommentsSheetDismissed
+            )
+            assertFalse(dismissed.isCommentsSheetOpen)
+            assertFalse(dismissed.isCommentsLoading)
+            assertEquals(emptyList<ShortComment>(), dismissed.comments)
+            assertEquals("", dismissed.commentInput)
         }
 }
