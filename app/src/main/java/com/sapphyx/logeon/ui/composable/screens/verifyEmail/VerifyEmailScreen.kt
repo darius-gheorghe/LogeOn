@@ -21,11 +21,20 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sapphyx.logeon.R
 import com.sapphyx.logeon.ui.composable.baseScreen.BaseScreen
 import com.sapphyx.logeon.viewModelImpl.verifyEmail.VerifyEmailScreenAction
@@ -44,6 +53,30 @@ object VerifyEmailScreen :
         effect: SharedFlow<VerifyEmailScreenEffect>,
         processUiAction: (action: VerifyEmailScreenAction) -> Unit
     ) {
+        val lifecycleOwner = LocalLifecycleOwner.current
+        val currentIsLoading by rememberUpdatedState(state.isLoading)
+        val currentProcessUiAction by rememberUpdatedState(processUiAction)
+        var hasBeenPaused by remember { mutableStateOf(false) }
+
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_PAUSE -> hasBeenPaused = true
+                    Lifecycle.Event.ON_RESUME -> {
+                        if (hasBeenPaused && !currentIsLoading) {
+                            currentProcessUiAction(VerifyEmailScreenAction.CheckVerifiedClick)
+                        }
+                    }
+
+                    else -> Unit
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
