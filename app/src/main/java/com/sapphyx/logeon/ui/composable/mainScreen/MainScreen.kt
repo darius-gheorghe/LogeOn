@@ -138,21 +138,26 @@ object MainScreen :
                     }
 
                     is MainScreenEffect.NavigateWithNavBar -> {
-                        when (it.route) {
-                            LogeOnDestinations.Home.route -> {
-                                navController.popBackStack()
-                            }
-
-                            else -> {
-                                navController.navigate(it.route) {
-                                    popUpTo(LogeOnDestinations.Home.route)
+                        if (it.route == LogeOnDestinations.Home.route) {
+                            navController.popBackStack(
+                                route = LogeOnDestinations.Home.route,
+                                inclusive = false
+                            )
+                        } else {
+                            navController.navigate(it.route) {
+                                popUpTo(LogeOnDestinations.Home.route) {
+                                    saveState = true
                                 }
+                                launchSingleTop = true
+                                restoreState = true
                             }
                         }
                     }
 
                     is MainScreenEffect.PopBack -> {
-                        navController.popBackStack()
+                        if (navController.previousBackStackEntry != null) {
+                            navController.popBackStack()
+                        }
                     }
                 }
             }
