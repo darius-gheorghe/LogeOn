@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import javax.inject.Inject
+import kotlin.coroutines.cancellation.CancellationException
 
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 @OptIn(UnstableApi::class)
@@ -160,6 +161,8 @@ class UserProfileScreenInteractor @Inject constructor(
         )
         try {
             videoRepository.toggleShortLike(uid, shortVideo, currentlyLiked)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             emit(
                 UserProfileScreenResult.LikeUpdated(
@@ -184,6 +187,8 @@ class UserProfileScreenInteractor @Inject constructor(
             val authorProfile = resolveCurrentUserProfile(uid)
             videoRepository.addComment(shortVideo, authorProfile, trimmed)
             emit(UserProfileScreenResult.CommentSubmitted(shortVideo.shortId))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             emit(
                 UserProfileScreenResult.CommentSubmitError(
