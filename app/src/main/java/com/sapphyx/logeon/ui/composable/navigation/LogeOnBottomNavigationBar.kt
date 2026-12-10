@@ -8,6 +8,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.navigation.NavController
@@ -19,12 +20,14 @@ fun LogeOnBottomNavigationBar(
     navController: NavController,
     action: (BottomNavItem) -> Unit,
 ) {
-    val items = listOf(
-        BottomNavItem.Home,
-        BottomNavItem.Pulse,
-        BottomNavItem.Add,
-        BottomNavItem.Profile
-    )
+    val items = remember {
+        listOf(
+            BottomNavItem.Home,
+            BottomNavItem.Pulse,
+            BottomNavItem.Add,
+            BottomNavItem.Profile
+        )
+    }
 
     NavigationBar(
         containerColor = Color.Transparent

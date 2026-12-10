@@ -25,7 +25,7 @@ class NavigationManager {
 sealed interface NavigationCommands {
     data class NavigateCommand(val destination: LogeOnDestinations) : NavigationCommands
     data class NavigateRouteCommand(val route: String) : NavigationCommands
-    object PopBackCommand : NavigationCommands
+    data object PopBackCommand : NavigationCommands
 }
 
 sealed interface ParameterizedDestination {
