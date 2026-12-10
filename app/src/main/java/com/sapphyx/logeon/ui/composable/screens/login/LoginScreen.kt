@@ -2,6 +2,7 @@ package com.sapphyx.logeon.ui.composable.screens.login
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -11,11 +12,17 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.sapphyx.logeon.R
 import com.sapphyx.logeon.ui.composable.baseScreen.BaseScreen
@@ -26,8 +33,6 @@ import com.sapphyx.logeon.viewModelImpl.login.LoginScreenEffect
 import com.sapphyx.logeon.viewModelImpl.login.LoginScreenState
 import com.sapphyx.logeon.viewModelImpl.login.LoginScreenViewModel
 import kotlinx.coroutines.flow.SharedFlow
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
 
 object LoginScreen :
     BaseScreen<LoginScreenState, LoginScreenAction, LoginScreenEffect, LoginScreenViewModel>() {
@@ -38,6 +43,8 @@ object LoginScreen :
         effect: SharedFlow<LoginScreenEffect>,
         processUiAction: (action: LoginScreenAction) -> Unit
     ) {
+        val focusManager = LocalFocusManager.current
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -66,6 +73,17 @@ object LoginScreen :
                 isError = state.passwordError != null,
                 errorMessage = state.passwordError?.toLoginErrorMessage(),
                 isLoading = state.isLoading,
+                onDone = {
+                    focusManager.clearFocus()
+                    if (!state.isLoading) {
+                        processUiAction(
+                            LoginScreenAction.LoginClick(
+                                email = state.email,
+                                password = state.password
+                            )
+                        )
+                    }
+                },
                 processUiAction = processUiAction
             )
 
@@ -131,7 +149,9 @@ object LoginScreen :
             ),
             singleLine = true,
             enabled = !isLoading,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentType = ContentType.Username }
         )
     }
 
@@ -141,6 +161,7 @@ object LoginScreen :
         isError: Boolean,
         errorMessage: String?,
         isLoading: Boolean,
+        onDone: () -> Unit,
         processUiAction: (action: LoginScreenAction) -> Unit
     ) {
         var passwordVisible by remember { mutableStateOf(false) }
@@ -181,9 +202,12 @@ object LoginScreen :
                 keyboardType = KeyboardType.Password,
                 imeAction = ImeAction.Done
             ),
+            keyboardActions = KeyboardActions(onDone = { onDone() }),
             singleLine = true,
             enabled = !isLoading,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentType = ContentType.Password }
         )
     }
 
