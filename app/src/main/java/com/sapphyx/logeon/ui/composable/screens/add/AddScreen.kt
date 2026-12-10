@@ -48,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,7 +88,7 @@ object AddScreen :
         effect: SharedFlow<AddScreenEffect>,
         processUiAction: (action: AddScreenAction) -> Unit
     ) {
-        var pendingCaptureUri by remember { mutableStateOf<Uri?>(null) }
+        var pendingCaptureUri by rememberSaveable { mutableStateOf<Uri?>(null) }
 
         val galleryPickerLauncher = rememberLauncherForActivityResult(
             contract = ActivityResultContracts.PickVisualMedia()

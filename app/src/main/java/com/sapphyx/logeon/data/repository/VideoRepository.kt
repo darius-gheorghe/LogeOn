@@ -121,7 +121,8 @@ class VideoRepository @OptIn(UnstableApi::class)
 
     fun createTempCaptureUri(): Uri {
         val videoDir = File(context.cacheDir, TEMP_VIDEO_SUBDIR).apply { mkdirs() }
-        val tempFile = File(videoDir, "$CAPTURE_FILE_PREFIX${System.currentTimeMillis()}$MP4_EXTENSION")
+        val tempFile =
+            File(videoDir, "$CAPTURE_FILE_PREFIX${System.currentTimeMillis()}$MP4_EXTENSION")
         return FileProvider.getUriForFile(
             context,
             "${context.packageName}$FILE_PROVIDER_SUFFIX",
@@ -198,20 +199,22 @@ class VideoRepository @OptIn(UnstableApi::class)
             storageRef.putFile(Uri.fromFile(compressedFile), metadata).await()
             val downloadUrl = storageRef.downloadUrl.await().toString()
 
+            val sanitizedCaption = caption.trim().take(MAX_CAPTION_LENGTH)
+
             val shortVideo = ShortVideo(
                 shortId = shortId,
                 authorUid = authorProfile.uid,
                 authorUsername = authorProfile.username,
                 authorDisplayName = authorProfile.displayName,
                 authorPhotoUrl = authorProfile.photoUrl,
-                caption = caption.trim().take(MAX_CAPTION_LENGTH),
+                caption = sanitizedCaption,
                 videoUrl = downloadUrl,
                 durationMs = durationMs,
                 createdAt = System.currentTimeMillis(),
                 likeCount = 0L,
                 commentCount = 0L,
                 clubPlaceId = clubPlaceId,
-                tags = shortVideoRecommender.extractHashtags(caption)
+                tags = shortVideoRecommender.extractHashtags(sanitizedCaption)
             )
 
             firestore.collection(SHORTS_COLLECTION)
