@@ -27,7 +27,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -83,9 +82,6 @@ fun LogeOnFullScreenShortPlayerDialog(
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestShort by rememberUpdatedState(shortVideo)
     val latestOnWatchProgress by rememberUpdatedState(onWatchProgress)
-    val startedAtMillis by remember(shortVideo.shortId) {
-        mutableLongStateOf(System.currentTimeMillis())
-    }
 
     val exoPlayer = remember(shortVideo.videoUrl, cacheDataSourceFactory) {
         ExoPlayer.Builder(context).build().apply {
@@ -120,7 +116,7 @@ fun LogeOnFullScreenShortPlayerDialog(
 
     DisposableEffect(exoPlayer, shortVideo.shortId) {
         onDispose {
-            val watchedMs = (System.currentTimeMillis() - startedAtMillis).coerceAtLeast(0L)
+            val watchedMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             latestOnWatchProgress?.invoke(latestShort, watchedMs)
             exoPlayer.release()
         }

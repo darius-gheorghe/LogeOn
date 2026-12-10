@@ -44,7 +44,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -73,19 +72,19 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import com.sapphyx.logeon.R
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.ui.composable.baseScreen.BaseScreen
-import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenAction
-import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenEffect
-import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenState
-import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenViewModel
-import kotlinx.coroutines.flow.SharedFlow
-import com.sapphyx.logeon.R
 import com.sapphyx.logeon.ui.composable.components.LogeOnBottomVideoScrim
 import com.sapphyx.logeon.ui.composable.components.LogeOnCommentsBottomSheet
 import com.sapphyx.logeon.ui.composable.components.LogeOnUserAvatar
 import com.sapphyx.logeon.ui.composable.components.formatCompactCount
 import com.sapphyx.logeon.ui.composable.components.rememberShortThumbnailRequest
+import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenAction
+import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenEffect
+import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenState
+import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenViewModel
+import kotlinx.coroutines.flow.SharedFlow
 
 object PulseScreen :
     BaseScreen<PulseScreenState, PulseScreenAction, PulseScreenEffect, PulseScreenViewModel>() {
@@ -307,12 +306,10 @@ object PulseScreen :
         val settledIndex =
             pagerState.settledPage.coerceIn(0, (state.shorts.size - 1).coerceAtLeast(0))
         val activeShort = state.shorts.getOrNull(settledIndex)
-        var pageStartedAtMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
         // Attach ExoPlayer to settled Short & report watch progress when leaving it
         LaunchedEffect(activeShort?.shortId, state.cacheDataSourceFactory) {
             val short = activeShort ?: return@LaunchedEffect
             isUserPaused = false
-            pageStartedAtMillis = System.currentTimeMillis()
             val mediaItem = MediaItem.fromUri(short.videoUrl)
             val factory = state.cacheDataSourceFactory
             if (factory != null) {
@@ -328,8 +325,7 @@ object PulseScreen :
         DisposableEffect(activeShort?.shortId) {
             onDispose {
                 if (activeShort != null) {
-                    val watchedMs =
-                        (System.currentTimeMillis() - pageStartedAtMillis).coerceAtLeast(0L)
+                    val watchedMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                     processUiAction(PulseScreenAction.RecordWatchProgress(activeShort, watchedMs))
                 }
             }
@@ -348,7 +344,7 @@ object PulseScreen :
             key = { index -> state.shorts.getOrNull(index)?.shortId ?: index },
             modifier = Modifier.fillMaxSize()
         ) { page ->
-            val short = state.shorts[page]
+            val short = state.shorts.getOrNull(page) ?: return@VerticalPager
             val isCurrentPage = page == settledIndex
             val isLiked = short.shortId in state.likedShortIds
             PulseShortPage(
@@ -404,7 +400,6 @@ object PulseScreen :
             shortId = shortVideo.shortId,
             videoUrl = shortVideo.videoUrl
         )
-
         Box(
             modifier = Modifier
                 .fillMaxSize()
