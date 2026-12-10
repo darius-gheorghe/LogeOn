@@ -13,6 +13,8 @@ import com.google.firebase.firestore.EventListener
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.QuerySnapshot
 import com.google.firebase.firestore.Transaction
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageException
@@ -736,7 +738,7 @@ class UserRepositoryTest {
     @Test
     fun `searchUsers queries Firestore, filters onboarded and excludeUid, and caches results`() =
         runTest {
-            val query: com.google.firebase.firestore.Query = mockk(relaxed = true)
+            val query: Query = mockk(relaxed = true)
             val alex = UserProfile(uid = "uid-1", username = "alex", onboardingCompleted = true)
             val alexa = UserProfile(uid = "uid-2", username = "alexa", onboardingCompleted = true)
             val incomplete =
@@ -748,7 +750,7 @@ class UserRepositoryTest {
                 mockk { every { toObject(UserProfile::class.java) } returns alexa }
             val doc3: DocumentSnapshot =
                 mockk { every { toObject(UserProfile::class.java) } returns incomplete }
-            val snapshot: com.google.firebase.firestore.QuerySnapshot = mockk {
+            val snapshot: QuerySnapshot = mockk {
                 every { documents } returns listOf(doc1, doc2, doc3)
             }
 
@@ -771,7 +773,7 @@ class UserRepositoryTest {
 
     @Test(expected = RuntimeException::class)
     fun `searchUsers rethrows exception when Firestore query fails`() = runTest {
-        val query: com.google.firebase.firestore.Query = mockk(relaxed = true)
+        val query: Query = mockk(relaxed = true)
         every { usersCollection.orderBy("username") } returns query
         every { query.startAt("al") } returns query
         every { query.endAt("al\uf8ff") } returns query
@@ -784,11 +786,11 @@ class UserRepositoryTest {
     @Test
     fun `deleteUserData clears searchCache so deleted users are not returned from cache`() =
         runTest {
-            val query: com.google.firebase.firestore.Query = mockk(relaxed = true)
+            val query: Query = mockk(relaxed = true)
             val alex = UserProfile(uid = "uid-1", username = "alex", onboardingCompleted = true)
             val doc1: DocumentSnapshot =
                 mockk { every { toObject(UserProfile::class.java) } returns alex }
-            val snapshot: com.google.firebase.firestore.QuerySnapshot = mockk {
+            val snapshot: QuerySnapshot = mockk {
                 every { documents } returns listOf(doc1)
             }
 
@@ -830,13 +832,13 @@ class UserRepositoryTest {
     @Test
     fun `searchUsers seeds profileSnapshotCache for instant getCachedUserProfile and observeUserProfile`() =
         runTest(testDispatcher) {
-            val query: com.google.firebase.firestore.Query = mockk(relaxed = true)
+            val query: Query = mockk(relaxed = true)
             val userDocRef: DocumentReference = mockk()
             val registration: ListenerRegistration = mockk(relaxed = true)
             val alex = UserProfile(uid = "uid-1", username = "alex", onboardingCompleted = true)
             val doc1: DocumentSnapshot =
                 mockk { every { toObject(UserProfile::class.java) } returns alex }
-            val snapshot: com.google.firebase.firestore.QuerySnapshot = mockk {
+            val snapshot: QuerySnapshot = mockk {
                 every { documents } returns listOf(doc1)
             }
 
@@ -865,7 +867,7 @@ class UserRepositoryTest {
     @Test
     fun `updateUserProfile invalidates searchCache and updates profileSnapshotCache`() =
         runTest {
-            val query: com.google.firebase.firestore.Query = mockk(relaxed = true)
+            val query: Query = mockk(relaxed = true)
             val userDocRef: DocumentReference = mockk()
             val transaction: Transaction = mockk(relaxed = true)
             val functionSlot = slot<Transaction.Function<Any?>>()
@@ -878,7 +880,7 @@ class UserRepositoryTest {
             )
             val doc1: DocumentSnapshot =
                 mockk { every { toObject(UserProfile::class.java) } returns alex }
-            val snapshot: com.google.firebase.firestore.QuerySnapshot = mockk {
+            val snapshot: QuerySnapshot = mockk {
                 every { documents } returns listOf(doc1)
             }
 
@@ -921,11 +923,11 @@ class UserRepositoryTest {
     @Test
     fun `clearUserCaches clears profileSnapshotCache and searchCache`() =
         runTest {
-            val query: com.google.firebase.firestore.Query = mockk(relaxed = true)
+            val query: Query = mockk(relaxed = true)
             val alex = UserProfile(uid = "uid-1", username = "alex", onboardingCompleted = true)
             val doc1: DocumentSnapshot =
                 mockk { every { toObject(UserProfile::class.java) } returns alex }
-            val snapshot: com.google.firebase.firestore.QuerySnapshot = mockk {
+            val snapshot: QuerySnapshot = mockk {
                 every { documents } returns listOf(doc1)
             }
 
@@ -943,5 +945,77 @@ class UserRepositoryTest {
             assertEquals(null, repository.getCachedUserProfile("uid-1"))
             repository.searchUsers("al")
             verify(exactly = 2) { query.get() }
+        }
+
+    @Test
+    fun `searchUsers caches results within TTL and refreshes after 60 seconds`() = runTest {
+        val query: Query = mockk()
+        val profile = UserProfile(
+            uid = "uid-2",
+            username = "alexia",
+            onboardingCompleted = true
+        )
+        val docSnapshot: DocumentSnapshot = mockk {
+            every { toObject(UserProfile::class.java) } returns profile
+        }
+        val querySnapshot: QuerySnapshot = mockk {
+            every { documents } returns listOf(docSnapshot)
+        }
+
+        every { usersCollection.orderBy("username") } returns query
+        every { query.startAt("al") } returns query
+        every { query.endAt("al\uf8ff") } returns query
+        every { query.limit(20L) } returns query
+        every { query.get() } returns Tasks.forResult(querySnapshot)
+
+        var now = 1_000_000L
+        repository.currentTimeMillisProvider = { now }
+
+        // 1. Cold query hits Firestore
+        val first = repository.searchUsers("al", excludeUid = "uid-1")
+        assertEquals(listOf(profile), first)
+        verify(exactly = 1) { query.get() }
+
+        // 2. Within 60s TTL serves from cache without hitting Firestore
+        now += 30_000L
+        val cached = repository.searchUsers("al", excludeUid = "uid-1")
+        assertEquals(listOf(profile), cached)
+        verify(exactly = 1) { query.get() }
+
+        // 3. Past 60s TTL expires cache and queries Firestore again
+        now += 31_000L
+        val refreshed = repository.searchUsers("al", excludeUid = "uid-1")
+        assertEquals(listOf(profile), refreshed)
+        verify(exactly = 2) { query.get() }
+    }
+
+    @Test
+    fun `observeUserProfile evicts eldest SharedFlow entry when exceeding 50 cached users`() =
+        runTest(testDispatcher) {
+            val registration: ListenerRegistration = mockk(relaxed = true)
+            val docRefs = (0..50).associate { i ->
+                val uid = "uid-$i"
+                val docRef: DocumentReference = mockk {
+                    every { addSnapshotListener(any()) } returns registration
+                }
+                every { usersCollection.document(uid) } returns docRef
+                uid to docRef
+            }
+
+            // Observe 51 distinct users so uid-0 is evicted from the 50-entry LRU cache
+            for (i in 0..50) {
+                repository.observeUserProfile("uid-$i").test {
+                    assertEquals(UserProfileState.Loading, awaitItem())
+                    cancelAndIgnoreRemainingEvents()
+                }
+            }
+
+            // Re-observing uid-0 creates a second snapshot listener because it was evicted
+            repository.observeUserProfile("uid-0").test {
+                assertEquals(UserProfileState.Loading, awaitItem())
+                cancelAndIgnoreRemainingEvents()
+            }
+
+            verify(exactly = 2) { docRefs.getValue("uid-0").addSnapshotListener(any()) }
         }
 }

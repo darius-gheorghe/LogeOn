@@ -30,7 +30,6 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.util.Collections
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -43,7 +42,20 @@ class UserRepository @Inject constructor(
     private val usernameValidator: UsernameValidator
 ) {
 
-    private val profileFlowCache = ConcurrentHashMap<String, SharedFlow<UserProfileState>>()
+    internal var currentTimeMillisProvider: () -> Long = System::currentTimeMillis
+
+    private val profileFlowCache: MutableMap<String, SharedFlow<UserProfileState>> =
+        Collections.synchronizedMap(
+            object : LinkedHashMap<String, SharedFlow<UserProfileState>>(
+                MAX_PROFILE_FLOW_CACHE,
+                0.75f,
+                true
+            ) {
+                override fun removeEldestEntry(
+                    eldest: MutableMap.MutableEntry<String, SharedFlow<UserProfileState>>?
+                ): Boolean = size > MAX_PROFILE_FLOW_CACHE
+            }
+        )
 
     private val profileSnapshotCache: MutableMap<String, UserProfile> =
         Collections.synchronizedMap(
@@ -53,12 +65,18 @@ class UserRepository @Inject constructor(
             }
         )
 
-    private val searchCache: MutableMap<String, List<UserProfile>> =
+    private data class CachedSearchEntry(
+        val timestampMs: Long,
+        val results: List<UserProfile>
+    )
+
+    private val searchCache: MutableMap<String, CachedSearchEntry> =
         Collections.synchronizedMap(
             object :
-                LinkedHashMap<String, List<UserProfile>>(MAX_SEARCH_CACHE_ENTRIES, 0.75f, true) {
-                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<UserProfile>>?): Boolean =
-                    size > MAX_SEARCH_CACHE_ENTRIES
+                LinkedHashMap<String, CachedSearchEntry>(MAX_SEARCH_CACHE_ENTRIES, 0.75f, true) {
+                override fun removeEldestEntry(
+                    eldest: MutableMap.MutableEntry<String, CachedSearchEntry>?
+                ): Boolean = size > MAX_SEARCH_CACHE_ENTRIES
             }
         )
 
@@ -75,47 +93,50 @@ class UserRepository @Inject constructor(
     }
 
     fun observeUserProfile(uid: String): Flow<UserProfileState> {
-        return profileFlowCache.getOrPut(uid) {
-            callbackFlow {
-                val cachedSnapshot = profileSnapshotCache[uid]
-                if (cachedSnapshot != null && cachedSnapshot.onboardingCompleted) {
-                    trySend(UserProfileState.Success(cachedSnapshot))
-                } else {
-                    trySend(UserProfileState.Loading)
-                }
+        profileFlowCache[uid]?.let { return it }
 
-                val registration = firestore.collection(USERS_COLLECTION)
-                    .document(uid)
-                    .addSnapshotListener { snapshot, error ->
-                        if (error != null) {
-                            Log.e(LOG_TAG, LOG_OBSERVE_PROFILE_ERROR, error)
-                            if (profileSnapshotCache[uid] == null) {
-                                trySend(
-                                    UserProfileState.Error(
-                                        error.message ?: DEFAULT_PROFILE_ERROR
-                                    )
+        val sharedFlow = callbackFlow {
+            val cachedSnapshot = profileSnapshotCache[uid]
+            if (cachedSnapshot != null && cachedSnapshot.onboardingCompleted) {
+                trySend(UserProfileState.Success(cachedSnapshot))
+            } else {
+                trySend(UserProfileState.Loading)
+            }
+
+            val registration = firestore.collection(USERS_COLLECTION)
+                .document(uid)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        Log.e(LOG_TAG, LOG_OBSERVE_PROFILE_ERROR, error)
+                        if (profileSnapshotCache[uid] == null) {
+                            trySend(
+                                UserProfileState.Error(
+                                    error.message ?: DEFAULT_PROFILE_ERROR
                                 )
-                            }
-                            return@addSnapshotListener
+                            )
                         }
-
-                        val profile = snapshot?.toObject(UserProfile::class.java)
-                        if (profile != null && profile.onboardingCompleted) {
-                            profileSnapshotCache[uid] = profile
-                            trySend(UserProfileState.Success(profile))
-                        } else {
-                            profileSnapshotCache.remove(uid)
-                            trySend(UserProfileState.NotFound)
-                        }
+                        return@addSnapshotListener
                     }
 
-                awaitClose { registration.remove() }
-            }.shareIn(
-                scope = externalScope,
-                started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
-                replay = 1
-            )
-        }
+                    val profile = snapshot?.toObject(UserProfile::class.java)
+                    if (profile != null && profile.onboardingCompleted) {
+                        profileSnapshotCache[uid] = profile
+                        trySend(UserProfileState.Success(profile))
+                    } else {
+                        profileSnapshotCache.remove(uid)
+                        trySend(UserProfileState.NotFound)
+                    }
+                }
+
+            awaitClose { registration.remove() }
+        }.shareIn(
+            scope = externalScope,
+            started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
+            replay = 1
+        )
+
+        profileFlowCache[uid] = sharedFlow
+        return sharedFlow
     }
 
     suspend fun checkUsernameAvailable(username: String): UsernameValidationResult {
@@ -188,7 +209,6 @@ class UserRepository @Inject constructor(
                 country = trimmedCountry,
                 onboardingCompleted = true
             )
-
             firestore.runTransaction { transaction ->
                 val existingUsername = transaction.get(usernameDocRef)
                 if (existingUsername.exists()) {
@@ -197,7 +217,6 @@ class UserRepository @Inject constructor(
                 transaction.set(usernameDocRef, mapOf(FIELD_UID to uid))
                 transaction.set(userDocRef, userProfile)
             }.await()
-
             profileSnapshotCache[uid] = userProfile
             searchCache.clear()
             OnboardingResponse.Success
@@ -209,7 +228,6 @@ class UserRepository @Inject constructor(
             Log.e(LOG_TAG, LOG_COMPLETE_ONBOARDING_ERROR, e)
             OnboardingResponse.Error(e.message ?: DEFAULT_ONBOARDING_ERROR)
         }
-
         emit(response)
     }
 
@@ -352,9 +370,10 @@ class UserRepository @Inject constructor(
     suspend fun searchUsers(query: String, excludeUid: String = ""): List<UserProfile> {
         val normalized = query.trim().lowercase()
         if (normalized.length < MIN_SEARCH_QUERY_LENGTH) return emptyList()
+        val now = currentTimeMillisProvider()
         val cached = searchCache[normalized]
-        if (cached != null) {
-            return cached.filterNot { it.uid == excludeUid }
+        if (cached != null && (now - cached.timestampMs) < SEARCH_CACHE_TTL_MS) {
+            return cached.results.filterNot { it.uid == excludeUid }
         }
         return try {
             val snapshot = firestore.collection(USERS_COLLECTION)
@@ -372,7 +391,7 @@ class UserRepository @Inject constructor(
                     profileSnapshotCache[profile.uid] = profile
                 }
             }
-            searchCache[normalized] = results
+            searchCache[normalized] = CachedSearchEntry(timestampMs = now, results = results)
             results.filterNot { it.uid == excludeUid }
         } catch (e: CancellationException) {
             throw e
@@ -480,8 +499,10 @@ class UserRepository @Inject constructor(
         const val MIN_SEARCH_QUERY_LENGTH = 2
         const val SEARCH_RESULT_LIMIT = 20L
         const val LOG_SEARCH_USERS_ERROR = "Error searching users"
+        const val MAX_PROFILE_FLOW_CACHE = 50
         const val MAX_PROFILE_SNAPSHOT_CACHE = 100
         const val MAX_SEARCH_CACHE_ENTRIES = 50
+        const val SEARCH_CACHE_TTL_MS = 60_000L
     }
 }
 
