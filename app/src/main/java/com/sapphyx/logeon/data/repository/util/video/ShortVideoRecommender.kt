@@ -32,8 +32,8 @@ class ShortVideoRecommender @Inject constructor() {
 
         return candidates
             .distinctBy { it.shortId }
-            .sortedByDescending { short ->
-                scoreShort(
+            .map { short ->
+                short to scoreShort(
                     short = short,
                     tasteProfile = tasteProfile,
                     watchedSet = watchedSet,
@@ -42,6 +42,8 @@ class ShortVideoRecommender @Inject constructor() {
                     jitter = random.nextDouble(0.0, EXPLORATION_JITTER_MAX)
                 )
             }
+            .sortedByDescending { it.second }
+            .map { it.first }
     }
 
     internal fun scoreShort(

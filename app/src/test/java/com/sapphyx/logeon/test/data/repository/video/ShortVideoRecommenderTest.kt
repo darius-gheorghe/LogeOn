@@ -99,4 +99,27 @@ class ShortVideoRecommenderTest {
             ranked.map { it.shortId }
         )
     }
+
+    @Test
+    fun `rankCandidates sorts 60 candidates without TimSort comparison contract violation`() {
+        val candidates = (1..60).map { i ->
+            ShortVideo(
+                shortId = "short-$i",
+                authorUid = "author-${i % 5}",
+                createdAt = 1_000_000L,
+                likeCount = 10L,
+                commentCount = 2L
+            )
+        }
+
+        val ranked = recommender.rankCandidates(
+            candidates = candidates,
+            tasteProfile = UserTasteProfile(),
+            currentUserUid = "viewer",
+            nowMillis = 1_000_000L
+        )
+
+        assertEquals(60, ranked.size)
+        assertEquals(candidates.map { it.shortId }.toSet(), ranked.map { it.shortId }.toSet())
+    }
 }
