@@ -139,6 +139,8 @@ class SettingsScreenInteractor @Inject constructor(
                 .orEmpty()
         videoRepository.deleteAllUserShorts(uid = uid)
         userRepository.deleteUserData(uid = uid, username = username)
+        videoRepository.clearSessionCaches()
+        userRepository.clearUserCaches()
     }
 
     private fun mapDeleteResponse(response: AccountSecurityResponse): SettingsScreenResult =

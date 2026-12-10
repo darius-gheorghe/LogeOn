@@ -93,16 +93,6 @@ class SettingsScreenInteractorTest {
     }
 
     @Test
-    fun `SignOutClick signs out and emits SignedOut`() = runTest {
-        interactor.actionToResult(SettingsScreenAction.SignOutClick).test {
-            assertEquals(SettingsScreenResult.SignedOut, awaitItem())
-            awaitComplete()
-        }
-
-        verify(exactly = 1) { authRepository.signOut() }
-    }
-
-    @Test
     fun `simple dialog and input actions map to expected results`() = runTest {
         interactor.actionToResult(SettingsScreenAction.OpenChangePasswordDialog).test {
             assertEquals(SettingsScreenResult.ChangePasswordDialogOpened, awaitItem())
@@ -195,7 +185,6 @@ class SettingsScreenInteractorTest {
                 country = "Romania",
                 dateOfBirthMillis = 0L
             )
-
             every { userRepository.observeUserProfile("uid-1") } returns flowOf(
                 UserProfileState.Loading,
                 UserProfileState.Success(profile)
@@ -213,7 +202,7 @@ class SettingsScreenInteractorTest {
                 AccountSecurityResponse.CurrentPasswordEmpty,
                 AccountSecurityResponse.Cancelled,
                 AccountSecurityResponse.Error("Invalid password"),
-                AccountSecurityResponse.PasswordsDoNotMatch, // Exercises the `else` fallback branch
+                AccountSecurityResponse.PasswordsDoNotMatch,
                 AccountSecurityResponse.Success
             )
 
@@ -234,7 +223,6 @@ class SettingsScreenInteractorTest {
                     awaitComplete()
                 }
 
-            // Invoke captured onBeforeAuthDelete callback to verify user data cleanup
             beforeDeleteSlot.captured.invoke("uid-1")
             coVerify(exactly = 1) {
                 userRepository.deleteUserData(
@@ -245,12 +233,13 @@ class SettingsScreenInteractorTest {
             coVerify(exactly = 1) {
                 videoRepository.deleteAllUserShorts(uid = "uid-1")
             }
+            verify(exactly = 1) { videoRepository.clearSessionCaches() }
+            verify(exactly = 1) { userRepository.clearUserCaches() }
         }
 
     @Test
     fun `ConfirmDeleteAccountClick passes empty username when profile is NotFound`() = runTest {
         val beforeDeleteSlot = slot<suspend (String) -> Unit>()
-
         every { userRepository.observeUserProfile("uid-1") } returns flowOf(
             UserProfileState.Loading,
             UserProfileState.NotFound
@@ -272,6 +261,8 @@ class SettingsScreenInteractorTest {
         coVerify(exactly = 1) {
             videoRepository.deleteAllUserShorts(uid = "uid-1")
         }
+        verify(exactly = 1) { videoRepository.clearSessionCaches() }
+        verify(exactly = 1) { userRepository.clearUserCaches() }
     }
 
     @Test
@@ -330,6 +321,8 @@ class SettingsScreenInteractorTest {
         coVerify(exactly = 1) {
             videoRepository.deleteAllUserShorts(uid = "uid-google-1")
         }
+        verify(exactly = 1) { videoRepository.clearSessionCaches() }
+        verify(exactly = 1) { userRepository.clearUserCaches() }
     }
 
     @Test
@@ -338,7 +331,6 @@ class SettingsScreenInteractorTest {
             assertEquals(SettingsScreenResult.SignedOut, awaitItem())
             awaitComplete()
         }
-
         verify(exactly = 1) { videoRepository.clearSessionCaches() }
         verify(exactly = 1) { userRepository.clearUserCaches() }
         verify(exactly = 1) { authRepository.signOut() }
