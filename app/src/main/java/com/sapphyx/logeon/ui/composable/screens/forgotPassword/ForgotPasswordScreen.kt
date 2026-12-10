@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -24,7 +25,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -47,6 +52,8 @@ object ForgotPasswordScreen :
         effect: SharedFlow<ForgotPasswordScreenEffect>,
         processUiAction: (action: ForgotPasswordScreenAction) -> Unit
     ) {
+        val focusManager = LocalFocusManager.current
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -73,6 +80,12 @@ object ForgotPasswordScreen :
                 isError = state.emailError != null,
                 errorMessage = state.emailError?.toErrorMessage(),
                 isLoading = state.isLoading,
+                onDone = {
+                    focusManager.clearFocus()
+                    if (!state.isLoading) {
+                        processUiAction(ForgotPasswordScreenAction.SendResetLinkClick(state.email))
+                    }
+                },
                 processUiAction = processUiAction
             )
 
@@ -135,6 +148,7 @@ object ForgotPasswordScreen :
         isError: Boolean,
         errorMessage: String?,
         isLoading: Boolean,
+        onDone: () -> Unit,
         processUiAction: (action: ForgotPasswordScreenAction) -> Unit
     ) {
         OutlinedTextField(
@@ -149,9 +163,12 @@ object ForgotPasswordScreen :
                 keyboardType = KeyboardType.Email,
                 imeAction = ImeAction.Done
             ),
+            keyboardActions = KeyboardActions(onDone = { onDone() }),
             singleLine = true,
             enabled = !isLoading,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentType = ContentType.EmailAddress }
         )
     }
 
