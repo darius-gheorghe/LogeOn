@@ -28,9 +28,13 @@ import com.sapphyx.logeon.viewModelImpl.onboarding.OnboardingScreenState
 import com.sapphyx.logeon.viewModelImpl.onboarding.OnboardingScreenViewModel
 import kotlinx.coroutines.flow.SharedFlow
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+
+private const val UTC_TIMEZONE = "UTC"
+private const val EMPTY_STRING = ""
 
 object OnboardingScreen :
     BaseScreen<OnboardingScreenState, OnboardingScreenAction, OnboardingScreenEffect, OnboardingScreenViewModel>() {
@@ -157,7 +161,7 @@ object OnboardingScreen :
             value = username,
             onValueChange = { processUiAction(OnboardingScreenAction.UsernameChanged(it)) },
             label = { Text(stringResource(R.string.onboarding_username_label)) },
-            prefix = { Text("@") },
+            prefix = { Text(stringResource(R.string.username_handle, EMPTY_STRING)) },
             trailingIcon = if (isAvailable && !isError) {
                 {
                     Icon(
@@ -242,11 +246,12 @@ object OnboardingScreen :
         processUiAction: (action: OnboardingScreenAction) -> Unit
     ) {
         var showDatePicker by remember { mutableStateOf(false) }
+        val dateFormatPattern = stringResource(R.string.onboarding_dob_format)
 
-        val formattedDate = remember(dateOfBirthMillis) {
+        val formattedDate = remember(dateOfBirthMillis, dateFormatPattern) {
             dateOfBirthMillis?.let { millis ->
-                val formatter = SimpleDateFormat("MMM dd, yyyy", Locale.getDefault()).apply {
-                    timeZone = TimeZone.getTimeZone("UTC")
+                val formatter = SimpleDateFormat(dateFormatPattern, Locale.getDefault()).apply {
+                    timeZone = TimeZone.getTimeZone(UTC_TIMEZONE)
                 }
                 formatter.format(Date(millis))
             }.orEmpty()
@@ -280,10 +285,11 @@ object OnboardingScreen :
                     .clickable(enabled = !isLoading) { showDatePicker = true }
             )
         }
-
         if (showDatePicker) {
+            val currentYear = remember { Calendar.getInstance().get(Calendar.YEAR) }
             val datePickerState = rememberDatePickerState(
                 initialSelectedDateMillis = dateOfBirthMillis,
+                yearRange = 1920..currentYear,
                 selectableDates = object : SelectableDates {
                     override fun isSelectableDate(utcTimeMillis: Long): Boolean =
                         utcTimeMillis <= System.currentTimeMillis()
@@ -323,6 +329,7 @@ object OnboardingScreen :
         processUiAction: (action: OnboardingScreenAction) -> Unit
     ) {
         var expanded by remember { mutableStateOf(false) }
+        var filterQuery by remember(selectedCountry) { mutableStateOf(selectedCountry) }
         val currentLocale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
         val countries by produceState(
             initialValue = CountryProvider.getCachedCountries(currentLocale).orEmpty(),
@@ -332,15 +339,33 @@ object OnboardingScreen :
                 value = CountryProvider.getSortedCountriesAsync(currentLocale)
             }
         }
+        val filteredCountries = remember(countries, filterQuery, selectedCountry) {
+            val query = filterQuery.trim()
+            if (query.isEmpty() || query.equals(selectedCountry, ignoreCase = true)) {
+                countries
+            } else {
+                countries.filter { it.contains(query, ignoreCase = true) }
+            }
+        }
         ExposedDropdownMenuBox(
-            expanded = expanded && !isLoading,
+            expanded = expanded && !isLoading && filteredCountries.isNotEmpty(),
             onExpandedChange = { if (!isLoading) expanded = !expanded },
             modifier = Modifier.fillMaxWidth()
         ) {
             OutlinedTextField(
-                value = selectedCountry,
-                onValueChange = {},
-                readOnly = true,
+                value = filterQuery,
+                onValueChange = { input ->
+                    filterQuery = input
+                    expanded = true
+                    if (selectedCountry.isNotEmpty() && !input.equals(
+                            selectedCountry,
+                            ignoreCase = true
+                        )
+                    ) {
+                        processUiAction(OnboardingScreenAction.CountrySelected(EMPTY_STRING))
+                    }
+                },
+                singleLine = true,
                 label = { Text(stringResource(R.string.onboarding_country_label)) },
                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
                 isError = isError,
@@ -351,17 +376,21 @@ object OnboardingScreen :
                 },
                 enabled = !isLoading,
                 modifier = Modifier
-                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable)
                     .fillMaxWidth()
             )
             ExposedDropdownMenu(
-                expanded = expanded && !isLoading,
-                onDismissRequest = { expanded = false }
+                expanded = expanded && !isLoading && filteredCountries.isNotEmpty(),
+                onDismissRequest = {
+                    expanded = false
+                    filterQuery = selectedCountry
+                }
             ) {
-                countries.forEach { country ->
+                filteredCountries.forEach { country ->
                     DropdownMenuItem(
                         text = { Text(country) },
                         onClick = {
+                            filterQuery = country
                             processUiAction(OnboardingScreenAction.CountrySelected(country))
                             expanded = false
                         }

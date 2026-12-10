@@ -69,6 +69,7 @@
     <string name="onboarding_complete_button">Continue</string>
     <string name="onboarding_sign_out_button">Sign Out</string>
     <string name="onboarding_error_retry_button">Retry</string>
+    <string name="onboarding_dob_format">MMM dd, yyyy</string>
 
     <!-- Username Validation -->
     <string name="error_username_empty">Username cannot be empty</string>
