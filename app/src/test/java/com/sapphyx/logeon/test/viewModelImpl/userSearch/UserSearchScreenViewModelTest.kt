@@ -61,7 +61,16 @@ class UserSearchScreenViewModelTest {
             UserSearchScreenResult.QueryUpdated("alex")
         )
         assertEquals("alex", queryUpdated.query)
+        assertTrue(queryUpdated.isSearching)
         assertNull(queryUpdated.errorMessage)
+
+        val prefixOnlyUpdated = viewModel.handleResult(
+            queryUpdated,
+            UserSearchScreenResult.QueryUpdated(" @ ")
+        )
+        assertEquals(" @ ", prefixOnlyUpdated.query)
+        assertFalse(prefixOnlyUpdated.isSearching)
+        assertNull(prefixOnlyUpdated.errorMessage)
 
         val searching = viewModel.handleResult(queryUpdated, UserSearchScreenResult.Searching)
         assertTrue(searching.isSearching)

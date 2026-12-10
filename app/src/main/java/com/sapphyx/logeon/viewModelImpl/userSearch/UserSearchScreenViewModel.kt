@@ -22,11 +22,14 @@ class UserSearchScreenViewModel @Inject constructor(
         result: UserSearchScreenResult
     ): UserSearchScreenState {
         return when (result) {
-            is UserSearchScreenResult.QueryUpdated ->
+            is UserSearchScreenResult.QueryUpdated -> {
+                val hasSearchTerm = result.query.trim().removePrefix(AT_SYMBOL_STRING).isNotEmpty()
                 previousState.copy(
                     query = result.query,
+                    isSearching = hasSearchTerm,
                     errorMessage = null
                 )
+            }
 
             is UserSearchScreenResult.SearchCleared ->
                 previousState.copy(
@@ -68,6 +71,10 @@ class UserSearchScreenViewModel @Inject constructor(
                 previousState
             }
         }
+    }
+
+    private companion object {
+        const val AT_SYMBOL_STRING = "@"
     }
 }
 
