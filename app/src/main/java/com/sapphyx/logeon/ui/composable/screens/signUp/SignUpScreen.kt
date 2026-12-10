@@ -2,6 +2,7 @@ package com.sapphyx.logeon.ui.composable.screens.signUp
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -11,7 +12,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -37,6 +42,8 @@ object SignUpScreen :
         effect: SharedFlow<SignUpScreenEffect>,
         processUiAction: (action: SignUpScreenAction) -> Unit
     ) {
+        val focusManager = LocalFocusManager.current
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -74,6 +81,18 @@ object SignUpScreen :
                 confirmPassword = state.confirmPassword,
                 isError = state.confirmPasswordError,
                 isLoading = state.isLoading,
+                onDone = {
+                    focusManager.clearFocus()
+                    if (!state.isLoading) {
+                        processUiAction(
+                            SignUpScreenAction.SignUpClick(
+                                email = state.email,
+                                password = state.password,
+                                confirmPassword = state.confirmPassword
+                            )
+                        )
+                    }
+                },
                 processUiAction = processUiAction
             )
 
@@ -131,7 +150,9 @@ object SignUpScreen :
             ),
             singleLine = true,
             enabled = !isLoading,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentType = ContentType.NewUsername }
         )
     }
 
@@ -183,7 +204,9 @@ object SignUpScreen :
             ),
             singleLine = true,
             enabled = !isLoading,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentType = ContentType.NewPassword }
         )
     }
 
@@ -192,6 +215,7 @@ object SignUpScreen :
         confirmPassword: String,
         isError: Boolean,
         isLoading: Boolean,
+        onDone: () -> Unit,
         processUiAction: (action: SignUpScreenAction) -> Unit
     ) {
         var passwordVisible by remember { mutableStateOf(false) }
@@ -234,9 +258,12 @@ object SignUpScreen :
                 keyboardType = KeyboardType.Password,
                 imeAction = ImeAction.Done
             ),
+            keyboardActions = KeyboardActions(onDone = { onDone() }),
             singleLine = true,
             enabled = !isLoading,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentType = ContentType.NewPassword }
         )
     }
 
