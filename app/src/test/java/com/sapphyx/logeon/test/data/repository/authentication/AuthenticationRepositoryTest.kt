@@ -120,8 +120,13 @@ class AuthenticationRepositoryTest {
     fun `observeAuthState emits UnverifiedEmail then Verified after checkEmailVerified succeeds`() =
         runTest {
             val listenerSlot = slot<FirebaseAuth.AuthStateListener>()
-            val mockUser: FirebaseUser = mockk()
+            val mockUser: FirebaseUser = mockk(relaxed = true)
             val reloadTask: Task<Void> = mockk()
+
+            val emailProviderInfo: UserInfo = mockk {
+                every { providerId } returns EmailAuthProvider.PROVIDER_ID
+            }
+            every { mockUser.providerData } returns listOf(emailProviderInfo)
 
             every { firebaseAuth.currentUser } returns mockUser
             every { mockUser.isEmailVerified } returns false
@@ -773,4 +778,81 @@ class AuthenticationRepositoryTest {
 
         verify(exactly = 0) { mockUser.delete() }
     }
+
+    // --- deleteAccount & deleteAccountWithGoogle ---
+
+    @Test
+    fun `deleteAccount toggles isAccountDeletionInProgress during deletion, signs out, and resets flag`() =
+        runTest {
+            val mockUser: FirebaseUser = mockk()
+            val credential: AuthCredential = mockk()
+            val reauthTask: Task<Void> = mockk()
+            val deleteTask: Task<Void> = mockk()
+            val credentialManager: CredentialManager = mockk(relaxed = true)
+
+            every { firebaseAuth.currentUser } returns mockUser
+            every { mockUser.email } returns "user@example.com"
+            every { mockUser.uid } returns "uid-123"
+            every {
+                EmailAuthProvider.getCredential("user@example.com", "Password1!")
+            } returns credential
+            every { mockUser.reauthenticate(credential) } returns reauthTask
+            coEvery { reauthTask.await() } returns mockk()
+            every { mockUser.delete() } returns deleteTask
+            coEvery { deleteTask.await() } returns mockk()
+            every { CredentialManager.create(appContext) } returns credentialManager
+
+            assertFalse(repository.isAccountDeletionInProgress.value)
+
+            var flagDuringCleanup = false
+            repository.deleteAccount(
+                currentPassword = "Password1!",
+                onBeforeAuthDelete = {
+                    flagDuringCleanup = repository.isAccountDeletionInProgress.value
+                }
+            ).test {
+                assertEquals(AccountSecurityResponse.Loading, awaitItem())
+                assertEquals(AccountSecurityResponse.Success, awaitItem())
+                awaitComplete()
+            }
+
+            assertTrue(flagDuringCleanup)
+            assertFalse(repository.isAccountDeletionInProgress.value)
+            verify(exactly = 1) { firebaseAuth.signOut() }
+        }
+
+    @Test
+    fun `deleteAccount resets isAccountDeletionInProgress and does not signOut when user delete fails`() =
+        runTest {
+            val mockUser: FirebaseUser = mockk()
+            val credential: AuthCredential = mockk()
+            val reauthTask: Task<Void> = mockk()
+            val deleteTask: Task<Void> = mockk()
+
+            every { firebaseAuth.currentUser } returns mockUser
+            every { mockUser.email } returns "user@example.com"
+            every { mockUser.uid } returns "uid-123"
+            every {
+                EmailAuthProvider.getCredential("user@example.com", "Password1!")
+            } returns credential
+            every { mockUser.reauthenticate(credential) } returns reauthTask
+            coEvery { reauthTask.await() } returns mockk()
+            every { mockUser.delete() } returns deleteTask
+            coEvery { deleteTask.await() } throws RuntimeException("Delete failed")
+
+            repository.deleteAccount(
+                currentPassword = "Password1!",
+                onBeforeAuthDelete = {}
+            ).test {
+                assertEquals(AccountSecurityResponse.Loading, awaitItem())
+                assertEquals(
+                    AccountSecurityResponse.Error("Delete failed"),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+
+            assertFalse(repository.isAccountDeletionInProgress.value)
+            verify(exactly = 0) { firebaseAuth.signOut() }
+        }
 }

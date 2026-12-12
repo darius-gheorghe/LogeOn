@@ -62,7 +62,13 @@ class MainScreenInteractor @Inject constructor(
                                 when (profileState) {
                                     is UserProfileState.Loading -> MainScreenResult.Loading
                                     is UserProfileState.Success -> MainScreenResult.LoggedIn
-                                    is UserProfileState.NotFound -> MainScreenResult.OnboardingRequired
+                                    is UserProfileState.NotFound ->
+                                        if (authRepository.isAccountDeletionInProgress.value) {
+                                            MainScreenResult.Loading
+                                        } else {
+                                            MainScreenResult.OnboardingRequired
+                                        }
+
                                     is UserProfileState.Error ->
                                         MainScreenResult.ProfileError(profileState.message)
                                 }

@@ -19,6 +19,7 @@ import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -26,6 +27,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 class MainScreenInteractorTest {
@@ -37,6 +39,11 @@ class MainScreenInteractorTest {
     }
 
     private val interactor = MainScreenInteractor(authRepository, userRepository, navigationManager)
+
+    @Before
+    fun setUp() {
+        every { authRepository.isAccountDeletionInProgress } returns MutableStateFlow(false)
+    }
 
     @Test
     fun `initResults emits NotLoggedIn when AuthStatus is LoggedOut`() = runTest {
@@ -183,5 +190,26 @@ class MainScreenInteractorTest {
             job.cancel()
 
             assertTrue(results.contains(MainScreenResult.NavigateWithRoute("user-profile/user-99")))
+        }
+
+    @Test
+    fun `initResults emits Loading instead of OnboardingRequired when profile is NotFound during account deletion`() =
+        runTest {
+            val deletionFlow = MutableStateFlow(true)
+            val mockUser: FirebaseUser = mockk()
+
+            every { authRepository.isAccountDeletionInProgress } returns deletionFlow
+            every { authRepository.observeAuthState() } returns flowOf(AuthStatus.Verified)
+            every { authRepository.currentUser } returns mockUser
+            every { mockUser.uid } returns "uid-123"
+            every { userRepository.observeUserProfile("uid-123") } returns flowOf(
+                UserProfileState.NotFound
+            )
+            every { navigationManager.navigateCommands } returns MutableSharedFlow(extraBufferCapacity = 2)
+
+            interactor.initResults().test {
+                assertEquals(MainScreenResult.Loading, awaitItem())
+                cancelAndIgnoreRemainingEvents()
+            }
         }
 }

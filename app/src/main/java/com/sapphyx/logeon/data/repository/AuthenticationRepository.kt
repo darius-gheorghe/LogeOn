@@ -27,6 +27,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
@@ -59,9 +62,15 @@ class AuthenticationRepository @Inject constructor(
 
     private val _manualRefreshTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
+    private val _isAccountDeletionInProgress = MutableStateFlow(false)
+    val isAccountDeletionInProgress: StateFlow<Boolean> = _isAccountDeletionInProgress.asStateFlow()
+
     fun observeAuthState(): Flow<AuthStatus> {
         val firebaseAuthFlow = callbackFlow {
-            val listener = FirebaseAuth.AuthStateListener {
+            val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+                if (firebaseAuth.currentUser == null && _isAccountDeletionInProgress.value) {
+                    _isAccountDeletionInProgress.value = false
+                }
                 trySend(getCurrentAuthStatus())
             }
             auth.addAuthStateListener(listener)
@@ -101,6 +110,7 @@ class AuthenticationRepository @Inject constructor(
     }
 
     fun signInWithGoogle(context: Context): Flow<AuthResponse> = flow {
+        _isAccountDeletionInProgress.value = false
         val activity = context.findActivity()
         if (activity == null) {
             emit(AuthResponse.Error(GOOGLE_LOGIN_CONTEXT_ERROR))
@@ -242,14 +252,23 @@ class AuthenticationRepository @Inject constructor(
         val response = try {
             val credential = EmailAuthProvider.getCredential(email, currentPassword)
             user.reauthenticate(credential).await()
+            _isAccountDeletionInProgress.value = true
+            _manualRefreshTrigger.tryEmit(Unit)
             onBeforeAuthDelete(user.uid)
             user.delete().await()
+            signOut()
             AccountSecurityResponse.Success
         } catch (e: CancellationException) {
+            _isAccountDeletionInProgress.value = false
+            _manualRefreshTrigger.tryEmit(Unit)
             throw e
         } catch (e: Exception) {
+            _isAccountDeletionInProgress.value = false
+            _manualRefreshTrigger.tryEmit(Unit)
             Log.e(LOG_TAG, LOG_DELETE_ACCOUNT_ERROR, e)
             AccountSecurityResponse.Error(e.message ?: DEFAULT_DELETE_ACCOUNT_ERROR)
+        } finally {
+            _isAccountDeletionInProgress.value = false
         }
 
         emit(response)
@@ -279,21 +298,35 @@ class AuthenticationRepository @Inject constructor(
                 AccountSecurityResponse.Error(GOOGLE_LOGIN_DEFAULT_ERROR)
             } else {
                 user.reauthenticate(credential).await()
+                _isAccountDeletionInProgress.value = true
+                _manualRefreshTrigger.tryEmit(Unit)
                 onBeforeAuthDelete(user.uid)
                 user.delete().await()
+                signOut()
                 AccountSecurityResponse.Success
             }
         } catch (e: CancellationException) {
+            _isAccountDeletionInProgress.value = false
+            _manualRefreshTrigger.tryEmit(Unit)
             throw e
         } catch (e: GetCredentialCancellationException) {
+            _isAccountDeletionInProgress.value = false
+            _manualRefreshTrigger.tryEmit(Unit)
             Log.e(LOG_TAG, LOG_CREDENTIAL_CANCELLATION_EXCEPTION_MESSAGE, e)
             AccountSecurityResponse.Cancelled
         } catch (e: GoogleIdTokenParsingException) {
+            _isAccountDeletionInProgress.value = false
+            _manualRefreshTrigger.tryEmit(Unit)
             AccountSecurityResponse.Error(e.message ?: GOOGLE_LOGIN_DEFAULT_ERROR)
         } catch (e: Exception) {
+            _isAccountDeletionInProgress.value = false
+            _manualRefreshTrigger.tryEmit(Unit)
             Log.e(LOG_TAG, LOG_DELETE_ACCOUNT_ERROR, e)
             AccountSecurityResponse.Error(e.message ?: DEFAULT_DELETE_ACCOUNT_ERROR)
+        } finally {
+            _isAccountDeletionInProgress.value = false
         }
+
         emit(response)
     }
 
@@ -337,10 +370,18 @@ class AuthenticationRepository @Inject constructor(
         }
     }
 
-    private fun getCurrentAuthStatus(): AuthStatus = when (currentUser?.isEmailVerified) {
-        null -> AuthStatus.LoggedOut
-        false -> AuthStatus.UnverifiedEmail
-        true -> AuthStatus.Verified
+    private fun getCurrentAuthStatus(): AuthStatus {
+        val user = auth.currentUser ?: return AuthStatus.LoggedOut
+        val isEmailPasswordOnly = user.providerData.any {
+            it.providerId == EmailAuthProvider.PROVIDER_ID
+        } && user.providerData.none {
+            it.providerId != EmailAuthProvider.PROVIDER_ID && it.providerId != FIREBASE_NAME_STRING
+        }
+        return if (isEmailPasswordOnly && !user.isEmailVerified) {
+            AuthStatus.UnverifiedEmail
+        } else {
+            AuthStatus.Verified
+        }
     }
 
     private fun executeAuthAction(
@@ -350,6 +391,7 @@ class AuthenticationRepository @Inject constructor(
         validatePassword: (String) -> PasswordValidationResult,
         authCall: suspend (trimmedEmail: String) -> Unit
     ): Flow<AuthResponse> = flow {
+        _isAccountDeletionInProgress.value = false
         val trimmedEmail = email.trim()
         val emailResult = emailValidator(trimmedEmail)
         if (emailResult != EmailValidationResult.CORRECT) {
@@ -409,6 +451,7 @@ class AuthenticationRepository @Inject constructor(
         const val DEFAULT_DELETE_ACCOUNT_ERROR = "Failed to delete account"
         const val LOG_CHANGE_PASSWORD_ERROR = "Error changing password"
         const val LOG_DELETE_ACCOUNT_ERROR = "Error deleting account"
+        const val FIREBASE_NAME_STRING = "firebase"
     }
 }
 
