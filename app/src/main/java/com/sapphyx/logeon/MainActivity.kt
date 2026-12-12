@@ -10,10 +10,12 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.sapphyx.logeon.data.repository.AppThemeMode
 import com.sapphyx.logeon.data.repository.ThemeRepository
 import com.sapphyx.logeon.ui.composable.mainScreen.MainScreen
 import com.sapphyx.logeon.ui.theme.LogeOnTheme
+import com.sapphyx.logeon.viewModelImpl.main.MainScreenState
 import com.sapphyx.logeon.viewModelImpl.main.MainScreenViewModel
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -27,7 +29,12 @@ class MainActivity : ComponentActivity() {
     private val viewModel: MainScreenViewModel by viewModels<MainScreenViewModel>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
+
+        splashScreen.setKeepOnScreenCondition {
+            viewModel.uiState.value is MainScreenState.Loading
+        }
 
         setContent {
             val themeMode by themeRepository.themeMode.collectAsState()
