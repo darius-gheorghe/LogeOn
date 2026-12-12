@@ -72,7 +72,7 @@ class AddScreenViewModel @Inject constructor(
         )
 
         is AddScreenResult.ShortPublished -> {
-            navigationManager.navigate(LogeOnDestinations.Profile)
+            navigationManager.navigateTab(LogeOnDestinations.Profile)
             AddScreenState()
         }
 

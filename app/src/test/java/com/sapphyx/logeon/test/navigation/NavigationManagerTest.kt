@@ -1,5 +1,6 @@
 package com.sapphyx.logeon.test.navigation
 
+import app.cash.turbine.test
 import com.sapphyx.logeon.navigation.LogeOnDestinations
 import com.sapphyx.logeon.navigation.NavigationCommands
 import com.sapphyx.logeon.navigation.NavigationManager
@@ -60,5 +61,18 @@ class NavigationManagerTest {
         job.join()
 
         assertEquals(NavigationCommands.PopBackCommand, emitted)
+    }
+
+    @Test
+    fun `navigateTab emits NavigateTabCommand with destination`() = runTest {
+        val manager = NavigationManager()
+        manager.navigateCommands.test {
+            manager.navigateTab(LogeOnDestinations.Profile)
+            assertEquals(
+                NavigationCommands.NavigateTabCommand(LogeOnDestinations.Profile),
+                awaitItem()
+            )
+            cancelAndIgnoreRemainingEvents()
+        }
     }
 }

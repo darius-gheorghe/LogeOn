@@ -16,6 +16,10 @@ class NavigationManager {
         _commands.tryEmit(NavigationCommands.NavigateRouteCommand(destination.buildRoute()))
     }
 
+    fun navigateTab(directions: LogeOnDestinations) {
+        _commands.tryEmit(NavigationCommands.NavigateTabCommand(directions))
+    }
+
     fun navigateBack() {
         val popBackCommand = NavigationCommands.PopBackCommand
         _commands.tryEmit(popBackCommand)
@@ -24,6 +28,7 @@ class NavigationManager {
 
 sealed interface NavigationCommands {
     data class NavigateCommand(val destination: LogeOnDestinations) : NavigationCommands
+    data class NavigateTabCommand(val destination: LogeOnDestinations) : NavigationCommands
     data class NavigateRouteCommand(val route: String) : NavigationCommands
     data object PopBackCommand : NavigationCommands
 }

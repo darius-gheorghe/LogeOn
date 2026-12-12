@@ -271,4 +271,23 @@ class MainScreenInteractorTest {
                 cancelAndIgnoreRemainingEvents()
             }
         }
+
+    @Test
+    fun `initResults maps NavigateTabCommand to NavigateWithNavBar`() = runTest {
+        val commandsFlow = MutableSharedFlow<NavigationCommands>(extraBufferCapacity = 2)
+        every { authRepository.observeAuthState() } returns flowOf(AuthStatus.LoggedOut)
+        every { navigationManager.navigateCommands } returns commandsFlow
+
+        interactor.initResults().test {
+            assertEquals(MainScreenResult.NotLoggedIn, awaitItem())
+
+            commandsFlow.emit(NavigationCommands.NavigateTabCommand(LogeOnDestinations.Profile))
+            assertEquals(
+                MainScreenResult.NavigateWithNavBar(LogeOnDestinations.Profile.route),
+                awaitItem()
+            )
+
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
 }

@@ -100,6 +100,9 @@ class MainScreenInteractor @Inject constructor(
 
                 is NavigationCommands.PopBackCommand ->
                     MainScreenResult.PopBack
+
+                is NavigationCommands.NavigateTabCommand ->
+                    MainScreenResult.NavigateWithNavBar(command.destination.route)
             }
         }
 }

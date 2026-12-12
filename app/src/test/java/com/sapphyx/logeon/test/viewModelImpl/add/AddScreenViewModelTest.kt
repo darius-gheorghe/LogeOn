@@ -189,6 +189,6 @@ class AddScreenViewModelTest {
                 assertFalse(resetState.isBusy)
             }
 
-            verify(exactly = 1) { navigationManager.navigate(LogeOnDestinations.Profile) }
+            verify(exactly = 1) { navigationManager.navigateTab(LogeOnDestinations.Profile) }
         }
 }
