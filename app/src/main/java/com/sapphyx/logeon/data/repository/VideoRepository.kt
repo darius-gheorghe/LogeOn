@@ -96,7 +96,6 @@ class VideoRepository @OptIn(UnstableApi::class)
 
                 val registration = firestore.collection(SHORTS_COLLECTION)
                     .whereEqualTo(FIELD_AUTHOR_UID, uid)
-                    .orderBy(FIELD_CREATED_AT, Query.Direction.DESCENDING)
                     .addSnapshotListener { snapshot, error ->
                         if (error != null) {
                             Log.e(LOG_TAG, LOG_OBSERVE_SHORTS_ERROR, error)
@@ -106,6 +105,7 @@ class VideoRepository @OptIn(UnstableApi::class)
 
                         val shortVideos = snapshot?.documents
                             ?.mapNotNull { it.toObject(ShortVideo::class.java) }
+                            ?.sortedByDescending { it.createdAt }
                             .orEmpty()
                         trySend(UserShortsState.Success(shortVideos))
                     }

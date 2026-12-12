@@ -269,42 +269,45 @@ class VideoRepositoryTest {
         }
 
     @Test
-    fun `observeUserShorts emits Loading, Success, Error, and reuses SharedFlow listener`() =
+    fun `observeUserShorts emits Loading, Success sorted newest first, Error, and reuses SharedFlow listener`() =
         runTest(testDispatcher) {
             val collection: CollectionReference = mockk()
             val whereQuery: Query = mockk()
-            val orderedQuery: Query = mockk()
             val registration: ListenerRegistration = mockk(relaxed = true)
             val listenerSlot = slot<EventListener<QuerySnapshot>>()
             every { firestore.collection("shorts") } returns collection
             every { collection.whereEqualTo("authorUid", "uid-1") } returns whereQuery
-            every {
-                whereQuery.orderBy(
-                    "createdAt",
-                    Query.Direction.DESCENDING
-                )
-            } returns orderedQuery
-            every { orderedQuery.addSnapshotListener(capture(listenerSlot)) } returns registration
+            every { whereQuery.addSnapshotListener(capture(listenerSlot)) } returns registration
+
             repository.observeUserShorts("uid-1").test {
                 assertEquals(UserShortsState.Loading, awaitItem())
-                val docSnap: DocumentSnapshot = mockk {
+                val olderDoc: DocumentSnapshot = mockk {
                     every { toObject(ShortVideo::class.java) } returns ShortVideo(
-                        shortId = "s1",
-                        authorUid = "uid-1"
+                        shortId = "s-old",
+                        authorUid = "uid-1",
+                        createdAt = 100L
+                    )
+                }
+                val newerDoc: DocumentSnapshot = mockk {
+                    every { toObject(ShortVideo::class.java) } returns ShortVideo(
+                        shortId = "s-new",
+                        authorUid = "uid-1",
+                        createdAt = 300L
                     )
                 }
                 val querySnap: QuerySnapshot = mockk {
-                    every { documents } returns listOf(docSnap)
+                    every { documents } returns listOf(olderDoc, newerDoc)
                 }
                 listenerSlot.captured.onEvent(querySnap, null)
                 val success = awaitItem() as UserShortsState.Success
-                assertEquals(1, success.shortVideos.size)
-                assertEquals("s1", success.shortVideos.first().shortId)
+                assertEquals(listOf("s-new", "s-old"), success.shortVideos.map { it.shortId })
+
                 // Second collector receives replayed Success immediately with 0 extra listeners
                 repository.observeUserShorts("uid-1").test {
                     assertEquals(success, awaitItem())
                     cancelAndIgnoreRemainingEvents()
                 }
+
                 val firestoreError: FirebaseFirestoreException = mockk {
                     every { message } returns "Permission denied"
                 }
@@ -313,7 +316,8 @@ class VideoRepositoryTest {
                 assertEquals("Permission denied", error.message)
                 cancelAndIgnoreRemainingEvents()
             }
-            verify(exactly = 1) { orderedQuery.addSnapshotListener(any()) }
+
+            verify(exactly = 1) { whereQuery.addSnapshotListener(any()) }
             externalScope.advanceTimeBy(5_001L.milliseconds)
             verify(exactly = 1) { registration.remove() }
         }
@@ -343,7 +347,6 @@ class VideoRepositoryTest {
         runTest(testDispatcher) {
             val collection: CollectionReference = mockk()
             val whereQuery: Query = mockk()
-            val orderedQuery: Query = mockk()
             val registration: ListenerRegistration = mockk(relaxed = true)
             val listenerSlot = slot<EventListener<QuerySnapshot>>()
             val doc1: DocumentReference = mockk()
@@ -358,32 +361,29 @@ class VideoRepositoryTest {
             val fileRef: StorageReference = mockk()
             every { firestore.collection("shorts") } returns collection
             every { collection.whereEqualTo("authorUid", "uid-1") } returns whereQuery
-            every {
-                whereQuery.orderBy(
-                    "createdAt",
-                    Query.Direction.DESCENDING
-                )
-            } returns orderedQuery
-            every { orderedQuery.addSnapshotListener(capture(listenerSlot)) } returns registration
+            every { whereQuery.addSnapshotListener(capture(listenerSlot)) } returns registration
             every { whereQuery.get() } returns Tasks.forResult(querySnapshot)
             every { doc1.delete() } returns Tasks.forResult(null)
             every { storage.reference } returns rootRef
             every { rootRef.child("shorts/uid-1/s1.mp4") } returns fileRef
             every { fileRef.delete() } returns Tasks.forResult(null)
+
             // Prime userShortsFlowCache
             repository.observeUserShorts("uid-1").test {
                 assertEquals(UserShortsState.Loading, awaitItem())
                 cancelAndIgnoreRemainingEvents()
             }
+
             repository.deleteAllUserShorts("uid-1")
             verify(exactly = 1) { doc1.delete() }
             verify(exactly = 1) { fileRef.delete() }
+
             // Re-observing after deleteAllUserShorts opens a fresh listener
             repository.observeUserShorts("uid-1").test {
                 assertEquals(UserShortsState.Loading, awaitItem())
                 cancelAndIgnoreRemainingEvents()
             }
-            verify(exactly = 2) { orderedQuery.addSnapshotListener(any()) }
+            verify(exactly = 2) { whereQuery.addSnapshotListener(any()) }
         }
 
     @Test
@@ -471,23 +471,18 @@ class VideoRepositoryTest {
         runTest(testDispatcher) {
             val collection: CollectionReference = mockk()
             val whereQuery: Query = mockk()
-            val orderedQuery: Query = mockk()
             val registration: ListenerRegistration = mockk(relaxed = true)
             val listenerSlot = slot<EventListener<QuerySnapshot>>()
             every { firestore.collection("shorts") } returns collection
             every { collection.whereEqualTo("authorUid", "uid-1") } returns whereQuery
-            every {
-                whereQuery.orderBy(
-                    "createdAt",
-                    Query.Direction.DESCENDING
-                )
-            } returns orderedQuery
-            every { orderedQuery.addSnapshotListener(capture(listenerSlot)) } returns registration
+            every { whereQuery.addSnapshotListener(capture(listenerSlot)) } returns registration
+
             repository.observeUserShorts("uid-1").test {
                 assertEquals(UserShortsState.Loading, awaitItem())
                 listenerSlot.captured.onEvent(null, null)
                 val emptySuccess = awaitItem() as UserShortsState.Success
                 assertTrue(emptySuccess.shortVideos.isEmpty())
+
                 val nullMsgError: FirebaseFirestoreException = mockk {
                     every { message } returns null
                 }
