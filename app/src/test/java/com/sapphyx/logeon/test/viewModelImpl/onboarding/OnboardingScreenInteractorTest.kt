@@ -21,7 +21,7 @@ import org.junit.Test
 class OnboardingScreenInteractorTest {
 
     private val authRepository: AuthenticationRepository = mockk(relaxed = true)
-    private val userRepository: UserRepository = mockk()
+    private val userRepository: UserRepository = mockk(relaxed = true)
     private val interactor = OnboardingScreenInteractor(authRepository, userRepository)
 
     @Test
@@ -41,7 +41,10 @@ class OnboardingScreenInteractorTest {
             interactor.actionToResult(OnboardingScreenAction.UsernameChanged("Alex_1")).test {
                 assertEquals(OnboardingScreenResult.UsernameUpdated("alex_1"), awaitItem())
                 assertEquals(
-                    OnboardingScreenResult.UsernameChecked("alex_1", UsernameValidationResult.CORRECT),
+                    OnboardingScreenResult.UsernameChecked(
+                        "alex_1",
+                        UsernameValidationResult.CORRECT
+                    ),
                     awaitItem()
                 )
                 awaitComplete()
@@ -132,6 +135,7 @@ class OnboardingScreenInteractorTest {
             awaitComplete()
         }
 
+        verify(exactly = 1) { userRepository.clearUserCaches() }
         verify(exactly = 1) { authRepository.signOut() }
     }
 }

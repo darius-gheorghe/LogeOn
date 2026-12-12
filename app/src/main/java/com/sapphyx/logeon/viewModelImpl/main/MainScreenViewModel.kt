@@ -9,7 +9,11 @@ import javax.inject.Inject
 class MainScreenViewModel @Inject constructor(interactor: MainScreenInteractor) :
     BaseViewModel<MainScreenState, MainScreenAction, MainScreenEffect, MainScreenResult>(
         interactor = interactor,
-        initialUiState = MainScreenState.Loading
+        initialUiState = if (interactor.isUserLoggedIn()) {
+            MainScreenState.NotLoggedIn
+        } else {
+            MainScreenState.Loading
+        }
     ) {
 
     override suspend fun handleResult(
@@ -17,7 +21,13 @@ class MainScreenViewModel @Inject constructor(interactor: MainScreenInteractor) 
         result: MainScreenResult
     ): MainScreenState {
         return when (result) {
-            is MainScreenResult.Loading -> MainScreenState.Loading
+            is MainScreenResult.Loading -> {
+                if (previousState is MainScreenState.Loading || previousState is MainScreenState.Error) {
+                    MainScreenState.Loading
+                } else {
+                    previousState
+                }
+            }
 
             is MainScreenResult.LoggedIn -> {
                 if (previousState !is MainScreenState.Loading &&

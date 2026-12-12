@@ -32,6 +32,7 @@ class MainScreenViewModelTest {
             val resultsFlow = MutableSharedFlow<MainScreenResult>(extraBufferCapacity = 4)
             val interactor: MainScreenInteractor = mockk {
                 every { initResults() } returns resultsFlow
+                every { isUserLoggedIn() } returns false
             }
 
             val viewModel = MainScreenViewModel(interactor)
@@ -54,6 +55,7 @@ class MainScreenViewModelTest {
         val resultsFlow = MutableSharedFlow<MainScreenResult>(extraBufferCapacity = 8)
         val interactor: MainScreenInteractor = mockk {
             every { initResults() } returns resultsFlow
+            every { isUserLoggedIn() } returns false
         }
 
         val viewModel = MainScreenViewModel(interactor)
@@ -104,6 +106,7 @@ class MainScreenViewModelTest {
             val resultsFlow = MutableSharedFlow<MainScreenResult>(extraBufferCapacity = 4)
             val interactor: MainScreenInteractor = mockk {
                 every { initResults() } returns resultsFlow
+                every { isUserLoggedIn() } returns false
             }
 
             val viewModel = MainScreenViewModel(interactor)
@@ -128,6 +131,7 @@ class MainScreenViewModelTest {
         val resultsFlow = MutableSharedFlow<MainScreenResult>(extraBufferCapacity = 4)
         val interactor: MainScreenInteractor = mockk {
             every { initResults() } returns resultsFlow
+            every { isUserLoggedIn() } returns false
             every {
                 actionToResult(MainScreenAction.BottomBarClick(LogeOnDestinations.Profile.route))
             } returns flowOf(MainScreenResult.NavigateWithNavBar(LogeOnDestinations.Profile.route))
@@ -162,6 +166,7 @@ class MainScreenViewModelTest {
             val resultsFlow = MutableSharedFlow<MainScreenResult>(extraBufferCapacity = 4)
             val interactor: MainScreenInteractor = mockk {
                 every { initResults() } returns resultsFlow
+                every { isUserLoggedIn() } returns false
             }
             val viewModel = MainScreenViewModel(interactor)
             val effects = mutableListOf<MainScreenEffect>()
@@ -179,4 +184,47 @@ class MainScreenViewModelTest {
                 effects
             )
         }
+
+    @Test
+    fun `Loading result keeps previousState when user is already on an active screen`() = runTest {
+        val interactor: MainScreenInteractor = mockk {
+            every { isUserLoggedIn() } returns true
+        }
+        val resultsFlow = MutableSharedFlow<MainScreenResult>()
+        every { interactor.initResults() } returns resultsFlow
+
+        val viewModel = MainScreenViewModel(interactor)
+
+        viewModel.uiState.test {
+            assertEquals(MainScreenState.NotLoggedIn, awaitItem())
+
+            resultsFlow.emit(MainScreenResult.Loading)
+            expectNoEvents()
+
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `Loading result transitions to Loading when previousState is Error`() = runTest {
+        val interactor: MainScreenInteractor = mockk {
+            every { isUserLoggedIn() } returns false
+        }
+        val resultsFlow = MutableSharedFlow<MainScreenResult>()
+        every { interactor.initResults() } returns resultsFlow
+
+        val viewModel = MainScreenViewModel(interactor)
+
+        viewModel.uiState.test {
+            assertEquals(MainScreenState.Loading, awaitItem())
+
+            resultsFlow.emit(MainScreenResult.ProfileError("Network error"))
+            assertEquals(MainScreenState.Error("Network error"), awaitItem())
+
+            resultsFlow.emit(MainScreenResult.Loading)
+            assertEquals(MainScreenState.Loading, awaitItem())
+
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
 }

@@ -62,6 +62,7 @@ class OnboardingScreenInteractor @Inject constructor(
             }
 
             is OnboardingScreenAction.SignOutClick -> {
+                userRepository.clearUserCaches()
                 authRepository.signOut()
                 flowOf(OnboardingScreenResult.SignedOut)
             }

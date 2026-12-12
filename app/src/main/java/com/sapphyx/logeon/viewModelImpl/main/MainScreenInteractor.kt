@@ -47,6 +47,8 @@ class MainScreenInteractor @Inject constructor(
             }
         }
 
+    fun isUserLoggedIn() = authRepository.currentUser == null
+
     private fun observeSessionStatus(): Flow<MainScreenResult> =
         retryTrigger.onStart { emit(Unit) }.flatMapLatest {
             authRepository.observeAuthState().flatMapLatest { authStatus ->

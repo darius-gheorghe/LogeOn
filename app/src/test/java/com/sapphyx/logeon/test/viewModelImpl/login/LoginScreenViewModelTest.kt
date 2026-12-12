@@ -74,10 +74,30 @@ class LoginScreenViewModelTest {
     }
 
     @Test
-    fun `Loading transitions to Success and resets isLoading`() = runTest {
+    fun `Loading transitions to Success and keeps isLoading true while awaiting navigation`() =
+        runTest {
+            every {
+                interactor.actionToResult(LoginScreenAction.LoginClick("a@b.com", "123"))
+            } returns flowOf(LoginScreenResult.Loading, LoginScreenResult.Success)
+
+            val viewModel = LoginScreenViewModel(navigationManager, interactor)
+
+            viewModel.uiState.test {
+                assertFalse(awaitItem().isLoading)
+
+                viewModel.processUiAction(LoginScreenAction.LoginClick("a@b.com", "123"))
+                assertTrue(awaitItem().isLoading)
+                expectNoEvents()
+
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
+
+    @Test
+    fun `Loading transitions to Cancelled and resets isLoading`() = runTest {
         every {
             interactor.actionToResult(LoginScreenAction.LoginClick("a@b.com", "123"))
-        } returns flowOf(LoginScreenResult.Loading, LoginScreenResult.Success)
+        } returns flowOf(LoginScreenResult.Loading, LoginScreenResult.Cancelled)
 
         val viewModel = LoginScreenViewModel(navigationManager, interactor)
 
@@ -87,6 +107,8 @@ class LoginScreenViewModelTest {
             viewModel.processUiAction(LoginScreenAction.LoginClick("a@b.com", "123"))
             assertTrue(awaitItem().isLoading)
             assertFalse(awaitItem().isLoading)
+
+            cancelAndIgnoreRemainingEvents()
         }
     }
 

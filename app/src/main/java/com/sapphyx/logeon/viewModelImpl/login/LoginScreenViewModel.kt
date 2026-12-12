@@ -42,7 +42,10 @@ class LoginScreenViewModel @Inject constructor(
                 generalError = null
             )
 
-            is LoginScreenResult.Success,
+            is LoginScreenResult.Success -> previousState.copy(
+                isLoading = true
+            )
+
             is LoginScreenResult.Cancelled -> previousState.copy(
                 isLoading = false
             )

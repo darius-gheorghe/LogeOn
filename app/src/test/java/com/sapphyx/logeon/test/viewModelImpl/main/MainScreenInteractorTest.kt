@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -205,11 +206,27 @@ class MainScreenInteractorTest {
             every { userRepository.observeUserProfile("uid-123") } returns flowOf(
                 UserProfileState.NotFound
             )
-            every { navigationManager.navigateCommands } returns MutableSharedFlow(extraBufferCapacity = 2)
+            every { navigationManager.navigateCommands } returns MutableSharedFlow(
+                extraBufferCapacity = 2
+            )
 
             interactor.initResults().test {
                 assertEquals(MainScreenResult.Loading, awaitItem())
                 cancelAndIgnoreRemainingEvents()
             }
         }
+
+    @Test
+    fun `isUserLoggedOut returns true when currentUser is null`() {
+        every { authRepository.currentUser } returns null
+
+        assertTrue(interactor.isUserLoggedIn())
+    }
+
+    @Test
+    fun `isUserLoggedOut returns false when currentUser is non-null`() {
+        every { authRepository.currentUser } returns mockk()
+
+        assertFalse(interactor.isUserLoggedIn())
+    }
 }
