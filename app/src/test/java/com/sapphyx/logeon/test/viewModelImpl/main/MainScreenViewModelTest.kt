@@ -13,6 +13,7 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -32,7 +33,8 @@ class MainScreenViewModelTest {
             val resultsFlow = MutableSharedFlow<MainScreenResult>(extraBufferCapacity = 4)
             val interactor: MainScreenInteractor = mockk {
                 every { initResults() } returns resultsFlow
-                every { isUserLoggedIn() } returns false
+                every { isUserNotLoggedIn() } returns false
+                every { isUserOnboardedLocally() } returns false
             }
 
             val viewModel = MainScreenViewModel(interactor)
@@ -55,7 +57,8 @@ class MainScreenViewModelTest {
         val resultsFlow = MutableSharedFlow<MainScreenResult>(extraBufferCapacity = 8)
         val interactor: MainScreenInteractor = mockk {
             every { initResults() } returns resultsFlow
-            every { isUserLoggedIn() } returns false
+            every { isUserNotLoggedIn() } returns false
+            every { isUserOnboardedLocally() } returns false
         }
 
         val viewModel = MainScreenViewModel(interactor)
@@ -106,7 +109,8 @@ class MainScreenViewModelTest {
             val resultsFlow = MutableSharedFlow<MainScreenResult>(extraBufferCapacity = 4)
             val interactor: MainScreenInteractor = mockk {
                 every { initResults() } returns resultsFlow
-                every { isUserLoggedIn() } returns false
+                every { isUserNotLoggedIn() } returns false
+                every { isUserOnboardedLocally() } returns false
             }
 
             val viewModel = MainScreenViewModel(interactor)
@@ -131,7 +135,8 @@ class MainScreenViewModelTest {
         val resultsFlow = MutableSharedFlow<MainScreenResult>(extraBufferCapacity = 4)
         val interactor: MainScreenInteractor = mockk {
             every { initResults() } returns resultsFlow
-            every { isUserLoggedIn() } returns false
+            every { isUserNotLoggedIn() } returns false
+            every { isUserOnboardedLocally() } returns false
             every {
                 actionToResult(MainScreenAction.BottomBarClick(LogeOnDestinations.Profile.route))
             } returns flowOf(MainScreenResult.NavigateWithNavBar(LogeOnDestinations.Profile.route))
@@ -166,7 +171,8 @@ class MainScreenViewModelTest {
             val resultsFlow = MutableSharedFlow<MainScreenResult>(extraBufferCapacity = 4)
             val interactor: MainScreenInteractor = mockk {
                 every { initResults() } returns resultsFlow
-                every { isUserLoggedIn() } returns false
+                every { isUserNotLoggedIn() } returns false
+                every { isUserOnboardedLocally() } returns false
             }
             val viewModel = MainScreenViewModel(interactor)
             val effects = mutableListOf<MainScreenEffect>()
@@ -188,7 +194,7 @@ class MainScreenViewModelTest {
     @Test
     fun `Loading result keeps previousState when user is already on an active screen`() = runTest {
         val interactor: MainScreenInteractor = mockk {
-            every { isUserLoggedIn() } returns true
+            every { isUserNotLoggedIn() } returns true
         }
         val resultsFlow = MutableSharedFlow<MainScreenResult>()
         every { interactor.initResults() } returns resultsFlow
@@ -208,7 +214,8 @@ class MainScreenViewModelTest {
     @Test
     fun `Loading result transitions to Loading when previousState is Error`() = runTest {
         val interactor: MainScreenInteractor = mockk {
-            every { isUserLoggedIn() } returns false
+            every { isUserNotLoggedIn() } returns false
+            every { isUserOnboardedLocally() } returns false
         }
         val resultsFlow = MutableSharedFlow<MainScreenResult>()
         every { interactor.initResults() } returns resultsFlow
@@ -226,5 +233,17 @@ class MainScreenViewModelTest {
 
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    @Test
+    fun `initialUiState is LoggedIn when user is signed in and onboarded locally`() = runTest {
+        val interactor: MainScreenInteractor = mockk(relaxed = true)
+        every { interactor.isUserNotLoggedIn() } returns false
+        every { interactor.isUserOnboardedLocally() } returns true
+        every { interactor.initResults() } returns emptyFlow()
+
+        val viewModel = MainScreenViewModel(interactor)
+
+        assertEquals(MainScreenState.LoggedIn, viewModel.uiState.value)
     }
 }

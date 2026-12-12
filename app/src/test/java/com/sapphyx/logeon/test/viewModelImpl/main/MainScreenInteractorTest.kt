@@ -44,6 +44,7 @@ class MainScreenInteractorTest {
     @Before
     fun setUp() {
         every { authRepository.isAccountDeletionInProgress } returns MutableStateFlow(false)
+        every { userRepository.isOnboardingCompletedLocally(any()) } returns false
     }
 
     @Test
@@ -220,13 +221,54 @@ class MainScreenInteractorTest {
     fun `isUserLoggedOut returns true when currentUser is null`() {
         every { authRepository.currentUser } returns null
 
-        assertTrue(interactor.isUserLoggedIn())
+        assertTrue(interactor.isUserNotLoggedIn())
     }
 
     @Test
     fun `isUserLoggedOut returns false when currentUser is non-null`() {
         every { authRepository.currentUser } returns mockk()
 
-        assertFalse(interactor.isUserLoggedIn())
+        assertFalse(interactor.isUserNotLoggedIn())
     }
+
+    @Test
+    fun `isUserOnboardedLocally returns true when currentUser exists and onboarding is cached locally`() {
+        val mockUser: FirebaseUser = mockk {
+            every { uid } returns "uid-123"
+        }
+        every { authRepository.currentUser } returns mockUser
+        every { userRepository.isOnboardingCompletedLocally("uid-123") } returns true
+
+        assertTrue(interactor.isUserOnboardedLocally())
+    }
+
+    @Test
+    fun `isUserOnboardedLocally returns false when currentUser is null or onboarding is not cached`() {
+        every { authRepository.currentUser } returns null
+        assertFalse(interactor.isUserOnboardedLocally())
+
+        val mockUser: FirebaseUser = mockk {
+            every { uid } returns "uid-123"
+        }
+        every { authRepository.currentUser } returns mockUser
+        every { userRepository.isOnboardingCompletedLocally("uid-123") } returns false
+        assertFalse(interactor.isUserOnboardedLocally())
+    }
+
+    @Test
+    fun `initResults emits LoggedIn immediately via onStart when onboarding is completed locally`() =
+        runTest {
+            val mockUser: FirebaseUser = mockk {
+                every { uid } returns "uid-123"
+            }
+            every { authRepository.observeAuthState() } returns flowOf(AuthStatus.Verified)
+            every { authRepository.currentUser } returns mockUser
+            every { userRepository.isOnboardingCompletedLocally("uid-123") } returns true
+            every { userRepository.observeUserProfile("uid-123") } returns emptyFlow()
+
+            interactor.initResults().test {
+                assertEquals(MainScreenResult.LoggedIn, awaitItem())
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
 }

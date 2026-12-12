@@ -47,7 +47,11 @@ class MainScreenInteractor @Inject constructor(
             }
         }
 
-    fun isUserLoggedIn() = authRepository.currentUser == null
+    fun isUserNotLoggedIn() = authRepository.currentUser == null
+
+    fun isUserOnboardedLocally() = authRepository.currentUser?.uid?.let {
+        userRepository.isOnboardingCompletedLocally(it)
+    } == true
 
     private fun observeSessionStatus(): Flow<MainScreenResult> =
         retryTrigger.onStart { emit(Unit) }.flatMapLatest {
@@ -73,6 +77,10 @@ class MainScreenInteractor @Inject constructor(
 
                                     is UserProfileState.Error ->
                                         MainScreenResult.ProfileError(profileState.message)
+                                }
+                            }.onStart {
+                                if (userRepository.isOnboardingCompletedLocally(uid)) {
+                                    emit(MainScreenResult.LoggedIn)
                                 }
                             }
                         }

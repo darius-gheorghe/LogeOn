@@ -9,10 +9,10 @@ import javax.inject.Inject
 class MainScreenViewModel @Inject constructor(interactor: MainScreenInteractor) :
     BaseViewModel<MainScreenState, MainScreenAction, MainScreenEffect, MainScreenResult>(
         interactor = interactor,
-        initialUiState = if (interactor.isUserLoggedIn()) {
-            MainScreenState.NotLoggedIn
-        } else {
-            MainScreenState.Loading
+        initialUiState = when {
+            interactor.isUserNotLoggedIn() -> MainScreenState.NotLoggedIn
+            interactor.isUserOnboardedLocally() -> MainScreenState.LoggedIn
+            else -> MainScreenState.Loading
         }
     ) {
 

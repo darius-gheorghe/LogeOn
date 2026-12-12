@@ -32,6 +32,7 @@ import java.io.ByteArrayOutputStream
 import java.util.Collections
 import javax.inject.Inject
 import javax.inject.Singleton
+import androidx.core.content.edit
 
 @Singleton
 class UserRepository @Inject constructor(
@@ -80,6 +81,13 @@ class UserRepository @Inject constructor(
             }
         )
 
+    private val onboardingPrefs by lazy {
+        context.getSharedPreferences(ONBOARDING_PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    fun isOnboardingCompletedLocally(uid: String): Boolean =
+        onboardingPrefs.getBoolean("$ONBOARDED_KEY_PREFIX$uid", false)
+
     fun getCachedUserProfile(uid: String): UserProfile? {
         val fromReplay =
             (profileFlowCache[uid]?.replayCache?.firstOrNull() as? UserProfileState.Success)?.profile
@@ -121,9 +129,11 @@ class UserRepository @Inject constructor(
                     val profile = snapshot?.toObject(UserProfile::class.java)
                     if (profile != null && profile.onboardingCompleted) {
                         profileSnapshotCache[uid] = profile
+                        setOnboardingCompletedLocally(uid, true)
                         trySend(UserProfileState.Success(profile))
                     } else {
                         profileSnapshotCache.remove(uid)
+                        setOnboardingCompletedLocally(uid, false)
                         trySend(UserProfileState.NotFound)
                     }
                 }
@@ -218,6 +228,7 @@ class UserRepository @Inject constructor(
                 transaction.set(userDocRef, userProfile)
             }.await()
             profileSnapshotCache[uid] = userProfile
+            setOnboardingCompletedLocally(uid, true)
             searchCache.clear()
             OnboardingResponse.Success
         } catch (e: CancellationException) {
@@ -359,6 +370,7 @@ class UserRepository @Inject constructor(
             searchCache.clear()
             profileSnapshotCache.remove(uid)
             profileFlowCache.remove(uid)
+            setOnboardingCompletedLocally(uid, false)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -469,6 +481,14 @@ class UserRepository @Inject constructor(
         return inSampleSize
     }
 
+    private fun setOnboardingCompletedLocally(uid: String, completed: Boolean) {
+        if (completed) {
+            onboardingPrefs.edit { putBoolean("$ONBOARDED_KEY_PREFIX$uid", true) }
+        } else {
+            onboardingPrefs.edit { remove("$ONBOARDED_KEY_PREFIX$uid") }
+        }
+    }
+
     private class UsernameTakenException : Exception()
     private companion object {
         const val LOG_TAG = "UserRepository"
@@ -503,6 +523,8 @@ class UserRepository @Inject constructor(
         const val MAX_PROFILE_SNAPSHOT_CACHE = 100
         const val MAX_SEARCH_CACHE_ENTRIES = 50
         const val SEARCH_CACHE_TTL_MS = 60_000L
+        const val ONBOARDING_PREFS_NAME = "user_onboarding_prefs"
+        const val ONBOARDED_KEY_PREFIX = "onboarded_"
     }
 }
 

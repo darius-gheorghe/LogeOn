@@ -2,6 +2,7 @@ package com.sapphyx.logeon.test.data.repository.user
 
 import android.content.ContentResolver
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.net.Uri
 import app.cash.turbine.test
@@ -38,6 +39,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -51,6 +53,9 @@ import kotlin.time.Duration.Companion.milliseconds
 @RunWith(RobolectricTestRunner::class)
 class UserRepositoryTest {
 
+    private lateinit var onboardingPrefs: SharedPreferences
+    private lateinit var onboardingEditor: SharedPreferences.Editor
+    private val prefsStorage = mutableMapOf<String, Boolean>()
     private lateinit var context: Context
     private lateinit var contentResolver: ContentResolver
     private lateinit var testDispatcher: TestDispatcher
@@ -65,10 +70,12 @@ class UserRepositoryTest {
 
     @Before
     fun setUp() {
+        prefsStorage.clear()
         context = mockk(relaxed = true)
         contentResolver = mockk(relaxed = true)
+        onboardingPrefs = mockk(relaxed = true)
+        onboardingEditor = mockk(relaxed = true)
         testDispatcher = StandardTestDispatcher()
-        externalScope = TestScope(testDispatcher)
         externalScope = TestScope(testDispatcher)
         firestore = mockk(relaxed = true)
         storage = mockk(relaxed = true)
@@ -78,6 +85,20 @@ class UserRepositoryTest {
         storageRootRef = mockk(relaxed = true)
 
         every { context.contentResolver } returns contentResolver
+        every { context.getSharedPreferences(any(), any()) } returns onboardingPrefs
+        every { onboardingPrefs.edit() } returns onboardingEditor
+        every { onboardingPrefs.getBoolean(any(), any()) } answers {
+            prefsStorage[firstArg()] ?: secondArg()
+        }
+        every { onboardingEditor.putBoolean(any(), any()) } answers {
+            prefsStorage[firstArg()] = secondArg()
+            onboardingEditor
+        }
+        every { onboardingEditor.remove(any()) } answers {
+            prefsStorage.remove(firstArg())
+            onboardingEditor
+        }
+
         every { firestore.collection("users") } returns usersCollection
         every { firestore.collection("usernames") } returns usernamesCollection
         every { storage.reference } returns storageRootRef
@@ -1018,4 +1039,67 @@ class UserRepositoryTest {
 
             verify(exactly = 2) { docRefs.getValue("uid-0").addSnapshotListener(any()) }
         }
+
+    @Test
+    fun `isOnboardingCompletedLocally returns false by default and true after completeOnboarding`() =
+        runTest {
+            assertFalse(repository.isOnboardingCompletedLocally("uid-1"))
+
+            val usernameDocRef: DocumentReference = mockk()
+            val userDocRef: DocumentReference = mockk()
+            val transaction: Transaction = mockk(relaxed = true)
+            val availableSnapshot: DocumentSnapshot = mockk { every { exists() } returns false }
+            val functionSlot = slot<Transaction.Function<Any?>>()
+
+            every { usernameValidator("Alex") } returns UsernameValidationResult.CORRECT
+            every { usernamesCollection.document("alex") } returns usernameDocRef
+            every { usersCollection.document("uid-1") } returns userDocRef
+            every { transaction.get(usernameDocRef) } returns availableSnapshot
+            every { firestore.runTransaction(capture(functionSlot)) } answers {
+                functionSlot.captured.apply(transaction)
+                Tasks.forResult(null)
+            }
+
+            repository.completeOnboarding(
+                uid = "uid-1",
+                email = "alex@example.com",
+                username = "Alex",
+                displayName = null,
+                bio = null,
+                dateOfBirthMillis = 961027200000L,
+                country = "Romania"
+            ).test {
+                assertEquals(OnboardingResponse.Loading, awaitItem())
+                assertEquals(OnboardingResponse.Success, awaitItem())
+                awaitComplete()
+            }
+
+            assertTrue(repository.isOnboardingCompletedLocally("uid-1"))
+        }
+
+    @Test
+    fun `deleteUserData clears local onboarding flag`() = runTest {
+        prefsStorage["onboarded_uid-1"] = true
+        assertTrue(repository.isOnboardingCompletedLocally("uid-1"))
+
+        val userDocRef: DocumentReference = mockk()
+        val usernameDocRef: DocumentReference = mockk()
+        val transaction: Transaction = mockk(relaxed = true)
+        val functionSlot = slot<Transaction.Function<Any?>>()
+        every { usersCollection.document("uid-1") } returns userDocRef
+        every { usernamesCollection.document("alex") } returns usernameDocRef
+        every { firestore.runTransaction(capture(functionSlot)) } answers {
+            functionSlot.captured.apply(transaction)
+            Tasks.forResult(null)
+        }
+        val photoRef: StorageReference = mockk()
+        every { storageRootRef.child("profile_photos/uid-1/avatar.jpg") } returns photoRef
+        every { photoRef.delete() } returns Tasks.forResult(null)
+
+        repository.deleteUserData(uid = "uid-1", username = "alex")
+
+        assertFalse(repository.isOnboardingCompletedLocally("uid-1"))
+        verify { onboardingEditor.remove("onboarded_uid-1") }
+        verify { onboardingEditor.apply() }
+    }
 }
