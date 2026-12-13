@@ -70,7 +70,7 @@ class PulseScreenViewModel @Inject constructor(
 
             is PulseScreenResult.NavigateToUser -> {
                 if (result.isCurrentUser) {
-                    navigationManager.navigate(LogeOnDestinations.Profile)
+                    navigationManager.navigateTab(LogeOnDestinations.Profile)
                 } else {
                     navigationManager.navigate(ParameterizedDestination.UserProfile(result.targetUid))
                 }

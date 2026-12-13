@@ -125,7 +125,7 @@ class PulseScreenViewModelTest {
             PulseScreenResult.NavigateToUser(targetUid = "uid-1", isCurrentUser = true)
         )
         assertEquals(initial, afterOwnProfile)
-        verify(exactly = 1) { navigationManager.navigate(LogeOnDestinations.Profile) }
+        verify(exactly = 1) { navigationManager.navigateTab(LogeOnDestinations.Profile) }
 
         val afterOtherProfile = viewModel.handleResult(
             initial,

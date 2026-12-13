@@ -59,7 +59,7 @@ class UserSearchScreenViewModel @Inject constructor(
 
             is UserSearchScreenResult.NavigateToUser -> {
                 if (result.isCurrentUser) {
-                    navigationManager.navigate(LogeOnDestinations.Profile)
+                    navigationManager.navigateTab(LogeOnDestinations.Profile)
                 } else {
                     navigationManager.navigate(ParameterizedDestination.UserProfile(result.targetUid))
                 }

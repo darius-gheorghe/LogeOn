@@ -139,12 +139,15 @@ object MainScreen :
                     }
 
                     is MainScreenEffect.NavigateWithNavBar -> {
-                        navController.navigate(it.route) {
-                            popUpTo(LogeOnDestinations.Home.route) {
-                                saveState = true
+                        val currentRoute = navController.currentBackStackEntry?.destination?.route
+                        if (currentRoute != it.route) {
+                            navController.navigate(it.route) {
+                                popUpTo(LogeOnDestinations.Home.route) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                                restoreState = true
                             }
-                            launchSingleTop = true
-                            restoreState = true
                         }
                     }
 

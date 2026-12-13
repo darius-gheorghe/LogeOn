@@ -106,7 +106,7 @@ class UserSearchScreenViewModelTest {
             UserSearchScreenResult.NavigateToUser(targetUid = "uid-1", isCurrentUser = true)
         )
         assertEquals(initial, afterCurrent)
-        verify(exactly = 1) { navigationManager.navigate(LogeOnDestinations.Profile) }
+        verify(exactly = 1) { navigationManager.navigateTab(LogeOnDestinations.Profile) }
 
         val afterOther = viewModel.handleResult(
             initial,
