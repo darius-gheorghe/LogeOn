@@ -336,7 +336,11 @@ class ProfileScreenInteractor @Inject constructor(
                 ).map { response ->
                     when (response) {
                         is UpdateProfileResponse.Loading -> ProfileScreenResult.Saving
-                        is UpdateProfileResponse.Success -> ProfileScreenResult.SaveSuccess
+                        is UpdateProfileResponse.Success -> {
+                            videoRepository.invalidateFeedCache()
+                            ProfileScreenResult.SaveSuccess
+                        }
+
                         is UpdateProfileResponse.UsernameError ->
                             ProfileScreenResult.SaveUsernameError(response.error)
 

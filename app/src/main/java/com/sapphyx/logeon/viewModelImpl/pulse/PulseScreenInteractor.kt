@@ -96,7 +96,10 @@ class PulseScreenInteractor @Inject constructor(
         }
 
     private fun observeRecommendedFeed(): Flow<PulseScreenResult> =
-        feedRefreshTrigger.onStart { emit(false) }.flatMapLatest { forceRefresh ->
+        merge(
+            feedRefreshTrigger.onStart { emit(false) },
+            videoRepository.feedInvalidated.map { false }
+        ).flatMapLatest { forceRefresh ->
             flow {
                 if (!forceRefresh) {
                     emit(PulseScreenResult.FeedLoading)

@@ -21,6 +21,7 @@ import com.sapphyx.logeon.viewModelImpl.profile.ProfileShortItem
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
+import io.mockk.justRun
 import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -224,6 +225,8 @@ class ProfileScreenInteractorTest {
             UpdateProfileResponse.Success
         )
 
+        justRun { videoRepository.invalidateFeedCache() }
+
         interactor.actionToResult(
             ProfileScreenAction.SaveProfileClick(
                 oldUsername = "alex",
@@ -244,6 +247,8 @@ class ProfileScreenInteractorTest {
             assertEquals(ProfileScreenResult.SaveSuccess, awaitItem())
             awaitComplete()
         }
+
+        verify(exactly = 1) { videoRepository.invalidateFeedCache() }
     }
 
     @Test
@@ -265,6 +270,9 @@ class ProfileScreenInteractorTest {
                     photoUrl = uploadedUrl
                 )
             } returns flowOf(UpdateProfileResponse.Success)
+
+            justRun { videoRepository.invalidateFeedCache() }
+
             interactor.actionToResult(
                 ProfileScreenAction.SaveProfileClick(
                     oldUsername = "alex",
@@ -282,6 +290,7 @@ class ProfileScreenInteractorTest {
                 awaitComplete()
             }
             coVerify(exactly = 1) { userRepository.uploadProfilePhoto("uid-1", photoUri) }
+            verify(exactly = 1) { videoRepository.invalidateFeedCache() }
         }
 
     @Test
@@ -300,6 +309,9 @@ class ProfileScreenInteractorTest {
                 photoUrl = null
             )
         } returns flowOf(UpdateProfileResponse.Success)
+
+        justRun { videoRepository.invalidateFeedCache() }
+
         interactor.actionToResult(
             ProfileScreenAction.SaveProfileClick(
                 oldUsername = "alex",
@@ -317,6 +329,7 @@ class ProfileScreenInteractorTest {
             awaitComplete()
         }
         coVerify(exactly = 1) { userRepository.deleteProfilePhoto("uid-1") }
+        verify(exactly = 1) { videoRepository.invalidateFeedCache() }
     }
 
     @Test

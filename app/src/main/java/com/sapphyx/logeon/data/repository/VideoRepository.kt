@@ -21,6 +21,7 @@ import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
+import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.storage.FirebaseStorage
@@ -41,8 +42,10 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.shareIn
@@ -75,6 +78,8 @@ class VideoRepository @OptIn(UnstableApi::class)
     private val likedShortsCache = ConcurrentHashMap<String, Boolean>()
     private val commentsFlowCache = ConcurrentHashMap<String, SharedFlow<List<ShortComment>>>()
     private val prefetchedUrls = ConcurrentHashMap.newKeySet<String>()
+    private val _feedInvalidated = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val feedInvalidated: Flow<Unit> = _feedInvalidated.asSharedFlow()
 
     private data class CachedFeedEntry(
         val shorts: List<ShortVideo>,
@@ -87,6 +92,11 @@ class VideoRepository @OptIn(UnstableApi::class)
         likedShortsCache.clear()
         userShortsFlowCache.clear()
         commentsFlowCache.clear()
+    }
+
+    fun invalidateFeedCache() {
+        feedCache.clear()
+        _feedInvalidated.tryEmit(Unit)
     }
 
     fun observeUserShorts(uid: String): Flow<UserShortsState> {
@@ -222,7 +232,7 @@ class VideoRepository @OptIn(UnstableApi::class)
                 .set(shortVideo)
                 .await()
 
-            feedCache.clear()
+            invalidateFeedCache()
             emit(UploadShortResponse.Success(shortVideo))
         } catch (e: CancellationException) {
             throw e
@@ -390,8 +400,37 @@ class VideoRepository @OptIn(UnstableApi::class)
                 .get()
                 .await()
 
-            val candidates = candidatesSnapshot.documents
+            val rawCandidates = candidatesSnapshot.documents
                 .mapNotNull { it.toObject(ShortVideo::class.java) }
+
+            val authorUids = rawCandidates.map { it.authorUid }
+                .filter { it.isNotBlank() }
+                .distinct()
+            val freshAuthorsByUid = mutableMapOf<String, UserProfile>()
+            authorUids.chunked(10).forEach { chunk ->
+                val usersSnap = firestore.collection(USERS_COLLECTION)
+                    .whereIn(FieldPath.documentId(), chunk)
+                    .get()
+                    .await()
+                usersSnap.documents.forEach { doc ->
+                    doc.toObject(UserProfile::class.java)?.let { profile ->
+                        freshAuthorsByUid[doc.id] = profile
+                    }
+                }
+            }
+
+            val candidates = rawCandidates.map { short ->
+                val freshAuthor = freshAuthorsByUid[short.authorUid]
+                if (freshAuthor != null) {
+                    short.copy(
+                        authorUsername = freshAuthor.username,
+                        authorDisplayName = freshAuthor.displayName,
+                        authorPhotoUrl = freshAuthor.photoUrl
+                    )
+                } else {
+                    short
+                }
+            }
 
             val tasteProfile = if (uid.isNotBlank()) {
                 tasteProfileFlowCache[uid]?.replayCache?.firstOrNull()

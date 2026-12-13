@@ -653,6 +653,16 @@ class VideoRepositoryTest {
                         com.sapphyx.logeon.data.model.UserTasteProfile()
             }
 
+            val authorWhereInQuery: Query = mockk()
+            val emptyAuthorsSnap: QuerySnapshot = mockk { every { documents } returns emptyList() }
+            every {
+                usersCollection.whereIn(
+                    com.google.firebase.firestore.FieldPath.documentId(),
+                    any()
+                )
+            } returns authorWhereInQuery
+            every { authorWhereInQuery.get() } returns Tasks.forResult(emptyAuthorsSnap)
+
             every { firestore.collection("shorts") } returns shortsCollection
             every {
                 shortsCollection.orderBy(
@@ -977,6 +987,16 @@ class VideoRepositoryTest {
                         com.sapphyx.logeon.data.model.UserTasteProfile()
             }
 
+            val authorWhereInQuery: Query = mockk()
+            val emptyAuthorsSnap: QuerySnapshot = mockk { every { documents } returns emptyList() }
+            every {
+                usersCollection.whereIn(
+                    com.google.firebase.firestore.FieldPath.documentId(),
+                    any()
+                )
+            } returns authorWhereInQuery
+            every { authorWhereInQuery.get() } returns Tasks.forResult(emptyAuthorsSnap)
+
             every { firestore.collection("shorts") } returns shortsCollection
             every {
                 shortsCollection.orderBy(
@@ -1051,6 +1071,16 @@ class VideoRepositoryTest {
                     com.sapphyx.logeon.data.model.UserTasteProfile()
         }
         val likeSnap: DocumentSnapshot = mockk { every { exists() } returns true }
+
+        val authorWhereInQuery: Query = mockk()
+        val emptyAuthorsSnap: QuerySnapshot = mockk { every { documents } returns emptyList() }
+        every {
+            usersCollection.whereIn(
+                com.google.firebase.firestore.FieldPath.documentId(),
+                any()
+            )
+        } returns authorWhereInQuery
+        every { authorWhereInQuery.get() } returns Tasks.forResult(emptyAuthorsSnap)
 
         every { firestore.collection("shorts") } returns shortsCollection
         every {
