@@ -94,7 +94,8 @@ fun LogeOnCommentsBottomSheet(
             if (draftText.trim().isNotEmpty() && !isSubmitting) {
                 sheetFocusManager.clearFocus()
                 sheetKeyboardController?.hide()
-                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                val imm =
+                    context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
                 imm?.hideSoftInputFromWindow(sheetView.windowToken, 0)
                 onInputChanged(draftText)
                 onSubmitClick()
@@ -220,7 +221,10 @@ fun LogeOnCommentsBottomSheet(
                     enabled = draftText.trim().isNotEmpty() && !isSubmitting
                 ) {
                     if (isSubmitting) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp
+                        )
                     } else {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Send,
