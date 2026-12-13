@@ -57,6 +57,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
@@ -317,7 +318,9 @@ object ProfileScreen :
                     initialFontWeight = FontWeight.Normal,
                     contentDescription = stringResource(R.string.profile_photo_cd),
                     modifier = if (isEditing && enabled) {
-                        Modifier.clickable(
+                        Modifier
+                            .clip(CircleShape)
+                            .clickable(
                             role = Role.Button,
                             onClickLabel = changePhotoActionLabel,
                             onClick = onPickPhotoClick
