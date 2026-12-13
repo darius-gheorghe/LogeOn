@@ -143,10 +143,10 @@ object MainScreen :
                         if (currentRoute != it.route) {
                             navController.navigate(it.route) {
                                 popUpTo(LogeOnDestinations.Home.route) {
-                                    saveState = true
+                                    saveState = false
                                 }
                                 launchSingleTop = true
-                                restoreState = true
+                                restoreState = false
                             }
                         }
                     }
