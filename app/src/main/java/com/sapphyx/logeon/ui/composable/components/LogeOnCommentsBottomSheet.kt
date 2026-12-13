@@ -1,5 +1,7 @@
 package com.sapphyx.logeon.ui.composable.components
 
+import android.content.Context
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,7 +12,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -18,6 +19,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.CircularProgressIndicator
@@ -31,17 +34,30 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.sapphyx.logeon.R
 import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
+import com.sapphyx.logeon.data.repository.VideoRepository
 import java.util.Locale
+
+private const val EMPTY_STRING = ""
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,15 +73,38 @@ fun LogeOnCommentsBottomSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val context = LocalContext.current
+    var draftText by remember(shortVideo.shortId) { mutableStateOf(commentInput) }
+
+    LaunchedEffect(commentInput) {
+        if (commentInput.isEmpty() && draftText.isNotEmpty()) {
+            draftText = EMPTY_STRING
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState
     ) {
+        val sheetView = LocalView.current
+        val sheetFocusManager = LocalFocusManager.current
+        val sheetKeyboardController = LocalSoftwareKeyboardController.current
+
+        val submitAndHideKeyboard = {
+            if (draftText.trim().isNotEmpty() && !isSubmitting) {
+                sheetFocusManager.clearFocus()
+                sheetKeyboardController?.hide()
+                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(sheetView.windowToken, 0)
+                onInputChanged(draftText)
+                onSubmitClick()
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .imePadding()
         ) {
             Text(
                 text = stringResource(
@@ -83,7 +122,7 @@ fun LogeOnCommentsBottomSheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(320.dp)
+                    .height(260.dp)
             ) {
                 when {
                     isLoading && comments.isEmpty() -> {
@@ -163,31 +202,29 @@ fun LogeOnCommentsBottomSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedTextField(
-                    value = commentInput,
-                    onValueChange = onInputChanged,
+                    value = draftText,
+                    onValueChange = { updated ->
+                        val capped = updated.take(VideoRepository.MAX_COMMENT_LENGTH)
+                        draftText = capped
+                        onInputChanged(capped)
+                    },
                     placeholder = { Text(stringResource(R.string.pulse_comment_input_placeholder)) },
                     singleLine = true,
                     shape = RoundedCornerShape(24.dp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { submitAndHideKeyboard() }),
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(
-                    onClick = onSubmitClick,
-                    enabled = commentInput.trim().isNotEmpty() && !isSubmitting
+                    onClick = submitAndHideKeyboard,
+                    enabled = draftText.trim().isNotEmpty() && !isSubmitting
                 ) {
                     if (isSubmitting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp
-                        )
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                     } else {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Send,
-                            contentDescription = stringResource(R.string.pulse_send_comment_cd),
-                            tint = if (commentInput.trim().isNotEmpty()) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
+                            contentDescription = stringResource(R.string.pulse_send_comment_cd)
                         )
                     }
                 }
