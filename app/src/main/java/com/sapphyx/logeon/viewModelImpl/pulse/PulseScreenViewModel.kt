@@ -110,9 +110,10 @@ class PulseScreenViewModel @Inject constructor(
             is PulseScreenResult.CommentsSheetOpened ->
                 previousState.copy(
                     activeCommentsShort = result.shortVideo,
+                    commentsSheetBaseCount = result.shortVideo.commentCount,
                     comments = emptyList(),
                     isCommentsLoading = true,
-                    commentInput = "",
+                    commentInput = COMMENT_INPUT_EMPTY_STRING,
                     isSubmittingComment = false
                 )
 
@@ -121,15 +122,30 @@ class PulseScreenViewModel @Inject constructor(
                     activeCommentsShort = null,
                     comments = emptyList(),
                     isCommentsLoading = false,
-                    commentInput = "",
+                    commentInput = COMMENT_INPUT_EMPTY_STRING,
                     isSubmittingComment = false
                 )
 
-            is PulseScreenResult.CommentsUpdated ->
+            is PulseScreenResult.CommentsUpdated -> {
+                val activeId = previousState.activeCommentsShort?.shortId
+                val liveCount = result.comments.size.toLong()
+                val targetCount = maxOf(previousState.commentsSheetBaseCount, liveCount)
+                val updatedShorts = if (activeId != null) {
+                    previousState.shorts.map { item ->
+                        if (item.shortId == activeId) item.copy(commentCount = targetCount) else item
+                    }
+                } else {
+                    previousState.shorts
+                }
+                val updatedActive =
+                    previousState.activeCommentsShort?.copy(commentCount = targetCount)
                 previousState.copy(
                     comments = result.comments,
-                    isCommentsLoading = false
+                    isCommentsLoading = false,
+                    shorts = updatedShorts,
+                    activeCommentsShort = updatedActive
                 )
+            }
 
             is PulseScreenResult.CommentInputUpdated ->
                 previousState.copy(
@@ -140,17 +156,29 @@ class PulseScreenViewModel @Inject constructor(
                 previousState.copy(isSubmittingComment = true)
 
             is PulseScreenResult.CommentSubmitted -> {
+                val newBase = previousState.commentsSheetBaseCount + 1L
+                val liveCount = previousState.comments.size.toLong()
+                val targetCount = maxOf(newBase, liveCount)
                 val updatedShorts = previousState.shorts.map { item ->
                     if (item.shortId == result.shortId) {
-                        item.copy(commentCount = item.commentCount + 1L)
+                        item.copy(commentCount = targetCount)
                     } else {
                         item
+                    }
+                }
+                val updatedActive = previousState.activeCommentsShort?.let { active ->
+                    if (active.shortId == result.shortId) {
+                        active.copy(commentCount = targetCount)
+                    } else {
+                        active
                     }
                 }
                 previousState.copy(
                     isSubmittingComment = false,
                     commentInput = "",
-                    shorts = updatedShorts
+                    commentsSheetBaseCount = newBase,
+                    shorts = updatedShorts,
+                    activeCommentsShort = updatedActive
                 )
             }
 
@@ -159,6 +187,10 @@ class PulseScreenViewModel @Inject constructor(
                 previousState.copy(isSubmittingComment = false)
             }
         }
+    }
+
+    private companion object {
+        const val COMMENT_INPUT_EMPTY_STRING = ""
     }
 }
 
@@ -176,7 +208,8 @@ data class PulseScreenState(
     val comments: List<ShortComment> = emptyList(),
     val isCommentsLoading: Boolean = false,
     val commentInput: String = "",
-    val isSubmittingComment: Boolean = false
+    val isSubmittingComment: Boolean = false,
+    val commentsSheetBaseCount: Long = 0L,
 )
 
 sealed interface PulseScreenAction {
@@ -195,6 +228,7 @@ sealed interface PulseScreenAction {
     data class SubmitCommentClick(val shortVideo: ShortVideo, val text: String) : PulseScreenAction
     data class RecordWatchProgress(val shortVideo: ShortVideo, val watchedMs: Long) :
         PulseScreenAction
+
     data class PrecacheShort(val videoUrl: String) : PulseScreenAction
 }
 

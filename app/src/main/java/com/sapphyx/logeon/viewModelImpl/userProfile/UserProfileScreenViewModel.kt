@@ -148,32 +148,10 @@ class UserProfileScreenViewModel @Inject constructor(
             is UserProfileScreenResult.CommentSubmitting ->
                 previousState.copy(isSubmittingComment = true)
 
-            is UserProfileScreenResult.CommentSubmitted -> {
-                val updatedItems = previousState.userShorts.map { item ->
-                    if (item.shortVideo.shortId == result.shortId) {
-                        item.copy(
-                            shortVideo = item.shortVideo.copy(
-                                commentCount = item.shortVideo.commentCount + 1L
-                            )
-                        )
-                    } else {
-                        item
-                    }
-                }
-                val updatedActive = previousState.activeShort?.let { active ->
-                    if (active.shortId == result.shortId) {
-                        active.copy(commentCount = active.commentCount + 1L)
-                    } else {
-                        active
-                    }
-                }
-                previousState.copy(
-                    userShorts = updatedItems,
-                    activeShort = updatedActive,
-                    commentInput = "",
-                    isSubmittingComment = false
-                )
-            }
+            is UserProfileScreenResult.CommentSubmitted -> previousState.copy(
+                commentInput = INPUT_COMMENT_EMPTY_STRING,
+                isSubmittingComment = false
+            )
 
             is UserProfileScreenResult.CommentSubmitError -> {
                 emitEffect(UserProfileScreenEffect.ShowSnackbar(result.message))
@@ -185,6 +163,10 @@ class UserProfileScreenViewModel @Inject constructor(
                 previousState
             }
         }
+    }
+
+    private companion object {
+        const val INPUT_COMMENT_EMPTY_STRING = ""
     }
 }
 

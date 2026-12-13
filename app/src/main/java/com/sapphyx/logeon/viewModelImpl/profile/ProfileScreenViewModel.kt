@@ -171,32 +171,10 @@ class ProfileScreenViewModel @Inject constructor(
                 isSubmittingComment = true
             )
 
-            is ProfileScreenResult.CommentSubmitted -> {
-                val updatedItems = previousState.userShorts.map { item ->
-                    if (item.shortVideo.shortId == result.shortId) {
-                        item.copy(
-                            shortVideo = item.shortVideo.copy(
-                                commentCount = item.shortVideo.commentCount + 1L
-                            )
-                        )
-                    } else {
-                        item
-                    }
-                }
-                val updatedActive = previousState.activeShort?.let { active ->
-                    if (active.shortId == result.shortId) {
-                        active.copy(commentCount = active.commentCount + 1L)
-                    } else {
-                        active
-                    }
-                }
-                previousState.copy(
-                    userShorts = updatedItems,
-                    activeShort = updatedActive,
-                    commentInput = INPUT_COMMENT_EMPTY_STRING,
-                    isSubmittingComment = false
-                )
-            }
+            is ProfileScreenResult.CommentSubmitted -> previousState.copy(
+                commentInput = INPUT_COMMENT_EMPTY_STRING,
+                isSubmittingComment = false
+            )
 
             is ProfileScreenResult.CommentSubmitError -> {
                 emitEffect(ProfileScreenEffect.ShowErrorMessage(result.message))

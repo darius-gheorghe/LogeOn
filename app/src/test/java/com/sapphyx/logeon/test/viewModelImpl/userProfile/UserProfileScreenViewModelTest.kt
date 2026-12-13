@@ -242,9 +242,24 @@ class UserProfileScreenViewModelTest {
             )
             assertFalse(submitted.isSubmittingComment)
             assertEquals("", submitted.commentInput)
-            assertEquals(3L, submitted.userShorts[0].shortVideo.commentCount)
+            // CommentSubmitted does not double-increment; live ShortsLoaded snapshot delivers 3L
+            assertEquals(2L, submitted.userShorts[0].shortVideo.commentCount)
             assertEquals(1L, submitted.userShorts[1].shortVideo.commentCount)
-            assertEquals(3L, submitted.activeShort?.commentCount)
+            assertEquals(2L, submitted.activeShort?.commentCount)
+
+            val syncedFromSnapshot = viewModel.handleResult(
+                submitted,
+                UserProfileScreenResult.ShortsLoaded(
+                    items = listOf(
+                        ProfileShortItem(short1.copy(commentCount = 3L), "0:10"),
+                        ProfileShortItem(short2, "0:20")
+                    ),
+                    likedShortIds = emptySet()
+                )
+            )
+            assertEquals(3L, syncedFromSnapshot.userShorts[0].shortVideo.commentCount)
+            assertEquals(3L, syncedFromSnapshot.activeShort?.commentCount)
+
             // Submit error emits ShowSnackbar effect
             viewModel.uiEffect.test {
                 val errored = viewModel.handleResult(
@@ -257,6 +272,7 @@ class UserProfileScreenViewModelTest {
                     awaitItem()
                 )
             }
+
             // Dismiss comments sheet
             val dismissed = viewModel.handleResult(
                 submitted,

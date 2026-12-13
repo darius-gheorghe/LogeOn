@@ -570,7 +570,7 @@ class ProfileScreenViewModelTest {
         }
 
     @Test
-    fun `Comments flow updates sheet state, increments commentCount on submit, and emits error effect`() =
+    fun `Comments flow updates sheet state, resets input on submit, syncs commentCount via ShortsLoaded, and emits error effect`() =
         runTest {
             val short1 = ShortVideo(shortId = "s1", authorUid = "uid-1", commentCount = 2L)
             val short2 = ShortVideo(shortId = "s2", authorUid = "uid-1", commentCount = 1L)
@@ -619,6 +619,16 @@ class ProfileScreenViewModelTest {
             testDispatcher.scheduler.advanceUntilIdle()
             assertFalse(viewModel.uiState.value.isSubmittingComment)
             assertEquals("", viewModel.uiState.value.commentInput)
+            // CommentSubmitted does not double-increment; live ShortsLoaded snapshot delivers 3L
+            assertEquals(2L, viewModel.uiState.value.userShorts[0].shortVideo.commentCount)
+            assertEquals(2L, viewModel.uiState.value.activeShort?.commentCount)
+
+            val updatedItems = listOf(
+                ProfileShortItem(short1.copy(commentCount = 3L), "0:10"),
+                ProfileShortItem(short2, "0:15")
+            )
+            initFlow.emit(ProfileScreenResult.ShortsLoaded(updatedItems))
+            testDispatcher.scheduler.advanceUntilIdle()
             assertEquals(3L, viewModel.uiState.value.userShorts[0].shortVideo.commentCount)
             assertEquals(1L, viewModel.uiState.value.userShorts[1].shortVideo.commentCount)
             assertEquals(3L, viewModel.uiState.value.activeShort?.commentCount)
