@@ -337,7 +337,12 @@ class ProfileScreenInteractor @Inject constructor(
                     when (response) {
                         is UpdateProfileResponse.Loading -> ProfileScreenResult.Saving
                         is UpdateProfileResponse.Success -> {
-                            videoRepository.invalidateFeedCache()
+                            videoRepository.syncAuthorProfileOnShorts(
+                                authorUid = uid,
+                                username = action.newUsername.trim(),
+                                displayName = action.displayName.trim(),
+                                photoUrl = resolvedPhotoUrl
+                            )
                             ProfileScreenResult.SaveSuccess
                         }
 

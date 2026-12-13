@@ -21,7 +21,6 @@ import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
-import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.storage.FirebaseStorage
@@ -400,37 +399,8 @@ class VideoRepository @OptIn(UnstableApi::class)
                 .get()
                 .await()
 
-            val rawCandidates = candidatesSnapshot.documents
+            val candidates = candidatesSnapshot.documents
                 .mapNotNull { it.toObject(ShortVideo::class.java) }
-
-            val authorUids = rawCandidates.map { it.authorUid }
-                .filter { it.isNotBlank() }
-                .distinct()
-            val freshAuthorsByUid = mutableMapOf<String, UserProfile>()
-            authorUids.chunked(10).forEach { chunk ->
-                val usersSnap = firestore.collection(USERS_COLLECTION)
-                    .whereIn(FieldPath.documentId(), chunk)
-                    .get()
-                    .await()
-                usersSnap.documents.forEach { doc ->
-                    doc.toObject(UserProfile::class.java)?.let { profile ->
-                        freshAuthorsByUid[doc.id] = profile
-                    }
-                }
-            }
-
-            val candidates = rawCandidates.map { short ->
-                val freshAuthor = freshAuthorsByUid[short.authorUid]
-                if (freshAuthor != null) {
-                    short.copy(
-                        authorUsername = freshAuthor.username,
-                        authorDisplayName = freshAuthor.displayName,
-                        authorPhotoUrl = freshAuthor.photoUrl
-                    )
-                } else {
-                    short
-                }
-            }
 
             val tasteProfile = if (uid.isNotBlank()) {
                 tasteProfileFlowCache[uid]?.replayCache?.firstOrNull()
@@ -680,6 +650,43 @@ class VideoRepository @OptIn(UnstableApi::class)
         }
     }
 
+    suspend fun syncAuthorProfileOnShorts(
+        authorUid: String,
+        username: String,
+        displayName: String,
+        photoUrl: String?
+    ) {
+        if (authorUid.isBlank()) return
+        try {
+            val userShortsSnap = firestore.collection(SHORTS_COLLECTION)
+                .whereEqualTo(FIELD_AUTHOR_UID, authorUid)
+                .get()
+                .await()
+
+            if (!userShortsSnap.isEmpty) {
+                userShortsSnap.documents.chunked(BATCH_UPDATE_LIMIT).forEach { chunk ->
+                    val batch = firestore.batch()
+                    chunk.forEach { doc ->
+                        batch.update(
+                            doc.reference,
+                            mapOf(
+                                FIELD_AUTHOR_USERNAME to username,
+                                FIELD_AUTHOR_DISPLAY_NAME to displayName,
+                                FIELD_AUTHOR_PHOTO_URL to photoUrl
+                            )
+                        )
+                    }
+                    batch.commit().await()
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_SYNC_AUTHOR_ERROR, e)
+        } finally {
+            invalidateFeedCache()
+        }
+    }
 
     private suspend fun recordShortSignal(
         uid: String,
@@ -773,7 +780,6 @@ class VideoRepository @OptIn(UnstableApi::class)
         private const val TEMP_VIDEO_SUBDIR = "videos/LogeOn"
         private const val VIDEO_CONTENT_TYPE = "video/mp4"
         private const val TARGET_SHORT_SIDE_PX = 720
-        private const val FIELD_AUTHOR_UID = "authorUid"
         private const val FIELD_CREATED_AT = "createdAt"
         private const val LOG_METADATA_ERROR = "Error reading video metadata"
         private const val LOG_UPLOAD_ERROR = "Error uploading short"
@@ -818,7 +824,12 @@ class VideoRepository @OptIn(UnstableApi::class)
         private const val DURATION_FORMAT = "%d:%02d"
         private const val LIKE_CACHE_KEY_SEPARATOR = "_"
         private const val EMPTY_COMMENT_ERROR = "Comment text cannot be blank."
-
+        private const val BATCH_UPDATE_LIMIT = 450
+        private const val FIELD_AUTHOR_UID = "authorUid"
+        private const val FIELD_AUTHOR_USERNAME = "authorUsername"
+        private const val FIELD_AUTHOR_DISPLAY_NAME = "authorDisplayName"
+        private const val FIELD_AUTHOR_PHOTO_URL = "authorPhotoUrl"
+        private const val LOG_SYNC_AUTHOR_ERROR = "Failed to sync author profile on shorts"
     }
 }
 

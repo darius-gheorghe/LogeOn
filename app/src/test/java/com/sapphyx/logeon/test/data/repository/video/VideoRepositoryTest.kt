@@ -1113,4 +1113,94 @@ class VideoRepositoryTest {
         verify(exactly = 2) { limitedQuery.get() }
         verify(exactly = 2) { likeDoc.get() }
     }
+
+    @Test
+    fun `invalidateFeedCache clears cached feed and emits signal`() = runTest {
+        val shortsCollection: CollectionReference = mockk()
+        val orderedQuery: Query = mockk()
+        val limitedQuery: Query = mockk()
+        val usersCollection: CollectionReference = mockk()
+        val userDoc: DocumentReference = mockk()
+        val tasteCollection: CollectionReference = mockk()
+        val summaryDoc: DocumentReference = mockk()
+
+        val s1 =
+            ShortVideo(shortId = "s1", authorUid = "a1", createdAt = System.currentTimeMillis())
+        val doc1: DocumentSnapshot = mockk { every { toObject(ShortVideo::class.java) } returns s1 }
+        val querySnap: QuerySnapshot = mockk { every { documents } returns listOf(doc1) }
+        val tasteSnap: DocumentSnapshot = mockk {
+            every { toObject(com.sapphyx.logeon.data.model.UserTasteProfile::class.java) } returns
+                    com.sapphyx.logeon.data.model.UserTasteProfile()
+        }
+
+        every { firestore.collection("shorts") } returns shortsCollection
+        every {
+            shortsCollection.orderBy(
+                "createdAt",
+                Query.Direction.DESCENDING
+            )
+        } returns orderedQuery
+        every { orderedQuery.limit(60L) } returns limitedQuery
+        every { limitedQuery.get() } returns Tasks.forResult(querySnap)
+
+        every { firestore.collection("users") } returns usersCollection
+        every { usersCollection.document("uid-1") } returns userDoc
+        every { userDoc.collection("taste_profile") } returns tasteCollection
+        every { tasteCollection.document("summary") } returns summaryDoc
+        every { summaryDoc.get() } returns Tasks.forResult(tasteSnap)
+
+        // Prime cache
+        repository.getRecommendedShorts("uid-1")
+        verify(exactly = 1) { limitedQuery.get() }
+
+        repository.feedInvalidated.test {
+            repository.invalidateFeedCache()
+            assertEquals(Unit, awaitItem())
+        }
+
+        // Next call re-fetches from Firestore because cache was cleared
+        repository.getRecommendedShorts("uid-1")
+        verify(exactly = 2) { limitedQuery.get() }
+    }
+
+    @Test
+    fun `syncAuthorProfileOnShorts batch updates author fields and invalidates cache`() = runTest {
+        val shortsCollection: CollectionReference = mockk()
+        val authorQuery: Query = mockk()
+        val docRef1: DocumentReference = mockk()
+        val doc1: DocumentSnapshot = mockk { every { reference } returns docRef1 }
+        val querySnap: QuerySnapshot = mockk {
+            every { isEmpty } returns false
+            every { documents } returns listOf(doc1)
+        }
+        val batch: com.google.firebase.firestore.WriteBatch = mockk(relaxed = true)
+
+        every { firestore.collection("shorts") } returns shortsCollection
+        every { shortsCollection.whereEqualTo("authorUid", "uid-1") } returns authorQuery
+        every { authorQuery.get() } returns Tasks.forResult(querySnap)
+        every { firestore.batch() } returns batch
+        every { batch.commit() } returns Tasks.forResult(null)
+
+        repository.feedInvalidated.test {
+            repository.syncAuthorProfileOnShorts(
+                authorUid = "uid-1",
+                username = "alex_updated",
+                displayName = "Alex Updated",
+                photoUrl = "https://example.com"
+            )
+            assertEquals(Unit, awaitItem())
+        }
+
+        verify(exactly = 1) {
+            batch.update(
+                docRef1,
+                mapOf(
+                    "authorUsername" to "alex_updated",
+                    "authorDisplayName" to "Alex Updated",
+                    "authorPhotoUrl" to "https://example.com"
+                )
+            )
+        }
+        verify(exactly = 1) { batch.commit() }
+    }
 }

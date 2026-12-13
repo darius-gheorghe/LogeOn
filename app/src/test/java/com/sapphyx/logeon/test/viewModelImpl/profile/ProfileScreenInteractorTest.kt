@@ -19,9 +19,9 @@ import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenInteractor
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenResult
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileShortItem
 import io.mockk.coEvery
+import io.mockk.coJustRun
 import io.mockk.coVerify
 import io.mockk.every
-import io.mockk.justRun
 import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -225,7 +225,14 @@ class ProfileScreenInteractorTest {
             UpdateProfileResponse.Success
         )
 
-        justRun { videoRepository.invalidateFeedCache() }
+        coJustRun {
+            videoRepository.syncAuthorProfileOnShorts(
+                authorUid = "uid-1",
+                username = "alex_new",
+                displayName = "Alex",
+                photoUrl = null
+            )
+        }
 
         interactor.actionToResult(
             ProfileScreenAction.SaveProfileClick(
@@ -248,7 +255,14 @@ class ProfileScreenInteractorTest {
             awaitComplete()
         }
 
-        verify(exactly = 1) { videoRepository.invalidateFeedCache() }
+        coVerify(exactly = 1) {
+            videoRepository.syncAuthorProfileOnShorts(
+                authorUid = "uid-1",
+                username = "alex_new",
+                displayName = "Alex",
+                photoUrl = null
+            )
+        }
     }
 
     @Test
@@ -271,7 +285,14 @@ class ProfileScreenInteractorTest {
                 )
             } returns flowOf(UpdateProfileResponse.Success)
 
-            justRun { videoRepository.invalidateFeedCache() }
+            coJustRun {
+                videoRepository.syncAuthorProfileOnShorts(
+                    authorUid = "uid-1",
+                    username = "alex",
+                    displayName = "Alex",
+                    photoUrl = uploadedUrl
+                )
+            }
 
             interactor.actionToResult(
                 ProfileScreenAction.SaveProfileClick(
@@ -290,7 +311,14 @@ class ProfileScreenInteractorTest {
                 awaitComplete()
             }
             coVerify(exactly = 1) { userRepository.uploadProfilePhoto("uid-1", photoUri) }
-            verify(exactly = 1) { videoRepository.invalidateFeedCache() }
+            coVerify(exactly = 1) {
+                videoRepository.syncAuthorProfileOnShorts(
+                    authorUid = "uid-1",
+                    username = "alex",
+                    displayName = "Alex",
+                    photoUrl = uploadedUrl
+                )
+            }
         }
 
     @Test
@@ -310,7 +338,14 @@ class ProfileScreenInteractorTest {
             )
         } returns flowOf(UpdateProfileResponse.Success)
 
-        justRun { videoRepository.invalidateFeedCache() }
+        coJustRun {
+            videoRepository.syncAuthorProfileOnShorts(
+                authorUid = "uid-1",
+                username = "alex",
+                displayName = "Alex",
+                photoUrl = null
+            )
+        }
 
         interactor.actionToResult(
             ProfileScreenAction.SaveProfileClick(
@@ -319,7 +354,7 @@ class ProfileScreenInteractorTest {
                 displayName = "Alex",
                 bio = "Hello",
                 country = "Romania",
-                currentPhotoUrl = "googleapis.com",
+                currentPhotoUrl = "https://googleapis.com",
                 selectedPhotoUri = null,
                 removePhoto = true
             )
@@ -329,7 +364,14 @@ class ProfileScreenInteractorTest {
             awaitComplete()
         }
         coVerify(exactly = 1) { userRepository.deleteProfilePhoto("uid-1") }
-        verify(exactly = 1) { videoRepository.invalidateFeedCache() }
+        coVerify(exactly = 1) {
+            videoRepository.syncAuthorProfileOnShorts(
+                authorUid = "uid-1",
+                username = "alex",
+                displayName = "Alex",
+                photoUrl = null
+            )
+        }
     }
 
     @Test
