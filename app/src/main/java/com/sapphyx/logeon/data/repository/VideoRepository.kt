@@ -657,6 +657,11 @@ class VideoRepository @OptIn(UnstableApi::class)
         photoUrl: String?
     ) {
         if (authorUid.isBlank()) return
+        val updatedAuthorFields = mapOf(
+            FIELD_AUTHOR_USERNAME to username,
+            FIELD_AUTHOR_DISPLAY_NAME to displayName,
+            FIELD_AUTHOR_PHOTO_URL to photoUrl
+        )
         try {
             val userShortsSnap = firestore.collection(SHORTS_COLLECTION)
                 .whereEqualTo(FIELD_AUTHOR_UID, authorUid)
@@ -667,14 +672,22 @@ class VideoRepository @OptIn(UnstableApi::class)
                 userShortsSnap.documents.chunked(BATCH_UPDATE_LIMIT).forEach { chunk ->
                     val batch = firestore.batch()
                     chunk.forEach { doc ->
-                        batch.update(
-                            doc.reference,
-                            mapOf(
-                                FIELD_AUTHOR_USERNAME to username,
-                                FIELD_AUTHOR_DISPLAY_NAME to displayName,
-                                FIELD_AUTHOR_PHOTO_URL to photoUrl
-                            )
-                        )
+                        batch.update(doc.reference, updatedAuthorFields)
+                    }
+                    batch.commit().await()
+                }
+            }
+
+            val userCommentsSnap = firestore.collectionGroup(COMMENTS_SUBCOLLECTION)
+                .whereEqualTo(FIELD_AUTHOR_UID, authorUid)
+                .get()
+                .await()
+
+            if (!userCommentsSnap.isEmpty) {
+                userCommentsSnap.documents.chunked(BATCH_UPDATE_LIMIT).forEach { chunk ->
+                    val batch = firestore.batch()
+                    chunk.forEach { doc ->
+                        batch.update(doc.reference, updatedAuthorFields)
                     }
                     batch.commit().await()
                 }

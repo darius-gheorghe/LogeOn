@@ -1164,43 +1164,60 @@ class VideoRepositoryTest {
     }
 
     @Test
-    fun `syncAuthorProfileOnShorts batch updates author fields and invalidates cache`() = runTest {
+    fun `syncAuthorProfileOnShorts batch updates shorts and comments and invalidates cache`() = runTest {
         val shortsCollection: CollectionReference = mockk()
-        val authorQuery: Query = mockk()
-        val docRef1: DocumentReference = mockk()
-        val doc1: DocumentSnapshot = mockk { every { reference } returns docRef1 }
-        val querySnap: QuerySnapshot = mockk {
+        val authorShortsQuery: Query = mockk()
+        val shortDocRef: DocumentReference = mockk()
+        val shortDocSnap: DocumentSnapshot = mockk { every { reference } returns shortDocRef }
+        val shortsQuerySnap: QuerySnapshot = mockk {
             every { isEmpty } returns false
-            every { documents } returns listOf(doc1)
+            every { documents } returns listOf(shortDocSnap)
         }
+
+        val commentsGroupQuery: Query = mockk()
+        val authorCommentsQuery: Query = mockk()
+        val commentDocRef: DocumentReference = mockk()
+        val commentDocSnap: DocumentSnapshot = mockk { every { reference } returns commentDocRef }
+        val commentsQuerySnap: QuerySnapshot = mockk {
+            every { isEmpty } returns false
+            every { documents } returns listOf(commentDocSnap)
+        }
+
         val batch: com.google.firebase.firestore.WriteBatch = mockk(relaxed = true)
 
         every { firestore.collection("shorts") } returns shortsCollection
-        every { shortsCollection.whereEqualTo("authorUid", "uid-1") } returns authorQuery
-        every { authorQuery.get() } returns Tasks.forResult(querySnap)
+        every { shortsCollection.whereEqualTo("authorUid", "uid-1") } returns authorShortsQuery
+        every { authorShortsQuery.get() } returns Tasks.forResult(shortsQuerySnap)
+
+        every { firestore.collectionGroup("comments") } returns commentsGroupQuery
+        every { commentsGroupQuery.whereEqualTo("authorUid", "uid-1") } returns authorCommentsQuery
+        every { authorCommentsQuery.get() } returns Tasks.forResult(commentsQuerySnap)
+
         every { firestore.batch() } returns batch
         every { batch.commit() } returns Tasks.forResult(null)
 
-        repository.feedInvalidated.test {
-            repository.syncAuthorProfileOnShorts(
-                authorUid = "uid-1",
-                username = "alex_updated",
-                displayName = "Alex Updated",
-                photoUrl = "https://example.com"
-            )
-            assertEquals(Unit, awaitItem())
+        val expectedFields = mapOf(
+            "authorUsername" to "alex_updated",
+            "authorDisplayName" to "Alex Updated",
+            "authorPhotoUrl" to "https://example.com"
+        )
+
+        var invalidated = false
+        val job = launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) {
+            repository.feedInvalidated.collect { invalidated = true }
         }
 
-        verify(exactly = 1) {
-            batch.update(
-                docRef1,
-                mapOf(
-                    "authorUsername" to "alex_updated",
-                    "authorDisplayName" to "Alex Updated",
-                    "authorPhotoUrl" to "https://example.com"
-                )
-            )
-        }
-        verify(exactly = 1) { batch.commit() }
+        repository.syncAuthorProfileOnShorts(
+            authorUid = "uid-1",
+            username = "alex_updated",
+            displayName = "Alex Updated",
+            photoUrl = "https://example.com"
+        )
+
+        assertTrue(invalidated)
+        verify(exactly = 1) { batch.update(shortDocRef, expectedFields) }
+        verify(exactly = 1) { batch.update(commentDocRef, expectedFields) }
+        verify(exactly = 2) { batch.commit() }
+        job.cancel()
     }
 }
