@@ -306,10 +306,13 @@ object PulseScreen :
         val settledIndex =
             pagerState.settledPage.coerceIn(0, (state.shorts.size - 1).coerceAtLeast(0))
         val activeShort = state.shorts.getOrNull(settledIndex)
-        // Attach ExoPlayer to settled Short & report watch progress when leaving it
+
+        // Attach ExoPlayer to settled Short cleanly without black-frame or paused stalls
         LaunchedEffect(activeShort?.shortId, state.cacheDataSourceFactory) {
             val short = activeShort ?: return@LaunchedEffect
             isUserPaused = false
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
             val mediaItem = MediaItem.fromUri(short.videoUrl)
             val factory = state.cacheDataSourceFactory
             if (factory != null) {
@@ -319,9 +322,10 @@ object PulseScreen :
             } else {
                 exoPlayer.setMediaItem(mediaItem)
             }
-            exoPlayer.playWhenReady = true
             exoPlayer.prepare()
+            exoPlayer.play()
         }
+
         DisposableEffect(activeShort?.shortId) {
             onDispose {
                 if (activeShort != null) {
@@ -330,6 +334,7 @@ object PulseScreen :
                 }
             }
         }
+
         // Pre-cache first 512 KB of next Short for instant swipe playback
         val nextShort = state.shorts.getOrNull(settledIndex + 1)
         LaunchedEffect(nextShort?.shortId) {
@@ -338,6 +343,7 @@ object PulseScreen :
                 processUiAction(PulseScreenAction.PrecacheShort(upcomingUrl))
             }
         }
+
         VerticalPager(
             state = pagerState,
             beyondViewportPageCount = 1,
@@ -396,29 +402,41 @@ object PulseScreen :
     ) {
         var captionExpanded by remember(shortVideo.shortId) { mutableStateOf(false) }
         var showMoreMenu by remember(shortVideo.shortId) { mutableStateOf(false) }
+        var hasRenderedFirstFrame by remember(shortVideo.shortId, isCurrentPage) {
+            mutableStateOf(false)
+        }
         val thumbnailRequest = rememberShortThumbnailRequest(
             shortId = shortVideo.shortId,
             videoUrl = shortVideo.videoUrl
         )
+
+        if (isCurrentPage) {
+            DisposableEffect(exoPlayer, shortVideo.shortId) {
+                val listener = object : Player.Listener {
+                    override fun onRenderedFirstFrame() {
+                        hasRenderedFirstFrame = true
+                    }
+                }
+                exoPlayer.addListener(listener)
+                onDispose {
+                    exoPlayer.removeListener(listener)
+                }
+            }
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
                 .clickable(onClick = onTogglePlayPause)
         ) {
-            // Thumbnail placeholder underneath video surface
-            AsyncImage(
-                model = thumbnailRequest,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
             if (isCurrentPage) {
                 AndroidView(
                     factory = { ctx ->
                         PlayerView(ctx).apply {
                             player = exoPlayer
                             useController = false
+                            setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                             layoutParams = FrameLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -431,6 +449,18 @@ object PulseScreen :
                             view.player = exoPlayer
                         }
                     },
+                    onRelease = { view ->
+                        view.player = null
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            // Keep thumbnail visible over PlayerView until the first video frame renders
+            if (!isCurrentPage || !hasRenderedFirstFrame) {
+                AsyncImage(
+                    model = thumbnailRequest,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
             }
