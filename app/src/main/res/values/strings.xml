@@ -138,7 +138,7 @@
     <string name="add_short_record_subtitle">Use your camera</string>
     <string name="add_short_gallery_title">Choose from Gallery</string>
     <string name="add_short_gallery_subtitle">Pick an existing clip</string>
-    <string name="add_short_limits_hint">Max 60 seconds · Automatically compressed under 5 MB</string>
+    <string name="add_short_limits_hint">Max 60 seconds · Automatically compressed under 12 MB</string>
     <string name="add_short_caption_label">Caption</string>
     <string name="add_short_caption_hint">Write a caption for your Short…</string>
     <string name="add_short_publish_button">Publish Short</string>
@@ -147,7 +147,7 @@
     <string name="add_short_clear_video">Remove selected video</string>
     <string name="add_short_error_invalid_video">Unable to read the selected video. Please choose another file.</string>
     <string name="add_short_error_duration_exceeded">Videos must be 60 seconds or shorter.</string>
-    <string name="add_short_error_size_exceeded">Compressed video still exceeds 5 MB. Please try a shorter clip.</string>
+    <string name="add_short_error_size_exceeded">Compressed video still exceeds 12 MB. Please try a shorter clip.</string>
     <string name="add_short_caption_limit_reached">Maximum 220 characters reached</string>
 
     <!-- Pulse Screen -->

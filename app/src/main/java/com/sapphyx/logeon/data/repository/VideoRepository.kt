@@ -16,11 +16,13 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.storage.FirebaseStorage
@@ -319,10 +321,19 @@ class VideoRepository @OptIn(UnstableApi::class)
                 .setEffects(Effects(emptyList(), videoEffects))
                 .build()
 
+            val encoderFactory = DefaultEncoderFactory.Builder(context)
+                .setRequestedVideoEncoderSettings(
+                    VideoEncoderSettings.Builder()
+                        .setBitrate(TARGET_VIDEO_BITRATE_BPS)
+                        .build()
+                )
+                .build()
+
             val transformer = Transformer.Builder(context)
                 .setLooper(Looper.getMainLooper())
                 .setVideoMimeType(MimeTypes.VIDEO_H264)
                 .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .setEncoderFactory(encoderFactory)
                 .addListener(
                     object : Transformer.Listener {
                         override fun onCompleted(
@@ -784,8 +795,9 @@ class VideoRepository @OptIn(UnstableApi::class)
     }
 
     companion object {
+        const val TARGET_VIDEO_BITRATE_BPS = 1_200_000
         const val MAX_SHORT_DURATION_MS = 60_000L
-        const val MAX_SHORT_SIZE_BYTES = 5L * 1024L * 1024L
+        const val MAX_SHORT_SIZE_BYTES = 12L * 1024L * 1024L
         const val MAX_CAPTION_LENGTH = 220
         private const val LOG_TAG = "VideoRepository"
         private const val SHORTS_COLLECTION = "shorts"
