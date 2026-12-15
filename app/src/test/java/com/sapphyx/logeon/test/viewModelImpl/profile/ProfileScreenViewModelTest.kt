@@ -6,6 +6,7 @@ import app.cash.turbine.test
 import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
+import com.sapphyx.logeon.data.repository.VideoRepository
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
 import com.sapphyx.logeon.navigation.LogeOnDestinations
 import com.sapphyx.logeon.navigation.NavigationManager
@@ -647,5 +648,71 @@ class ProfileScreenViewModelTest {
             testDispatcher.scheduler.advanceUntilIdle()
             assertFalse(viewModel.uiState.value.isCommentsSheetOpen)
             assertEquals(emptyList<ShortComment>(), viewModel.uiState.value.comments)
+        }
+
+    @Test
+    fun `LoadMoreComments appends deduplicated comments and preserves pages on live updates`() =
+        runTest {
+            val short1 = ShortVideo(shortId = "s1", authorUid = "uid-1", commentCount = 25L)
+            val page1 = List(VideoRepository.COMMENTS_PAGE_SIZE.toInt()) { index ->
+                ShortComment(
+                    commentId = "c$index",
+                    text = "Comment $index",
+                    createdAt = 1_000L + index
+                )
+            }
+            val page2 = listOf(
+                ShortComment(commentId = "c19", text = "Duplicate overlap", createdAt = 1_019L),
+                ShortComment(commentId = "c20", text = "Page 2 comment", createdAt = 2_000L)
+            )
+
+            val viewModel = ProfileScreenViewModel(navigationManager, interactor)
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            every { interactor.actionToResult(ProfileScreenAction.OpenCommentsClick(short1)) } returns
+                    flowOf(ProfileScreenResult.CommentsSheetOpened(short1))
+            every {
+                interactor.actionToResult(
+                    ProfileScreenAction.LoadMoreComments(shortId = "s1", afterCreatedAt = 1_019L)
+                )
+            } returns flowOf(
+                ProfileScreenResult.CommentsLoadingMore,
+                ProfileScreenResult.CommentsPageLoaded(newComments = page2, hasMore = false)
+            )
+            every { interactor.actionToResult(ProfileScreenAction.DismissCommentsClick) } returns
+                    flowOf(ProfileScreenResult.CommentsSheetDismissed)
+
+            // 1. Open sheet first, then emit initial full page -> hasMoreComments = true
+            viewModel.processUiAction(ProfileScreenAction.OpenCommentsClick(short1))
+            testDispatcher.scheduler.advanceUntilIdle()
+            initFlow.emit(ProfileScreenResult.CommentsUpdated(page1))
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            assertEquals(page1.size, viewModel.uiState.value.comments.size)
+            assertTrue(viewModel.uiState.value.hasMoreComments)
+            assertFalse(viewModel.uiState.value.isLoadingMoreComments)
+
+            // 2. Load next page -> deduplicates c19 and sets hasMoreComments = false
+            viewModel.processUiAction(
+                ProfileScreenAction.LoadMoreComments(shortId = "s1", afterCreatedAt = 1_019L)
+            )
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            assertEquals(page1.size + 1, viewModel.uiState.value.comments.size)
+            assertEquals("c20", viewModel.uiState.value.comments.last().commentId)
+            assertFalse(viewModel.uiState.value.hasMoreComments)
+            assertFalse(viewModel.uiState.value.isLoadingMoreComments)
+
+            // 3. Subsequent live CommentsUpdated preserves loaded page 2
+            initFlow.emit(ProfileScreenResult.CommentsUpdated(page1))
+            testDispatcher.scheduler.advanceUntilIdle()
+            assertEquals(page1.size + 1, viewModel.uiState.value.comments.size)
+
+            // 4. Dismiss resets pagination flags
+            viewModel.processUiAction(ProfileScreenAction.DismissCommentsClick)
+            testDispatcher.scheduler.advanceUntilIdle()
+            assertFalse(viewModel.uiState.value.hasMoreComments)
+            assertFalse(viewModel.uiState.value.isLoadingMoreComments)
+            assertTrue(viewModel.uiState.value.comments.isEmpty())
         }
 }

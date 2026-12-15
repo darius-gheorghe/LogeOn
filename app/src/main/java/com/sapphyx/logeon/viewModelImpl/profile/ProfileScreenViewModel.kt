@@ -6,6 +6,7 @@ import androidx.media3.datasource.cache.CacheDataSource
 import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
+import com.sapphyx.logeon.data.repository.VideoRepository
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
 import com.sapphyx.logeon.navigation.LogeOnDestinations
 import com.sapphyx.logeon.navigation.NavigationManager
@@ -73,6 +74,8 @@ class ProfileScreenViewModel @Inject constructor(
                 activeShort = result.shortVideo,
                 isCommentsSheetOpen = false,
                 comments = emptyList(),
+                hasMoreComments = false,
+                isLoadingMoreComments = false,
                 commentInput = INPUT_COMMENT_EMPTY_STRING,
                 isSubmittingComment = false
             )
@@ -82,6 +85,8 @@ class ProfileScreenViewModel @Inject constructor(
                 isDeletingShort = false,
                 isCommentsSheetOpen = false,
                 comments = emptyList(),
+                hasMoreComments = false,
+                isLoadingMoreComments = false,
                 commentInput = INPUT_COMMENT_EMPTY_STRING,
                 isSubmittingComment = false
             )
@@ -97,6 +102,8 @@ class ProfileScreenViewModel @Inject constructor(
                     activeShort = null,
                     isCommentsSheetOpen = false,
                     comments = emptyList(),
+                    hasMoreComments = false,
+                    isLoadingMoreComments = false,
                     commentInput = INPUT_COMMENT_EMPTY_STRING,
                     isSubmittingComment = false
                 )
@@ -147,6 +154,8 @@ class ProfileScreenViewModel @Inject constructor(
                 isCommentsSheetOpen = true,
                 comments = emptyList(),
                 isCommentsLoading = true,
+                hasMoreComments = false,
+                isLoadingMoreComments = false,
                 commentInput = INPUT_COMMENT_EMPTY_STRING
             )
 
@@ -154,13 +163,38 @@ class ProfileScreenViewModel @Inject constructor(
                 isCommentsSheetOpen = false,
                 comments = emptyList(),
                 isCommentsLoading = false,
+                hasMoreComments = false,
+                isLoadingMoreComments = false,
                 commentInput = INPUT_COMMENT_EMPTY_STRING,
                 isSubmittingComment = false
             )
 
-            is ProfileScreenResult.CommentsUpdated -> previousState.copy(
-                comments = result.comments,
-                isCommentsLoading = false
+            is ProfileScreenResult.CommentsUpdated -> {
+                val mergedComments = if (previousState.comments.size > result.comments.size) {
+                    (result.comments + previousState.comments).distinctBy { it.commentId }
+                } else {
+                    result.comments
+                }
+                val hasMore = if (previousState.comments.isEmpty()) {
+                    result.comments.size >= VideoRepository.COMMENTS_PAGE_SIZE
+                } else {
+                    previousState.hasMoreComments
+                }
+                previousState.copy(
+                    comments = mergedComments,
+                    isCommentsLoading = false,
+                    hasMoreComments = hasMore
+                )
+            }
+
+            is ProfileScreenResult.CommentsLoadingMore -> previousState.copy(
+                isLoadingMoreComments = true
+            )
+
+            is ProfileScreenResult.CommentsPageLoaded -> previousState.copy(
+                comments = (previousState.comments + result.newComments).distinctBy { it.commentId },
+                isLoadingMoreComments = false,
+                hasMoreComments = result.hasMore
             )
 
             is ProfileScreenResult.CommentInputUpdated -> previousState.copy(
@@ -338,7 +372,9 @@ data class ProfileScreenState(
     val isUsernameAvailable: Boolean = false,
     val usernameError: UsernameValidationResult? = null,
     val countryError: Boolean = false,
-    val saveError: String? = null
+    val saveError: String? = null,
+    val hasMoreComments: Boolean = false,
+    val isLoadingMoreComments: Boolean = false,
 )
 
 sealed interface ProfileScreenAction {
@@ -377,6 +413,9 @@ sealed interface ProfileScreenAction {
         ProfileScreenAction
 
     data class RecordWatchProgress(val shortVideo: ShortVideo, val watchedMs: Long) :
+        ProfileScreenAction
+
+    data class LoadMoreComments(val shortId: String, val afterCreatedAt: Long) :
         ProfileScreenAction
 }
 
@@ -419,6 +458,12 @@ sealed interface ProfileScreenResult {
     data object CommentSubmitting : ProfileScreenResult
     data class CommentSubmitted(val shortId: String) : ProfileScreenResult
     data class CommentSubmitError(val message: String) : ProfileScreenResult
+    data object CommentsLoadingMore : ProfileScreenResult
+    data class CommentsPageLoaded(
+        val newComments: List<ShortComment>,
+        val hasMore: Boolean
+    ) : ProfileScreenResult
+
     data object NavigateToSettings : ProfileScreenResult
     data object EditModeStarted : ProfileScreenResult
     data object EditModeCancelled : ProfileScreenResult

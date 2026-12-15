@@ -69,6 +69,9 @@ fun LogeOnFullScreenShortPlayerDialog(
     isCommentsSheetOpen: Boolean = false,
     comments: List<ShortComment> = emptyList(),
     isCommentsLoading: Boolean = false,
+    hasMoreComments: Boolean = false,
+    isLoadingMoreComments: Boolean = false,
+    onLoadMore: () -> Unit = {},
     commentInput: String = "",
     isSubmittingComment: Boolean = false,
     onCommentInputChanged: (String) -> Unit = {},
@@ -249,7 +252,10 @@ fun LogeOnFullScreenShortPlayerDialog(
                     onInputChanged = onCommentInputChanged,
                     onSubmitClick = onSubmitCommentClick,
                     onAuthorClick = onCommentAuthorClick,
-                    onDismiss = onDismissComments
+                    onDismiss = onDismissComments,
+                    hasMoreComments = hasMoreComments,
+                    isLoadingMore = isLoadingMoreComments,
+                    onLoadMore = onLoadMore,
                 )
             }
         }

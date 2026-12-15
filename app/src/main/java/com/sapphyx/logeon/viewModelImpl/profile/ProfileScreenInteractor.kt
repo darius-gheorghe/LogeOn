@@ -156,6 +156,9 @@ class ProfileScreenInteractor @Inject constructor(
 
             is ProfileScreenAction.RecordWatchProgress ->
                 handleRecordWatchProgress(action.shortVideo, action.watchedMs)
+
+            is ProfileScreenAction.LoadMoreComments ->
+                handleLoadMoreComments(action.shortId, action.afterCreatedAt)
         }
 
     private fun observeActiveShortComments(): Flow<ProfileScreenResult> =
@@ -358,6 +361,23 @@ class ProfileScreenInteractor @Inject constructor(
                 }
             )
         }
+
+    private fun handleLoadMoreComments(
+        shortId: String,
+        afterCreatedAt: Long
+    ): Flow<ProfileScreenResult> = flow {
+        emit(ProfileScreenResult.CommentsLoadingMore)
+        val nextPage = videoRepository.loadMoreComments(
+            shortId = shortId,
+            afterCreatedAt = afterCreatedAt
+        )
+        emit(
+            ProfileScreenResult.CommentsPageLoaded(
+                newComments = nextPage,
+                hasMore = nextPage.size >= VideoRepository.COMMENTS_PAGE_SIZE
+            )
+        )
+    }
 
     private companion object {
         const val USERNAME_CHECK_DEBOUNCE_MS = 400L
