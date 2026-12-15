@@ -715,4 +715,39 @@ class ProfileScreenViewModelTest {
             assertFalse(viewModel.uiState.value.isLoadingMoreComments)
             assertTrue(viewModel.uiState.value.comments.isEmpty())
         }
+
+    @Test
+    fun `ShortViewRecorded increments viewCount on matching short and activeShort`() = runTest {
+        val short1 = ShortVideo(shortId = "s1", authorUid = "uid-1", viewCount = 4L)
+        val short2 = ShortVideo(shortId = "s2", authorUid = "uid-1", viewCount = 9L)
+        val items = listOf(
+            ProfileShortItem(shortVideo = short1, formattedDuration = "0:10"),
+            ProfileShortItem(shortVideo = short2, formattedDuration = "0:15")
+        )
+
+        val viewModel = ProfileScreenViewModel(navigationManager, interactor)
+        initFlow.emit(ProfileScreenResult.ShortsLoaded(items))
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        every { interactor.actionToResult(ProfileScreenAction.ShortClicked(short1)) } returns
+                flowOf(ProfileScreenResult.OpenShortPlayer(short1))
+        val viewAction = ProfileScreenAction.ShortViewed(short1, watchedMs = 2_500L)
+        every { interactor.actionToResult(viewAction) } returns
+                flowOf(ProfileScreenResult.ShortViewRecorded("s1"))
+
+        viewModel.processUiAction(ProfileScreenAction.ShortClicked(short1))
+        viewModel.processUiAction(viewAction)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals(
+            5L,
+            state.userShorts.first { it.shortVideo.shortId == "s1" }.shortVideo.viewCount
+        )
+        assertEquals(
+            9L,
+            state.userShorts.first { it.shortVideo.shortId == "s2" }.shortVideo.viewCount
+        )
+        assertEquals(5L, state.activeShort?.viewCount)
+    }
 }

@@ -919,6 +919,44 @@ class ProfileScreenInteractorTest {
             }
         }
 
+    @Test
+    fun `ShortViewed ignores own shorts without calling recordShortView`() = runTest {
+        val mockUser: FirebaseUser = mockk { every { uid } returns "uid-1" }
+        val ownShort = ShortVideo(shortId = "s1", authorUid = "uid-1")
+        every { authRepository.currentUser } returns mockUser
+
+        interactor.actionToResult(
+            ProfileScreenAction.ShortViewed(shortVideo = ownShort, watchedMs = 2_500L)
+        ).test {
+            awaitComplete()
+        }
+
+        coVerify(exactly = 0) { videoRepository.recordShortView(any(), any(), any()) }
+    }
+
+    @Test
+    fun `ShortViewed emits ShortViewRecorded only when recordShortView returns true`() = runTest {
+        val mockUser: FirebaseUser = mockk { every { uid } returns "uid-1" }
+        val otherShort = ShortVideo(shortId = "s2", authorUid = "uid-2")
+        every { authRepository.currentUser } returns mockUser
+        coEvery { videoRepository.recordShortView("uid-1", otherShort, 2_500L) } returns true
+
+        interactor.actionToResult(
+            ProfileScreenAction.ShortViewed(shortVideo = otherShort, watchedMs = 2_500L)
+        ).test {
+            assertEquals(ProfileScreenResult.ShortViewRecorded("s2"), awaitItem())
+            awaitComplete()
+        }
+
+        // Duplicate session view -> recordShortView returns false -> no emission
+        coEvery { videoRepository.recordShortView("uid-1", otherShort, 3_000L) } returns false
+        interactor.actionToResult(
+            ProfileScreenAction.ShortViewed(shortVideo = otherShort, watchedMs = 3_000L)
+        ).test {
+            awaitComplete()
+        }
+    }
+
     private fun utcMillis(year: Int, month: Int, day: Int): Long =
         Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
             clear()
