@@ -158,6 +158,19 @@ object UserProfileScreen :
                 isCommentsSheetOpen = state.isCommentsSheetOpen,
                 comments = state.comments,
                 isCommentsLoading = state.isCommentsLoading,
+                hasMoreComments = state.hasMoreComments,
+                isLoadingMoreComments = state.isLoadingMoreComments,
+                onLoadMore = {
+                    val lastCreatedAt = state.comments.lastOrNull()?.createdAt
+                    if (lastCreatedAt != null) {
+                        processUiAction(
+                            UserProfileScreenAction.LoadMoreComments(
+                                shortId = activeShort.shortId,
+                                afterCreatedAt = lastCreatedAt
+                            )
+                        )
+                    }
+                },
                 commentInput = state.commentInput,
                 isSubmittingComment = state.isSubmittingComment,
                 onCommentInputChanged = {

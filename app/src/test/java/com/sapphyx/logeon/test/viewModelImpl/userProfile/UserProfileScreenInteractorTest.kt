@@ -448,4 +448,65 @@ class UserProfileScreenInteractorTest {
                 )
             }
         }
+
+    @Test
+    fun `LoadMoreComments emits CommentsLoadingMore and CommentsPageLoaded with accurate hasMore flag`() =
+        runTest {
+            val interactor = createInteractor("uid-2")
+            val fullPage = List(VideoRepository.COMMENTS_PAGE_SIZE.toInt()) { index ->
+                ShortComment(
+                    commentId = "c$index",
+                    shortId = "s1",
+                    authorUid = "uid-2",
+                    text = "Comment $index",
+                    createdAt = 1_000L + index
+                )
+            }
+            val partialPage = listOf(
+                ShortComment(
+                    commentId = "c_last",
+                    shortId = "s1",
+                    authorUid = "viewer-1",
+                    text = "Final comment",
+                    createdAt = 2_000L
+                )
+            )
+
+            coEvery {
+                videoRepository.loadMoreComments(shortId = "s1", afterCreatedAt = 999L)
+            } returns fullPage
+            coEvery {
+                videoRepository.loadMoreComments(shortId = "s1", afterCreatedAt = 1_019L)
+            } returns partialPage
+
+            // 1. Full page -> hasMore = true
+            interactor.actionToResult(
+                UserProfileScreenAction.LoadMoreComments(shortId = "s1", afterCreatedAt = 999L)
+            ).test {
+                assertEquals(UserProfileScreenResult.CommentsLoadingMore, awaitItem())
+                assertEquals(
+                    UserProfileScreenResult.CommentsPageLoaded(
+                        newComments = fullPage,
+                        hasMore = true
+                    ),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+
+            // 2. Partial page -> hasMore = false
+            interactor.actionToResult(
+                UserProfileScreenAction.LoadMoreComments(shortId = "s1", afterCreatedAt = 1_019L)
+            ).test {
+                assertEquals(UserProfileScreenResult.CommentsLoadingMore, awaitItem())
+                assertEquals(
+                    UserProfileScreenResult.CommentsPageLoaded(
+                        newComments = partialPage,
+                        hasMore = false
+                    ),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+        }
 }

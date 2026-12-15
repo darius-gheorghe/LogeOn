@@ -89,6 +89,9 @@ class UserProfileScreenInteractor @Inject constructor(
 
             is UserProfileScreenAction.RecordWatchProgress ->
                 handleRecordWatchProgress(action.shortVideo, action.watchedMs)
+
+            is UserProfileScreenAction.LoadMoreComments ->
+                handleLoadMoreComments(action.shortId, action.afterCreatedAt)
         }
 
     private fun observeTargetProfile(): Flow<UserProfileScreenResult> =
@@ -226,6 +229,23 @@ class UserProfileScreenInteractor @Inject constructor(
                 ?: DISPLAY_NAME_NULL_STRING,
             displayName = fbUser?.displayName,
             photoUrl = fbUser?.photoUrl?.toString()
+        )
+    }
+
+    private fun handleLoadMoreComments(
+        shortId: String,
+        afterCreatedAt: Long
+    ): Flow<UserProfileScreenResult> = flow {
+        emit(UserProfileScreenResult.CommentsLoadingMore)
+        val nextPage = videoRepository.loadMoreComments(
+            shortId = shortId,
+            afterCreatedAt = afterCreatedAt
+        )
+        emit(
+            UserProfileScreenResult.CommentsPageLoaded(
+                newComments = nextPage,
+                hasMore = nextPage.size >= VideoRepository.COMMENTS_PAGE_SIZE
+            )
         )
     }
 

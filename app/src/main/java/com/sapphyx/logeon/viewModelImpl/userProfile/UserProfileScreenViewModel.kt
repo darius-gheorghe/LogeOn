@@ -6,6 +6,7 @@ import androidx.media3.datasource.cache.CacheDataSource
 import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
+import com.sapphyx.logeon.data.repository.VideoRepository
 import com.sapphyx.logeon.navigation.NavigationManager
 import com.sapphyx.logeon.viewModel.BaseViewModel
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileShortItem
@@ -72,6 +73,8 @@ class UserProfileScreenViewModel @Inject constructor(
                     activeShort = result.shortVideo,
                     isCommentsSheetOpen = false,
                     comments = emptyList(),
+                    hasMoreComments = false,
+                    isLoadingMoreComments = false,
                     commentInput = "",
                     isSubmittingComment = false
                 )
@@ -81,6 +84,8 @@ class UserProfileScreenViewModel @Inject constructor(
                     activeShort = null,
                     isCommentsSheetOpen = false,
                     comments = emptyList(),
+                    hasMoreComments = false,
+                    isLoadingMoreComments = false,
                     commentInput = "",
                     isSubmittingComment = false
                 )
@@ -124,6 +129,8 @@ class UserProfileScreenViewModel @Inject constructor(
                     isCommentsSheetOpen = true,
                     comments = emptyList(),
                     isCommentsLoading = true,
+                    hasMoreComments = false,
+                    isLoadingMoreComments = false,
                     commentInput = ""
                 )
 
@@ -132,14 +139,38 @@ class UserProfileScreenViewModel @Inject constructor(
                     isCommentsSheetOpen = false,
                     comments = emptyList(),
                     isCommentsLoading = false,
+                    hasMoreComments = false,
+                    isLoadingMoreComments = false,
                     commentInput = "",
                     isSubmittingComment = false
                 )
 
-            is UserProfileScreenResult.CommentsUpdated ->
+            is UserProfileScreenResult.CommentsUpdated -> {
+                val mergedComments = if (previousState.comments.size > result.comments.size) {
+                    (result.comments + previousState.comments).distinctBy { it.commentId }
+                } else {
+                    result.comments
+                }
+                val hasMore = if (previousState.comments.isEmpty()) {
+                    result.comments.size >= VideoRepository.COMMENTS_PAGE_SIZE
+                } else {
+                    previousState.hasMoreComments
+                }
                 previousState.copy(
-                    comments = result.comments,
-                    isCommentsLoading = false
+                    comments = mergedComments,
+                    isCommentsLoading = false,
+                    hasMoreComments = hasMore
+                )
+            }
+
+            is UserProfileScreenResult.CommentsLoadingMore ->
+                previousState.copy(isLoadingMoreComments = true)
+
+            is UserProfileScreenResult.CommentsPageLoaded ->
+                previousState.copy(
+                    comments = (previousState.comments + result.newComments).distinctBy { it.commentId },
+                    isLoadingMoreComments = false,
+                    hasMoreComments = result.hasMore
                 )
 
             is UserProfileScreenResult.CommentInputUpdated ->
@@ -184,6 +215,8 @@ data class UserProfileScreenState(
     val isCommentsSheetOpen: Boolean = false,
     val comments: List<ShortComment> = emptyList(),
     val isCommentsLoading: Boolean = false,
+    val hasMoreComments: Boolean = false,
+    val isLoadingMoreComments: Boolean = false,
     val commentInput: String = "",
     val isSubmittingComment: Boolean = false,
     val cacheDataSourceFactory: CacheDataSource.Factory? = null
@@ -203,6 +236,9 @@ sealed interface UserProfileScreenAction {
         UserProfileScreenAction
 
     data class RecordWatchProgress(val shortVideo: ShortVideo, val watchedMs: Long) :
+        UserProfileScreenAction
+
+    data class LoadMoreComments(val shortId: String, val afterCreatedAt: Long) :
         UserProfileScreenAction
 }
 
@@ -238,5 +274,11 @@ sealed interface UserProfileScreenResult {
     data object CommentSubmitting : UserProfileScreenResult
     data class CommentSubmitted(val shortId: String) : UserProfileScreenResult
     data class CommentSubmitError(val message: String) : UserProfileScreenResult
+    data object CommentsLoadingMore : UserProfileScreenResult
+    data class CommentsPageLoaded(
+        val newComments: List<ShortComment>,
+        val hasMore: Boolean
+    ) : UserProfileScreenResult
+
     data object NavigateBack : UserProfileScreenResult
 }

@@ -5,6 +5,7 @@ import app.cash.turbine.test
 import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
+import com.sapphyx.logeon.data.repository.VideoRepository
 import com.sapphyx.logeon.navigation.NavigationManager
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileShortItem
 import com.sapphyx.logeon.viewModelImpl.userProfile.UserProfileScreenEffect
@@ -282,5 +283,66 @@ class UserProfileScreenViewModelTest {
             assertFalse(dismissed.isCommentsLoading)
             assertEquals(emptyList<ShortComment>(), dismissed.comments)
             assertEquals("", dismissed.commentInput)
+        }
+
+    @Test
+    fun `handleResult manages paginated comments loading, deduplication, and preserves pages on live updates`() =
+        runTest {
+            val short1 = ShortVideo(shortId = "s1", authorUid = "uid-2", commentCount = 25L)
+            val page1 = List(VideoRepository.COMMENTS_PAGE_SIZE.toInt()) { index ->
+                ShortComment(
+                    commentId = "c$index",
+                    text = "Comment $index",
+                    createdAt = 1_000L + index
+                )
+            }
+            val page2 = listOf(
+                ShortComment(commentId = "c19", text = "Duplicate overlap", createdAt = 1_019L),
+                ShortComment(commentId = "c20", text = "Page 2 comment", createdAt = 2_000L)
+            )
+
+            // 1. Open sheet -> resets pagination flags
+            val opened = viewModel.handleResult(
+                UserProfileScreenState(hasMoreComments = true, isLoadingMoreComments = true),
+                UserProfileScreenResult.CommentsSheetOpened(short1)
+            )
+            assertFalse(opened.hasMoreComments)
+            assertFalse(opened.isLoadingMoreComments)
+
+            // 2. Initial full page -> sets hasMoreComments = true
+            val afterPage1 =
+                viewModel.handleResult(opened, UserProfileScreenResult.CommentsUpdated(page1))
+            assertEquals(page1.size, afterPage1.comments.size)
+            assertTrue(afterPage1.hasMoreComments)
+
+            // 3. Loading more -> sets isLoadingMoreComments = true
+            val loadingMore =
+                viewModel.handleResult(afterPage1, UserProfileScreenResult.CommentsLoadingMore)
+            assertTrue(loadingMore.isLoadingMoreComments)
+
+            // 4. Page 2 loaded -> deduplicates overlapping commentId and updates hasMoreComments = false
+            val afterPage2 = viewModel.handleResult(
+                loadingMore,
+                UserProfileScreenResult.CommentsPageLoaded(newComments = page2, hasMore = false)
+            )
+            assertFalse(afterPage2.isLoadingMoreComments)
+            assertFalse(afterPage2.hasMoreComments)
+            assertEquals(page1.size + 1, afterPage2.comments.size)
+            assertEquals("c20", afterPage2.comments.last().commentId)
+
+            // 5. Subsequent live CommentsUpdated preserves already-paginated items
+            val afterLiveUpdate =
+                viewModel.handleResult(afterPage2, UserProfileScreenResult.CommentsUpdated(page1))
+            assertEquals(page1.size + 1, afterLiveUpdate.comments.size)
+
+            // 6. Dismiss resets pagination state
+            val dismissed =
+                viewModel.handleResult(
+                    afterLiveUpdate,
+                    UserProfileScreenResult.CommentsSheetDismissed
+                )
+            assertFalse(dismissed.hasMoreComments)
+            assertFalse(dismissed.isLoadingMoreComments)
+            assertTrue(dismissed.comments.isEmpty())
         }
 }
