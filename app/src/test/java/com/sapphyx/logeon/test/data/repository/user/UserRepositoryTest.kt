@@ -40,6 +40,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -489,16 +490,21 @@ class UserRepositoryTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun `deleteUserData deletes username doc, user doc, profile photo, and evicts profile cache`() =
+    fun `deleteUserData deletes username doc, taste summary doc, user doc, profile photo, and evicts profile cache`() =
         runTest(testDispatcher) {
             val userDocRef: DocumentReference = mockk()
+            val tasteProfileCol: CollectionReference = mockk()
+            val tasteSummaryDocRef: DocumentReference = mockk()
             val usernameDocRef: DocumentReference = mockk()
             val photoRef: StorageReference = mockk()
             val registration: ListenerRegistration = mockk(relaxed = true)
             val listenerSlot = slot<EventListener<DocumentSnapshot>>()
             val transaction: Transaction = mockk(relaxed = true)
             val functionSlot = slot<Transaction.Function<Any?>>()
+
             every { usersCollection.document("uid-1") } returns userDocRef
+            every { userDocRef.collection("taste_profile") } returns tasteProfileCol
+            every { tasteProfileCol.document("summary") } returns tasteSummaryDocRef
             every { userDocRef.addSnapshotListener(capture(listenerSlot)) } returns registration
             every { usernamesCollection.document("alex") } returns usernameDocRef
             every { storageRootRef.child("profile_photos/uid-1/avatar.jpg") } returns photoRef
@@ -507,15 +513,20 @@ class UserRepositoryTest {
                 functionSlot.captured.apply(transaction)
                 Tasks.forResult(null)
             }
+
             // Prime profileFlowCache
             repository.observeUserProfile("uid-1").test {
                 assertEquals(UserProfileState.Loading, awaitItem())
                 cancelAndIgnoreRemainingEvents()
             }
+
             repository.deleteUserData(uid = "uid-1", username = "Alex")
+
             verify(exactly = 1) { transaction.delete(usernameDocRef) }
+            verify(exactly = 1) { transaction.delete(tasteSummaryDocRef) }
             verify(exactly = 1) { transaction.delete(userDocRef) }
             verify(exactly = 1) { photoRef.delete() }
+
             // Re-observing after deleteUserData creates a fresh listener rather than serving evicted entry
             repository.observeUserProfile("uid-1").test {
                 assertEquals(UserProfileState.Loading, awaitItem())
@@ -715,10 +726,16 @@ class UserRepositoryTest {
     fun `deleteUserData skips username deletion when username is blank and rethrows on failure`() =
         runTest {
             val userDocRef: DocumentReference = mockk()
+            val tasteProfileCol: CollectionReference = mockk()
+            val tasteSummaryDocRef: DocumentReference = mockk()
+            val usernameDocRef: DocumentReference = mockk()
             val photoRef: StorageReference = mockk()
             val transaction: Transaction = mockk(relaxed = true)
             val functionSlot = slot<Transaction.Function<Any?>>()
             every { usersCollection.document("uid-1") } returns userDocRef
+            every { userDocRef.collection("taste_profile") } returns tasteProfileCol
+            every { tasteProfileCol.document("summary") } returns tasteSummaryDocRef
+            every { usernamesCollection.document("alex") } returns usernameDocRef
             every { storageRootRef.child("profile_photos/uid-1/avatar.jpg") } returns photoRef
             every { photoRef.delete() } returns Tasks.forResult(null)
             every { firestore.runTransaction(capture(functionSlot)) } answers {
@@ -727,6 +744,7 @@ class UserRepositoryTest {
             }
             repository.deleteUserData(uid = "uid-1", username = "   ")
             verify(exactly = 0) { usernamesCollection.document(any()) }
+            verify(exactly = 1) { transaction.delete(tasteSummaryDocRef) }
             verify(exactly = 1) { transaction.delete(userDocRef) }
             verify(exactly = 1) { photoRef.delete() }
             every { firestore.runTransaction<Any?>(any()) } returns Tasks.forException(
@@ -826,10 +844,14 @@ class UserRepositoryTest {
 
             // Delete user data
             val userDocRef: DocumentReference = mockk()
+            val tasteProfileCol: CollectionReference = mockk()
+            val tasteSummaryDocRef: DocumentReference = mockk()
             val usernameDocRef: DocumentReference = mockk()
             val transaction: Transaction = mockk(relaxed = true)
             val functionSlot = slot<Transaction.Function<Any?>>()
             every { usersCollection.document("uid-1") } returns userDocRef
+            every { userDocRef.collection("taste_profile") } returns tasteProfileCol
+            every { tasteProfileCol.document("summary") } returns tasteSummaryDocRef
             every { usernamesCollection.document("alex") } returns usernameDocRef
             every { firestore.runTransaction(capture(functionSlot)) } answers {
                 functionSlot.captured.apply(transaction)
@@ -1083,10 +1105,14 @@ class UserRepositoryTest {
         assertTrue(repository.isOnboardingCompletedLocally("uid-1"))
 
         val userDocRef: DocumentReference = mockk()
+        val tasteProfileCol: CollectionReference = mockk()
+        val tasteSummaryDocRef: DocumentReference = mockk()
         val usernameDocRef: DocumentReference = mockk()
         val transaction: Transaction = mockk(relaxed = true)
         val functionSlot = slot<Transaction.Function<Any?>>()
         every { usersCollection.document("uid-1") } returns userDocRef
+        every { userDocRef.collection("taste_profile") } returns tasteProfileCol
+        every { tasteProfileCol.document("summary") } returns tasteSummaryDocRef
         every { usernamesCollection.document("alex") } returns usernameDocRef
         every { firestore.runTransaction(capture(functionSlot)) } answers {
             functionSlot.captured.apply(transaction)
@@ -1102,4 +1128,30 @@ class UserRepositoryTest {
         verify { onboardingEditor.remove("onboarded_uid-1") }
         verify { onboardingEditor.apply() }
     }
+
+    @Test
+    fun `observeUserProfile shares a single Firestore listener across concurrent collectors`() =
+        runTest(testDispatcher) {
+            val userDocRef: DocumentReference = mockk()
+            val registration: ListenerRegistration = mockk(relaxed = true)
+            val listenerSlot = slot<EventListener<DocumentSnapshot>>()
+            every { usersCollection.document("uid-1") } returns userDocRef
+            every { userDocRef.addSnapshotListener(capture(listenerSlot)) } returns registration
+
+            val flow1 = repository.observeUserProfile("uid-1")
+            val flow2 = repository.observeUserProfile("uid-1")
+
+            assertSame(flow1, flow2)
+
+            flow1.test {
+                assertEquals(UserProfileState.Loading, awaitItem())
+                flow2.test {
+                    assertEquals(UserProfileState.Loading, awaitItem())
+                    cancelAndIgnoreRemainingEvents()
+                }
+                cancelAndIgnoreRemainingEvents()
+            }
+
+            verify(exactly = 1) { userDocRef.addSnapshotListener(any()) }
+        }
 }

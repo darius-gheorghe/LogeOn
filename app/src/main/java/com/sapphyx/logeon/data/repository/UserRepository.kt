@@ -101,52 +101,54 @@ class UserRepository @Inject constructor(
     }
 
     fun observeUserProfile(uid: String): Flow<UserProfileState> {
-        profileFlowCache[uid]?.let { return it }
+        synchronized(profileFlowCache) {
+            profileFlowCache[uid]?.let { return it }
 
-        val sharedFlow = callbackFlow {
-            val cachedSnapshot = profileSnapshotCache[uid]
-            if (cachedSnapshot != null && cachedSnapshot.onboardingCompleted) {
-                trySend(UserProfileState.Success(cachedSnapshot))
-            } else {
-                trySend(UserProfileState.Loading)
-            }
-
-            val registration = firestore.collection(USERS_COLLECTION)
-                .document(uid)
-                .addSnapshotListener { snapshot, error ->
-                    if (error != null) {
-                        Log.e(LOG_TAG, LOG_OBSERVE_PROFILE_ERROR, error)
-                        if (profileSnapshotCache[uid] == null) {
-                            trySend(
-                                UserProfileState.Error(
-                                    error.message ?: DEFAULT_PROFILE_ERROR
-                                )
-                            )
-                        }
-                        return@addSnapshotListener
-                    }
-
-                    val profile = snapshot?.toObject(UserProfile::class.java)
-                    if (profile != null && profile.onboardingCompleted) {
-                        profileSnapshotCache[uid] = profile
-                        setOnboardingCompletedLocally(uid, true)
-                        trySend(UserProfileState.Success(profile))
-                    } else {
-                        profileSnapshotCache.remove(uid)
-                        setOnboardingCompletedLocally(uid, false)
-                        trySend(UserProfileState.NotFound)
-                    }
+            val sharedFlow = callbackFlow {
+                val cachedSnapshot = profileSnapshotCache[uid]
+                if (cachedSnapshot != null && cachedSnapshot.onboardingCompleted) {
+                    trySend(UserProfileState.Success(cachedSnapshot))
+                } else {
+                    trySend(UserProfileState.Loading)
                 }
 
-            awaitClose { registration.remove() }
-        }.shareIn(
-            scope = externalScope,
-            started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
-            replay = 1
-        )
+                val registration = firestore.collection(USERS_COLLECTION)
+                    .document(uid)
+                    .addSnapshotListener { snapshot, error ->
+                        if (error != null) {
+                            Log.e(LOG_TAG, LOG_OBSERVE_PROFILE_ERROR, error)
+                            if (profileSnapshotCache[uid] == null) {
+                                trySend(
+                                    UserProfileState.Error(
+                                        error.message ?: DEFAULT_PROFILE_ERROR
+                                    )
+                                )
+                            }
+                            return@addSnapshotListener
+                        }
 
-        profileFlowCache[uid] = sharedFlow
-        return sharedFlow
+                        val profile = snapshot?.toObject(UserProfile::class.java)
+                        if (profile != null && profile.onboardingCompleted) {
+                            profileSnapshotCache[uid] = profile
+                            setOnboardingCompletedLocally(uid, true)
+                            trySend(UserProfileState.Success(profile))
+                        } else {
+                            profileSnapshotCache.remove(uid)
+                            setOnboardingCompletedLocally(uid, false)
+                            trySend(UserProfileState.NotFound)
+                        }
+                    }
+
+                awaitClose { registration.remove() }
+            }.shareIn(
+                scope = externalScope,
+                started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
+                replay = 1
+            )
+
+            profileFlowCache[uid] = sharedFlow
+            return sharedFlow
+        }
     }
 
     suspend fun checkUsernameAvailable(username: String): UsernameValidationResult {
@@ -355,6 +357,9 @@ class UserRepository @Inject constructor(
         try {
             val normalizedUsername = username.trim().lowercase()
             val userDocRef = firestore.collection(USERS_COLLECTION).document(uid)
+            val tasteSummaryDocRef = userDocRef
+                .collection(TASTE_PROFILE_SUBCOLLECTION)
+                .document(TASTE_SUMMARY_DOC)
             val usernameDocRef = if (normalizedUsername.isNotEmpty()) {
                 firestore.collection(USERNAMES_COLLECTION).document(normalizedUsername)
             } else {
@@ -364,6 +369,7 @@ class UserRepository @Inject constructor(
                 if (usernameDocRef != null) {
                     transaction.delete(usernameDocRef)
                 }
+                transaction.delete(tasteSummaryDocRef)
                 transaction.delete(userDocRef)
             }.await()
             deleteProfilePhoto(uid)
@@ -525,6 +531,8 @@ class UserRepository @Inject constructor(
         const val SEARCH_CACHE_TTL_MS = 60_000L
         const val ONBOARDING_PREFS_NAME = "user_onboarding_prefs"
         const val ONBOARDED_KEY_PREFIX = "onboarded_"
+        const val TASTE_PROFILE_SUBCOLLECTION = "taste_profile"
+        const val TASTE_SUMMARY_DOC = "summary"
     }
 }
 
