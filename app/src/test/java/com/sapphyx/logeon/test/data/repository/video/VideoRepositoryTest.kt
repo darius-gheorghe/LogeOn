@@ -326,10 +326,15 @@ class VideoRepositoryTest {
     fun `deleteShort removes Firestore doc and ignores missing storage file`() = runTest {
         val collection: CollectionReference = mockk()
         val docRef: DocumentReference = mockk()
+        val emptySubSnap: QuerySnapshot = mockk { every { isEmpty } returns true }
+        val subCol: CollectionReference = mockk {
+            every { get() } returns Tasks.forResult(emptySubSnap)
+        }
         val rootRef: StorageReference = mockk()
         val fileRef: StorageReference = mockk()
         every { firestore.collection("shorts") } returns collection
         every { collection.document("s1") } returns docRef
+        every { docRef.collection(any()) } returns subCol
         every { docRef.delete() } returns Tasks.forResult(null)
         every { storage.reference } returns rootRef
         every { rootRef.child("shorts/uid-1/s1.mp4") } returns fileRef
@@ -337,7 +342,11 @@ class VideoRepositoryTest {
             every { errorCode } returns StorageException.ERROR_OBJECT_NOT_FOUND
         }
         every { fileRef.delete() } returns Tasks.forException(notFoundException)
+
         repository.deleteShort(uid = "uid-1", shortId = "s1")
+
+        verify(exactly = 1) { docRef.collection("likes") }
+        verify(exactly = 1) { docRef.collection("comments") }
         verify(exactly = 1) { docRef.delete() }
         verify(exactly = 1) { fileRef.delete() }
     }
@@ -361,6 +370,12 @@ class VideoRepositoryTest {
             val writeBatch: com.google.firebase.firestore.WriteBatch = mockk()
             val rootRef: StorageReference = mockk()
             val fileRef: StorageReference = mockk()
+
+            val emptySubSnap: QuerySnapshot = mockk { every { isEmpty } returns true }
+            val subCol: CollectionReference = mockk {
+                every { get() } returns Tasks.forResult(emptySubSnap)
+            }
+            every { doc1.collection(any()) } returns subCol
 
             every { firestore.collection("shorts") } returns collection
             every { collection.whereEqualTo("authorUid", "uid-1") } returns whereQuery
@@ -503,10 +518,15 @@ class VideoRepositoryTest {
     fun `deleteShort rethrows non-not-found StorageException and Firestore exceptions`() = runTest {
         val collection: CollectionReference = mockk()
         val docRef: DocumentReference = mockk()
+        val emptySubSnap: QuerySnapshot = mockk { every { isEmpty } returns true }
+        val subCol: CollectionReference = mockk {
+            every { get() } returns Tasks.forResult(emptySubSnap)
+        }
         val rootRef: StorageReference = mockk()
         val fileRef: StorageReference = mockk()
         every { firestore.collection("shorts") } returns collection
         every { collection.document("s1") } returns docRef
+        every { docRef.collection(any()) } returns subCol
         every { docRef.delete() } returns Tasks.forResult(null)
         every { storage.reference } returns rootRef
         every { rootRef.child("shorts/uid-1/s1.mp4") } returns fileRef
@@ -522,6 +542,41 @@ class VideoRepositoryTest {
         }
         assertTrue(caughtStorageError)
     }
+
+    @Test
+    fun `deleteShort removes subcollections, Firestore doc, and ignores missing storage file`() =
+        runTest {
+            val collection: CollectionReference = mockk()
+            val docRef: DocumentReference = mockk()
+            val emptySubSnap: QuerySnapshot = mockk { every { isEmpty } returns true }
+            val likesSub: CollectionReference = mockk {
+                every { get() } returns Tasks.forResult(emptySubSnap)
+            }
+            val commentsSub: CollectionReference = mockk {
+                every { get() } returns Tasks.forResult(emptySubSnap)
+            }
+            val rootRef: StorageReference = mockk()
+            val fileRef: StorageReference = mockk()
+
+            every { firestore.collection("shorts") } returns collection
+            every { collection.document("s1") } returns docRef
+            every { docRef.collection("likes") } returns likesSub
+            every { docRef.collection("comments") } returns commentsSub
+            every { docRef.delete() } returns Tasks.forResult(null)
+            every { storage.reference } returns rootRef
+            every { rootRef.child("shorts/uid-1/s1.mp4") } returns fileRef
+            val notFoundException: StorageException = mockk {
+                every { errorCode } returns StorageException.ERROR_OBJECT_NOT_FOUND
+            }
+            every { fileRef.delete() } returns Tasks.forException(notFoundException)
+
+            repository.deleteShort(uid = "uid-1", shortId = "s1")
+
+            verify(exactly = 1) { likesSub.get() }
+            verify(exactly = 1) { commentsSub.get() }
+            verify(exactly = 1) { docRef.delete() }
+            verify(exactly = 1) { fileRef.delete() }
+        }
 
     @Test
     fun `deleteAllUserShorts rethrows exceptions when query fails`() = runTest {
@@ -1332,4 +1387,18 @@ class VideoRepositoryTest {
             assertEquals(setOf("s1"), repository.getLikedShortIds("uid-1", listOf("s1")))
             verify(exactly = 3) { uidQuery.get() }
         }
+
+    @Test
+    fun `recordWatchProgress ignores accidental sub-250ms scroll flings`() = runTest {
+        val short = ShortVideo(
+            shortId = "s1",
+            authorUid = "other-user",
+            durationMs = 10_000L,
+            tags = listOf("music")
+        )
+
+        repository.recordWatchProgress(uid = "uid-1", short = short, watchedMs = 100L)
+
+        verify(exactly = 0) { firestore.runTransaction<Any>(any()) }
+    }
 }

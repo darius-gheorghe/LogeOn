@@ -38,10 +38,12 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -257,10 +259,9 @@ class VideoRepository @OptIn(UnstableApi::class)
 
     suspend fun deleteShort(uid: String, shortId: String) {
         try {
-            firestore.collection(SHORTS_COLLECTION)
-                .document(shortId)
-                .delete()
-                .await()
+            val shortRef = firestore.collection(SHORTS_COLLECTION).document(shortId)
+            deleteShortSubcollections(shortRef)
+            shortRef.delete().await()
             deleteShortStorageFile(uid = uid, shortId = shortId)
             feedCache.clear()
             commentsFlowCache.remove(shortId)
@@ -281,6 +282,11 @@ class VideoRepository @OptIn(UnstableApi::class)
                 .get()
                 .await()
             if (!snapshot.isEmpty) {
+                coroutineScope {
+                    snapshot.documents.map { doc ->
+                        async { deleteShortSubcollections(doc.reference) }
+                    }.awaitAll()
+                }
                 snapshot.documents.chunked(BATCH_UPDATE_LIMIT).forEach { chunk ->
                     val batch = firestore.batch()
                     chunk.forEach { doc ->
@@ -627,7 +633,7 @@ class VideoRepository @OptIn(UnstableApi::class)
         short: ShortVideo,
         watchedMs: Long
     ) {
-        if (uid.isBlank() || short.durationMs <= 0L) return
+        if (uid.isBlank() || short.durationMs <= 0L || watchedMs < MIN_VALID_WATCH_MS) return
         val watchRatio = watchedMs.toDouble() / short.durationMs.toDouble()
         val deltaScore = when {
             watchRatio >= HIGH_WATCH_RATIO -> SIGNAL_COMPLETION_DELTA
@@ -648,16 +654,27 @@ class VideoRepository @OptIn(UnstableApi::class)
     suspend fun precacheShort(videoUrl: String) {
         if (videoUrl.isBlank() || !prefetchedUrls.add(videoUrl)) return
         withContext(Dispatchers.IO) {
-            runCatching {
-                val dataSource = cacheDataSourceFactory.createDataSource()
-                val dataSpec = DataSpec.Builder()
-                    .setUri(videoUrl)
-                    .setPosition(0L)
-                    .setLength(PRECACHE_BYTES)
-                    .build()
-                CacheWriter(dataSource, dataSpec, null, null).cache()
-            }.onFailure {
+            val dataSource = cacheDataSourceFactory.createDataSource()
+            val dataSpec = DataSpec.Builder()
+                .setUri(videoUrl)
+                .setPosition(0L)
+                .setLength(PRECACHE_BYTES)
+                .build()
+            val writer = CacheWriter(dataSource, dataSpec, null, null)
+            val completionHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) {
+                    writer.cancel()
+                }
+            }
+            try {
+                writer.cache()
+            } catch (e: CancellationException) {
                 prefetchedUrls.remove(videoUrl)
+                throw e
+            } catch (_: Exception) {
+                prefetchedUrls.remove(videoUrl)
+            } finally {
+                completionHandle?.dispose()
             }
         }
     }
@@ -752,7 +769,7 @@ class VideoRepository @OptIn(UnstableApi::class)
                 .document(uid)
                 .collection(TASTE_PROFILE_SUBCOLLECTION)
                 .document(TASTE_SUMMARY_DOC)
-            firestore.runTransaction { transaction ->
+            val committedProfile = firestore.runTransaction { transaction ->
                 val current = transaction.get(summaryRef)
                     .toObject(UserTasteProfile::class.java)
                     ?: UserTasteProfile()
@@ -785,8 +802,9 @@ class VideoRepository @OptIn(UnstableApi::class)
                     updatedAt = System.currentTimeMillis()
                 )
                 transaction.set(summaryRef, updatedProfile)
-                tasteProfileCache[uid] = updatedProfile
+                updatedProfile
             }.await()
+            tasteProfileCache[uid] = committedProfile
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -815,6 +833,21 @@ class VideoRepository @OptIn(UnstableApi::class)
             }
             if (changed) {
                 feedCache[uid] = entry.copy(shorts = updatedShorts)
+            }
+        }
+    }
+
+    private suspend fun deleteShortSubcollections(
+        shortRef: com.google.firebase.firestore.DocumentReference
+    ) {
+        listOf(LIKES_SUBCOLLECTION, COMMENTS_SUBCOLLECTION).forEach { subcollection ->
+            val subSnap = shortRef.collection(subcollection).get().await()
+            if (!subSnap.isEmpty) {
+                subSnap.documents.chunked(BATCH_UPDATE_LIMIT).forEach { chunk ->
+                    val batch = firestore.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                }
             }
         }
     }
@@ -880,6 +913,7 @@ class VideoRepository @OptIn(UnstableApi::class)
         private const val FIELD_AUTHOR_DISPLAY_NAME = "authorDisplayName"
         private const val FIELD_AUTHOR_PHOTO_URL = "authorPhotoUrl"
         private const val LOG_SYNC_AUTHOR_ERROR = "Failed to sync author profile on shorts"
+        private const val MIN_VALID_WATCH_MS = 250L
     }
 }
 
