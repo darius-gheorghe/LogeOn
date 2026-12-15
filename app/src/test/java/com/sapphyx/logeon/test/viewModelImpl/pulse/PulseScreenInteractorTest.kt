@@ -46,6 +46,9 @@ class PulseScreenInteractorTest {
         every { authRepository.currentUser } returns firebaseUser
         every { firebaseUser.uid } returns "uid-1"
         every { userRepository.getCachedUserProfile(any()) } returns null
+        every { userRepository.followingUidsFlow } returns kotlinx.coroutines.flow.MutableStateFlow(
+            emptySet()
+        )
 
         interactor = PulseScreenInteractor(
             authRepository = authRepository,
@@ -77,18 +80,23 @@ class PulseScreenInteractorTest {
             coEvery { videoRepository.getLikedShortIds("uid-1", listOf("s2")) } returns emptySet()
 
             interactor.initResults().test {
-                assertEquals(
-                    PulseScreenResult.CacheFactoryReady(cacheDataSourceFactory),
-                    awaitItem()
+                val initialItems = List(5) { awaitItem() }
+                assertTrue(
+                    initialItems.contains(
+                        PulseScreenResult.CacheFactoryReady(cacheDataSourceFactory)
+                    )
                 )
-                assertEquals(PulseScreenResult.FeedLoading, awaitItem())
-                assertEquals(
-                    PulseScreenResult.FeedLoaded(
-                        shorts = listOf(s1, s2),
-                        likedShortIds = setOf("s1")
-                    ),
-                    awaitItem()
+                assertTrue(initialItems.contains(PulseScreenResult.CurrentUserReady("uid-1")))
+                assertTrue(initialItems.contains(PulseScreenResult.FeedLoading))
+                assertTrue(
+                    initialItems.contains(
+                        PulseScreenResult.FeedLoaded(
+                            shorts = listOf(s1, s2),
+                            likedShortIds = setOf("s1")
+                        )
+                    )
                 )
+                assertTrue(initialItems.contains(PulseScreenResult.FollowingSetSynced(emptySet())))
 
                 // RefreshFeed emits FeedRefreshing then FeedLoaded(forceRefresh = true)
                 interactor.actionToResult(PulseScreenAction.RefreshFeed).test {
@@ -134,15 +142,23 @@ class PulseScreenInteractorTest {
             } returns listOf(s1)
 
             interactor.initResults().test {
-                assertEquals(
-                    PulseScreenResult.CacheFactoryReady(cacheDataSourceFactory),
-                    awaitItem()
+                val initialItems = List(5) { awaitItem() }
+                assertTrue(
+                    initialItems.contains(
+                        PulseScreenResult.CacheFactoryReady(cacheDataSourceFactory)
+                    )
                 )
-                assertEquals(PulseScreenResult.FeedLoading, awaitItem())
-                assertEquals(
-                    PulseScreenResult.FeedLoaded(shorts = listOf(s1), likedShortIds = emptySet()),
-                    awaitItem()
+                assertTrue(initialItems.contains(PulseScreenResult.CurrentUserReady("")))
+                assertTrue(initialItems.contains(PulseScreenResult.FeedLoading))
+                assertTrue(
+                    initialItems.contains(
+                        PulseScreenResult.FeedLoaded(
+                            shorts = listOf(s1),
+                            likedShortIds = emptySet()
+                        )
+                    )
                 )
+                assertTrue(initialItems.contains(PulseScreenResult.FollowingSetSynced(emptySet())))
 
                 // Trigger retry with exception (null message -> fallback message)
                 coEvery {
@@ -150,8 +166,7 @@ class PulseScreenInteractorTest {
                         uid = "",
                         forceRefresh = false
                     )
-                } throws
-                        RuntimeException()
+                } throws RuntimeException()
                 interactor.actionToResult(PulseScreenAction.RetryFeedLoad).test {
                     assertEquals(PulseScreenResult.FeedLoading, awaitItem())
                     awaitComplete()
@@ -168,8 +183,7 @@ class PulseScreenInteractorTest {
                         uid = "",
                         forceRefresh = false
                     )
-                } throws
-                        RuntimeException("Custom feed error")
+                } throws RuntimeException("Custom feed error")
                 interactor.actionToResult(PulseScreenAction.RetryFeedLoad).test {
                     assertEquals(PulseScreenResult.FeedLoading, awaitItem())
                     awaitComplete()
@@ -193,10 +207,17 @@ class PulseScreenInteractorTest {
         every { videoRepository.observeShortComments("s1") } returns flowOf(listOf(comment))
 
         interactor.initResults().test {
-            // Drain initial feed emissions
-            assertEquals(PulseScreenResult.CacheFactoryReady(cacheDataSourceFactory), awaitItem())
-            assertEquals(PulseScreenResult.FeedLoading, awaitItem())
-            assertEquals(PulseScreenResult.FeedLoaded(emptyList(), emptySet()), awaitItem())
+            // Drain initial 5 startup emissions
+            val initialItems = List(5) { awaitItem() }
+            assertTrue(
+                initialItems.contains(
+                    PulseScreenResult.CacheFactoryReady(cacheDataSourceFactory)
+                )
+            )
+            assertTrue(initialItems.contains(PulseScreenResult.CurrentUserReady("uid-1")))
+            assertTrue(initialItems.contains(PulseScreenResult.FeedLoading))
+            assertTrue(initialItems.contains(PulseScreenResult.FeedLoaded(emptyList(), emptySet())))
+            assertTrue(initialItems.contains(PulseScreenResult.FollowingSetSynced(emptySet())))
 
             // Open comments sheet
             interactor.actionToResult(PulseScreenAction.OpenCommentsClick(short)).test {
@@ -560,5 +581,82 @@ class PulseScreenInteractorTest {
                 )
                 awaitComplete()
             }
+        }
+
+    @Test
+    fun `ToggleFollowClick emits optimistic FollowUpdated, calls repository, and rolls back on failure`() =
+        runTest {
+            // 1. Follow success (false -> true)
+            coEvery { userRepository.toggleFollow("uid-1", "a1", false) } returns true
+            interactor.actionToResult(
+                PulseScreenAction.ToggleFollowAuthorClick(
+                    authorUid = "a1",
+                    currentlyFollowing = false
+                )
+            ).test {
+                assertEquals(
+                    PulseScreenResult.FollowUpdated(targetUid = "a1", isFollowing = true),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            coVerify(exactly = 1) { userRepository.toggleFollow("uid-1", "a1", false) }
+
+            // 2. Follow failure rolls back optimistic state (true -> false)
+            coEvery {
+                userRepository.toggleFollow("uid-1", "a1", false)
+            } throws RuntimeException("Follow failed")
+            interactor.actionToResult(
+                PulseScreenAction.ToggleFollowAuthorClick(
+                    authorUid = "a1",
+                    currentlyFollowing = false
+                )
+            ).test {
+                assertEquals(
+                    PulseScreenResult.FollowUpdated(targetUid = "a1", isFollowing = true),
+                    awaitItem()
+                )
+                assertEquals(
+                    PulseScreenResult.FollowUpdated(targetUid = "a1", isFollowing = false),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+
+            // 3. Self-follow or logged-out user -> emits nothing
+            interactor.actionToResult(
+                PulseScreenAction.ToggleFollowAuthorClick(
+                    authorUid = "uid-1",
+                    currentlyFollowing = false
+                )
+            ).test {
+                awaitComplete()
+            }
+
+            every { authRepository.currentUser } returns null
+            interactor.actionToResult(
+                PulseScreenAction.ToggleFollowAuthorClick(
+                    authorUid = "a1",
+                    currentlyFollowing = false
+                )
+            ).test {
+                awaitComplete()
+            }
+        }
+
+
+    @Test
+    fun `ShortViewed delegates to videoRepository recordShortView without emitting results`() =
+        runTest {
+            val short = ShortVideo(shortId = "s1", authorUid = "a1")
+            coEvery { videoRepository.recordShortView("uid-1", short, 2_500L) } returns true
+
+            interactor.actionToResult(
+                PulseScreenAction.ShortViewed(shortVideo = short, watchedMs = 2_500L)
+            ).test {
+                awaitComplete()
+            }
+
+            coVerify(exactly = 1) { videoRepository.recordShortView("uid-1", short, 2_500L) }
         }
 }
