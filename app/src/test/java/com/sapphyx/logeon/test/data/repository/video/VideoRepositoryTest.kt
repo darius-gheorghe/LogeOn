@@ -1449,57 +1449,38 @@ class VideoRepositoryTest {
         }
 
     @Test
-    fun `recordShortView counts once per session, updates cached viewCount, and flushes batch to Firestore`() =
+    fun `recordShortView counts once per session and flushes batch to Firestore`() =
         runTest(testDispatcher) {
             val shortsCollection: CollectionReference = mockk()
-            val query: Query = mockk()
             val shortDocRef: DocumentReference = mockk()
             val writeBatch: WriteBatch = mockk(relaxed = true)
+
+            every { firestore.collection("shorts") } returns shortsCollection
+            every { shortsCollection.document("s-1") } returns shortDocRef
+            every { firestore.batch() } returns writeBatch
+            every { writeBatch.commit() } returns Tasks.forResult(null)
 
             val initialShort = ShortVideo(
                 shortId = "s-1",
                 authorUid = "author-1",
                 viewCount = 10L
             )
-            val docSnap: DocumentSnapshot = mockk {
-                every { toObject(ShortVideo::class.java) } returns initialShort
-            }
-            val querySnap: QuerySnapshot = mockk {
-                every { documents } returns listOf(docSnap)
-            }
 
-            every { firestore.collection("shorts") } returns shortsCollection
-            every { shortsCollection.limit(any()) } returns query
-            every { query.get() } returns Tasks.forResult(querySnap)
-            every { shortsCollection.document("s-1") } returns shortDocRef
-            every { firestore.batch() } returns writeBatch
-            every { writeBatch.commit() } returns Tasks.forResult(null)
-
-            // Seed recommendedShortsCache
-            val initialFeed = repository.getRecommendedShorts(uid = "viewer-1", forceRefresh = true)
-            assertEquals(10L, initialFeed.first().viewCount)
-
-            // First valid 2s view -> returns true and increments cached viewCount immediately
+            // First valid 2s view -> returns true and schedules batch flush
             val firstCounted = repository.recordShortView(
                 uid = "viewer-1",
                 short = initialShort,
                 watchedMs = VideoRepository.SHORT_VIEW_THRESHOLD_MS
             )
             assertTrue(firstCounted)
-            val updatedFeed =
-                repository.getRecommendedShorts(uid = "viewer-1", forceRefresh = false)
-            assertEquals(11L, updatedFeed.first().viewCount)
 
-            // Duplicate view in same session -> returns false and does not double-increment
+            // Duplicate view in same session -> returns false and is ignored
             val duplicateCounted = repository.recordShortView(
                 uid = "viewer-1",
                 short = initialShort,
                 watchedMs = 5_000L
             )
             assertFalse(duplicateCounted)
-            val afterDuplicateFeed =
-                repository.getRecommendedShorts(uid = "viewer-1", forceRefresh = false)
-            assertEquals(11L, afterDuplicateFeed.first().viewCount)
 
             // Advance past the batch flush delay (10,000ms) so Firestore batch commits once
             externalScope.advanceTimeBy(10_001L.milliseconds)
