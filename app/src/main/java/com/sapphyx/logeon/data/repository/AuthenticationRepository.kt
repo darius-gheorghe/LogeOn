@@ -252,23 +252,12 @@ class AuthenticationRepository @Inject constructor(
         val response = try {
             val credential = EmailAuthProvider.getCredential(email, currentPassword)
             user.reauthenticate(credential).await()
-            _isAccountDeletionInProgress.value = true
-            _manualRefreshTrigger.tryEmit(Unit)
-            onBeforeAuthDelete(user.uid)
-            user.delete().await()
-            signOut()
-            AccountSecurityResponse.Success
+            performAccountDeletion(user = user, onBeforeAuthDelete = onBeforeAuthDelete)
         } catch (e: CancellationException) {
-            _isAccountDeletionInProgress.value = false
-            _manualRefreshTrigger.tryEmit(Unit)
             throw e
         } catch (e: Exception) {
-            _isAccountDeletionInProgress.value = false
-            _manualRefreshTrigger.tryEmit(Unit)
             Log.e(LOG_TAG, LOG_DELETE_ACCOUNT_ERROR, e)
             AccountSecurityResponse.Error(e.message ?: DEFAULT_DELETE_ACCOUNT_ERROR)
-        } finally {
-            _isAccountDeletionInProgress.value = false
         }
 
         emit(response)
@@ -298,33 +287,18 @@ class AuthenticationRepository @Inject constructor(
                 AccountSecurityResponse.Error(GOOGLE_LOGIN_DEFAULT_ERROR)
             } else {
                 user.reauthenticate(credential).await()
-                _isAccountDeletionInProgress.value = true
-                _manualRefreshTrigger.tryEmit(Unit)
-                onBeforeAuthDelete(user.uid)
-                user.delete().await()
-                signOut()
-                AccountSecurityResponse.Success
+                performAccountDeletion(user = user, onBeforeAuthDelete = onBeforeAuthDelete)
             }
         } catch (e: CancellationException) {
-            _isAccountDeletionInProgress.value = false
-            _manualRefreshTrigger.tryEmit(Unit)
             throw e
         } catch (e: GetCredentialCancellationException) {
-            _isAccountDeletionInProgress.value = false
-            _manualRefreshTrigger.tryEmit(Unit)
             Log.e(LOG_TAG, LOG_CREDENTIAL_CANCELLATION_EXCEPTION_MESSAGE, e)
             AccountSecurityResponse.Cancelled
         } catch (e: GoogleIdTokenParsingException) {
-            _isAccountDeletionInProgress.value = false
-            _manualRefreshTrigger.tryEmit(Unit)
             AccountSecurityResponse.Error(e.message ?: GOOGLE_LOGIN_DEFAULT_ERROR)
         } catch (e: Exception) {
-            _isAccountDeletionInProgress.value = false
-            _manualRefreshTrigger.tryEmit(Unit)
             Log.e(LOG_TAG, LOG_DELETE_ACCOUNT_ERROR, e)
             AccountSecurityResponse.Error(e.message ?: DEFAULT_DELETE_ACCOUNT_ERROR)
-        } finally {
-            _isAccountDeletionInProgress.value = false
         }
 
         emit(response)
@@ -422,6 +396,31 @@ class AuthenticationRepository @Inject constructor(
         val digest = md.digest(bytes)
         return digest.fold(INITIAL_FOLD) { str, it ->
             str + DIGEST_FORMAT.format(it)
+        }
+    }
+
+    private suspend fun performAccountDeletion(
+        user: FirebaseUser,
+        onBeforeAuthDelete: suspend (uid: String) -> Unit
+    ): AccountSecurityResponse {
+        return try {
+            _isAccountDeletionInProgress.value = true
+            _manualRefreshTrigger.tryEmit(Unit)
+            onBeforeAuthDelete(user.uid)
+            user.delete().await()
+            signOut()
+            AccountSecurityResponse.Success
+        } catch (e: CancellationException) {
+            _isAccountDeletionInProgress.value = false
+            _manualRefreshTrigger.tryEmit(Unit)
+            throw e
+        } catch (e: Exception) {
+            _isAccountDeletionInProgress.value = false
+            _manualRefreshTrigger.tryEmit(Unit)
+            Log.e(LOG_TAG, LOG_DELETE_ACCOUNT_ERROR, e)
+            AccountSecurityResponse.Error(e.message ?: DEFAULT_DELETE_ACCOUNT_ERROR)
+        } finally {
+            _isAccountDeletionInProgress.value = false
         }
     }
 
