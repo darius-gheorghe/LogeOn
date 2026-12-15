@@ -355,15 +355,20 @@ class VideoRepositoryTest {
                 every { reference } returns doc1
             }
             val querySnapshot: QuerySnapshot = mockk {
+                every { isEmpty } returns false
                 every { documents } returns listOf(snap1)
             }
+            val writeBatch: com.google.firebase.firestore.WriteBatch = mockk()
             val rootRef: StorageReference = mockk()
             val fileRef: StorageReference = mockk()
+
             every { firestore.collection("shorts") } returns collection
             every { collection.whereEqualTo("authorUid", "uid-1") } returns whereQuery
             every { whereQuery.addSnapshotListener(capture(listenerSlot)) } returns registration
             every { whereQuery.get() } returns Tasks.forResult(querySnapshot)
-            every { doc1.delete() } returns Tasks.forResult(null)
+            every { firestore.batch() } returns writeBatch
+            every { writeBatch.delete(doc1) } returns writeBatch
+            every { writeBatch.commit() } returns Tasks.forResult(null)
             every { storage.reference } returns rootRef
             every { rootRef.child("shorts/uid-1/s1.mp4") } returns fileRef
             every { fileRef.delete() } returns Tasks.forResult(null)
@@ -375,7 +380,8 @@ class VideoRepositoryTest {
             }
 
             repository.deleteAllUserShorts("uid-1")
-            verify(exactly = 1) { doc1.delete() }
+            verify(exactly = 1) { writeBatch.delete(doc1) }
+            verify(exactly = 1) { writeBatch.commit() }
             verify(exactly = 1) { fileRef.delete() }
 
             // Re-observing after deleteAllUserShorts opens a fresh listener
@@ -688,13 +694,14 @@ class VideoRepositoryTest {
             assertEquals(listOf(s1), second)
             verify(exactly = 1) { limitedQuery.get() }
 
-            // 3. forceRefresh = true bypasses cache
+            // 3. forceRefresh = true bypasses feed cache, while reusing cached taste profile
             repository.getRecommendedShorts(uid = "uid-1", forceRefresh = true)
             verify(exactly = 2) { limitedQuery.get() }
+            verify(exactly = 1) { summaryDoc.get() }
 
             // 4. Blank uid skips taste profile lookup
             repository.getRecommendedShorts(uid = "", forceRefresh = true)
-            verify(exactly = 2) { summaryDoc.get() }
+            verify(exactly = 1) { summaryDoc.get() }
         }
 
     @Test
@@ -922,39 +929,31 @@ class VideoRepositoryTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun `getLikedShortIds batches uncached checks and reuses likedShortsCache`() = runTest {
-        val shortsCollection: CollectionReference = mockk()
-        val shortDoc1: DocumentReference = mockk()
-        val shortDoc2: DocumentReference = mockk()
-        val likes1: CollectionReference = mockk()
-        val likes2: CollectionReference = mockk()
-        val likeDoc1: DocumentReference = mockk()
-        val likeDoc2: DocumentReference = mockk()
-        val snapTrue: DocumentSnapshot = mockk { every { exists() } returns true }
-        val snapFalse: DocumentSnapshot = mockk { every { exists() } returns false }
+    fun `getLikedShortIds hydrates via single collectionGroup query and reuses likedShortsCache`() =
+        runTest {
+            val likesGroup: Query = mockk()
+            val uidQuery: Query = mockk()
+            val shortDoc1: DocumentReference = mockk { every { id } returns "s1" }
+            val likesCollection1: CollectionReference = mockk { every { parent } returns shortDoc1 }
+            val likeDocRef1: DocumentReference = mockk { every { parent } returns likesCollection1 }
+            val likeSnap1: DocumentSnapshot = mockk { every { reference } returns likeDocRef1 }
+            val querySnap: QuerySnapshot = mockk { every { documents } returns listOf(likeSnap1) }
 
-        every { firestore.collection("shorts") } returns shortsCollection
-        every { shortsCollection.document("s1") } returns shortDoc1
-        every { shortsCollection.document("s2") } returns shortDoc2
-        every { shortDoc1.collection("likes") } returns likes1
-        every { shortDoc2.collection("likes") } returns likes2
-        every { likes1.document("uid-1") } returns likeDoc1
-        every { likes2.document("uid-1") } returns likeDoc2
-        every { likeDoc1.get() } returns Tasks.forResult(snapTrue)
-        every { likeDoc2.get() } returns Tasks.forResult(snapFalse)
+            every { firestore.collectionGroup("likes") } returns likesGroup
+            every { likesGroup.whereEqualTo("uid", "uid-1") } returns uidQuery
+            every { uidQuery.get() } returns Tasks.forResult(querySnap)
 
-        assertEquals(emptySet<String>(), repository.getLikedShortIds("", listOf("s1")))
-        assertEquals(emptySet<String>(), repository.getLikedShortIds("uid-1", emptyList()))
+            assertEquals(emptySet<String>(), repository.getLikedShortIds("", listOf("s1")))
+            assertEquals(emptySet<String>(), repository.getLikedShortIds("uid-1", emptyList()))
 
-        val firstBatch = repository.getLikedShortIds("uid-1", listOf("s1", "s2", "s1"))
-        assertEquals(setOf("s1"), firstBatch)
+            val firstBatch = repository.getLikedShortIds("uid-1", listOf("s1", "s2", "s1"))
+            assertEquals(setOf("s1"), firstBatch)
 
-        // Second call serves completely from likedShortsCache with 0 extra Firestore reads
-        val secondBatch = repository.getLikedShortIds("uid-1", listOf("s1", "s2"))
-        assertEquals(setOf("s1"), secondBatch)
-        verify(exactly = 1) { likeDoc1.get() }
-        verify(exactly = 1) { likeDoc2.get() }
-    }
+            // Second call serves completely from likedShortsCache with 0 extra Firestore reads
+            val secondBatch = repository.getLikedShortIds("uid-1", listOf("s1", "s2"))
+            assertEquals(setOf("s1"), secondBatch)
+            verify(exactly = 1) { uidQuery.get() }
+        }
 
     @Test
     fun `getRecommendedShorts updates cached counts on like and comment and falls back to cache on error`() =
@@ -1164,60 +1163,67 @@ class VideoRepositoryTest {
     }
 
     @Test
-    fun `syncAuthorProfileOnShorts batch updates shorts and comments and invalidates cache`() = runTest {
-        val shortsCollection: CollectionReference = mockk()
-        val authorShortsQuery: Query = mockk()
-        val shortDocRef: DocumentReference = mockk()
-        val shortDocSnap: DocumentSnapshot = mockk { every { reference } returns shortDocRef }
-        val shortsQuerySnap: QuerySnapshot = mockk {
-            every { isEmpty } returns false
-            every { documents } returns listOf(shortDocSnap)
+    fun `syncAuthorProfileOnShorts batch updates shorts and comments and invalidates cache`() =
+        runTest {
+            val shortsCollection: CollectionReference = mockk()
+            val authorShortsQuery: Query = mockk()
+            val shortDocRef: DocumentReference = mockk()
+            val shortDocSnap: DocumentSnapshot = mockk { every { reference } returns shortDocRef }
+            val shortsQuerySnap: QuerySnapshot = mockk {
+                every { isEmpty } returns false
+                every { documents } returns listOf(shortDocSnap)
+            }
+
+            val commentsGroupQuery: Query = mockk()
+            val authorCommentsQuery: Query = mockk()
+            val commentDocRef: DocumentReference = mockk()
+            val commentDocSnap: DocumentSnapshot =
+                mockk { every { reference } returns commentDocRef }
+            val commentsQuerySnap: QuerySnapshot = mockk {
+                every { isEmpty } returns false
+                every { documents } returns listOf(commentDocSnap)
+            }
+
+            val batch: com.google.firebase.firestore.WriteBatch = mockk(relaxed = true)
+
+            every { firestore.collection("shorts") } returns shortsCollection
+            every { shortsCollection.whereEqualTo("authorUid", "uid-1") } returns authorShortsQuery
+            every { authorShortsQuery.get() } returns Tasks.forResult(shortsQuerySnap)
+
+            every { firestore.collectionGroup("comments") } returns commentsGroupQuery
+            every {
+                commentsGroupQuery.whereEqualTo(
+                    "authorUid",
+                    "uid-1"
+                )
+            } returns authorCommentsQuery
+            every { authorCommentsQuery.get() } returns Tasks.forResult(commentsQuerySnap)
+
+            every { firestore.batch() } returns batch
+            every { batch.commit() } returns Tasks.forResult(null)
+
+            val expectedFields = mapOf(
+                "authorUsername" to "alex_updated",
+                "authorDisplayName" to "Alex Updated",
+                "authorPhotoUrl" to "https://example.com"
+            )
+
+            var invalidated = false
+            val job = launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) {
+                repository.feedInvalidated.collect { invalidated = true }
+            }
+
+            repository.syncAuthorProfileOnShorts(
+                authorUid = "uid-1",
+                username = "alex_updated",
+                displayName = "Alex Updated",
+                photoUrl = "https://example.com"
+            )
+
+            assertTrue(invalidated)
+            verify(exactly = 1) { batch.update(shortDocRef, expectedFields) }
+            verify(exactly = 1) { batch.update(commentDocRef, expectedFields) }
+            verify(exactly = 2) { batch.commit() }
+            job.cancel()
         }
-
-        val commentsGroupQuery: Query = mockk()
-        val authorCommentsQuery: Query = mockk()
-        val commentDocRef: DocumentReference = mockk()
-        val commentDocSnap: DocumentSnapshot = mockk { every { reference } returns commentDocRef }
-        val commentsQuerySnap: QuerySnapshot = mockk {
-            every { isEmpty } returns false
-            every { documents } returns listOf(commentDocSnap)
-        }
-
-        val batch: com.google.firebase.firestore.WriteBatch = mockk(relaxed = true)
-
-        every { firestore.collection("shorts") } returns shortsCollection
-        every { shortsCollection.whereEqualTo("authorUid", "uid-1") } returns authorShortsQuery
-        every { authorShortsQuery.get() } returns Tasks.forResult(shortsQuerySnap)
-
-        every { firestore.collectionGroup("comments") } returns commentsGroupQuery
-        every { commentsGroupQuery.whereEqualTo("authorUid", "uid-1") } returns authorCommentsQuery
-        every { authorCommentsQuery.get() } returns Tasks.forResult(commentsQuerySnap)
-
-        every { firestore.batch() } returns batch
-        every { batch.commit() } returns Tasks.forResult(null)
-
-        val expectedFields = mapOf(
-            "authorUsername" to "alex_updated",
-            "authorDisplayName" to "Alex Updated",
-            "authorPhotoUrl" to "https://example.com"
-        )
-
-        var invalidated = false
-        val job = launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) {
-            repository.feedInvalidated.collect { invalidated = true }
-        }
-
-        repository.syncAuthorProfileOnShorts(
-            authorUid = "uid-1",
-            username = "alex_updated",
-            displayName = "Alex Updated",
-            photoUrl = "https://example.com"
-        )
-
-        assertTrue(invalidated)
-        verify(exactly = 1) { batch.update(shortDocRef, expectedFields) }
-        verify(exactly = 1) { batch.update(commentDocRef, expectedFields) }
-        verify(exactly = 2) { batch.commit() }
-        job.cancel()
-    }
 }

@@ -35,7 +35,6 @@ import com.sapphyx.logeon.data.model.UserTasteProfile
 import com.sapphyx.logeon.data.repository.util.video.ShortVideoRecommender
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -76,7 +75,9 @@ class VideoRepository @OptIn(UnstableApi::class)
     private val userShortsFlowCache = ConcurrentHashMap<String, SharedFlow<UserShortsState>>()
     private val feedCache = ConcurrentHashMap<String, CachedFeedEntry>()
     private val tasteProfileFlowCache = ConcurrentHashMap<String, SharedFlow<UserTasteProfile>>()
+    private val tasteProfileCache = ConcurrentHashMap<String, UserTasteProfile>()
     private val likedShortsCache = ConcurrentHashMap<String, Boolean>()
+    private val likedShortsHydratedUids = ConcurrentHashMap.newKeySet<String>()
     private val commentsFlowCache = ConcurrentHashMap<String, SharedFlow<List<ShortComment>>>()
     private val prefetchedUrls = ConcurrentHashMap.newKeySet<String>()
     private val _feedInvalidated = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -90,7 +91,9 @@ class VideoRepository @OptIn(UnstableApi::class)
     fun clearSessionCaches() {
         feedCache.clear()
         tasteProfileFlowCache.clear()
+        tasteProfileCache.clear()
         likedShortsCache.clear()
+        likedShortsHydratedUids.clear()
         userShortsFlowCache.clear()
         commentsFlowCache.clear()
     }
@@ -255,7 +258,6 @@ class VideoRepository @OptIn(UnstableApi::class)
                 .document(shortId)
                 .delete()
                 .await()
-
             deleteShortStorageFile(uid = uid, shortId = shortId)
             feedCache.clear()
             commentsFlowCache.remove(shortId)
@@ -274,16 +276,27 @@ class VideoRepository @OptIn(UnstableApi::class)
                 .whereEqualTo(FIELD_AUTHOR_UID, uid)
                 .get()
                 .await()
-
-            for (doc in snapshot.documents) {
-                doc.reference.delete().await()
-                deleteShortStorageFile(uid = uid, shortId = doc.id)
-                commentsFlowCache.remove(doc.id)
+            if (!snapshot.isEmpty) {
+                snapshot.documents.chunked(BATCH_UPDATE_LIMIT).forEach { chunk ->
+                    val batch = firestore.batch()
+                    chunk.forEach { doc ->
+                        batch.delete(doc.reference)
+                        commentsFlowCache.remove(doc.id)
+                    }
+                    batch.commit().await()
+                }
+                coroutineScope {
+                    snapshot.documents.map { doc ->
+                        async { deleteShortStorageFile(uid = uid, shortId = doc.id) }
+                    }.awaitAll()
+                }
             }
             userShortsFlowCache.remove(uid)
             feedCache.clear()
             tasteProfileFlowCache.remove(uid)
+            tasteProfileCache.remove(uid)
             likedShortsCache.clear()
+            likedShortsHydratedUids.remove(uid)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -320,7 +333,6 @@ class VideoRepository @OptIn(UnstableApi::class)
             val editedMediaItem = EditedMediaItem.Builder(mediaItem)
                 .setEffects(Effects(emptyList(), videoEffects))
                 .build()
-
             val encoderFactory = DefaultEncoderFactory.Builder(context)
                 .setRequestedVideoEncoderSettings(
                     VideoEncoderSettings.Builder()
@@ -328,7 +340,6 @@ class VideoRepository @OptIn(UnstableApi::class)
                         .build()
                 )
                 .build()
-
             val transformer = Transformer.Builder(context)
                 .setLooper(Looper.getMainLooper())
                 .setVideoMimeType(MimeTypes.VIDEO_H264)
@@ -379,11 +390,11 @@ class VideoRepository @OptIn(UnstableApi::class)
                             trySend(UserTasteProfile())
                             return@addSnapshotListener
                         }
-                        trySend(
+                        val profile =
                             snapshot?.toObject(UserTasteProfile::class.java) ?: UserTasteProfile()
-                        )
+                        tasteProfileCache[uid] = profile
+                        trySend(profile)
                     }
-
                 awaitClose { registration.remove() }
             }.shareIn(
                 scope = externalScope,
@@ -402,19 +413,17 @@ class VideoRepository @OptIn(UnstableApi::class)
         if (!forceRefresh && cached != null && (now - cached.fetchedAtMillis) < FEED_CACHE_TTL_MS) {
             return cached.shorts
         }
-
         return try {
             val candidatesSnapshot = firestore.collection(SHORTS_COLLECTION)
                 .orderBy(FIELD_CREATED_AT, Query.Direction.DESCENDING)
                 .limit(FEED_CANDIDATE_LIMIT)
                 .get()
                 .await()
-
             val candidates = candidatesSnapshot.documents
                 .mapNotNull { it.toObject(ShortVideo::class.java) }
-
             val tasteProfile = if (uid.isNotBlank()) {
-                tasteProfileFlowCache[uid]?.replayCache?.firstOrNull()
+                tasteProfileCache[uid]
+                    ?: tasteProfileFlowCache[uid]?.replayCache?.firstOrNull()
                     ?: firestore.collection(USERS_COLLECTION)
                         .document(uid)
                         .collection(TASTE_PROFILE_SUBCOLLECTION)
@@ -422,18 +431,17 @@ class VideoRepository @OptIn(UnstableApi::class)
                         .get()
                         .await()
                         .toObject(UserTasteProfile::class.java)
+                        ?.also { tasteProfileCache[uid] = it }
                     ?: UserTasteProfile()
             } else {
                 UserTasteProfile()
             }
-
             val ranked = shortVideoRecommender.rankCandidates(
                 candidates = candidates,
                 tasteProfile = tasteProfile,
                 currentUserUid = uid,
                 nowMillis = now
             )
-
             feedCache[uid] = CachedFeedEntry(shorts = ranked, fetchedAtMillis = now)
             ranked
         } catch (e: CancellationException) {
@@ -448,7 +456,6 @@ class VideoRepository @OptIn(UnstableApi::class)
         if (uid.isBlank() || shortId.isBlank()) return false
         val cacheKey = "$uid$LIKE_CACHE_KEY_SEPARATOR$shortId"
         likedShortsCache[cacheKey]?.let { return it }
-
         return try {
             val doc = firestore.collection(SHORTS_COLLECTION)
                 .document(shortId)
@@ -476,10 +483,8 @@ class VideoRepository @OptIn(UnstableApi::class)
         val shortId = short.shortId
         val cacheKey = "$uid$LIKE_CACHE_KEY_SEPARATOR$shortId"
         likedShortsCache[cacheKey] = newLiked
-
         val shortRef = firestore.collection(SHORTS_COLLECTION).document(short.shortId)
         val likeRef = shortRef.collection(LIKES_SUBCOLLECTION).document(uid)
-
         return try {
             firestore.runTransaction { transaction ->
                 val snapshot = transaction.get(shortRef)
@@ -499,12 +504,10 @@ class VideoRepository @OptIn(UnstableApi::class)
                     )
                 }
             }.await()
-
             updateCachedShortCounts(
                 shortId = short.shortId,
                 likeDelta = if (newLiked) 1L else -1L
             )
-
             if (newLiked) {
                 recordShortSignal(
                     uid = uid,
@@ -543,7 +546,6 @@ class VideoRepository @OptIn(UnstableApi::class)
                             .orEmpty()
                         trySend(comments)
                     }
-
                 awaitClose { registration.remove() }
             }.shareIn(
                 scope = externalScope,
@@ -560,7 +562,6 @@ class VideoRepository @OptIn(UnstableApi::class)
     ): ShortComment {
         val trimmedText = text.trim().take(MAX_COMMENT_LENGTH)
         require(trimmedText.isNotEmpty()) { EMPTY_COMMENT_ERROR }
-
         val commentId = UUID.randomUUID().toString()
         val comment = ShortComment(
             commentId = commentId,
@@ -572,10 +573,8 @@ class VideoRepository @OptIn(UnstableApi::class)
             text = trimmedText,
             createdAt = System.currentTimeMillis()
         )
-
         val shortRef = firestore.collection(SHORTS_COLLECTION).document(short.shortId)
         val commentRef = shortRef.collection(COMMENTS_SUBCOLLECTION).document(commentId)
-
         try {
             firestore.runTransaction { transaction ->
                 val snapshot = transaction.get(shortRef)
@@ -583,12 +582,10 @@ class VideoRepository @OptIn(UnstableApi::class)
                 transaction.set(commentRef, comment)
                 transaction.update(shortRef, FIELD_COMMENT_COUNT, currentCount + 1L)
             }.await()
-
             updateCachedShortCounts(
                 shortId = short.shortId,
                 commentDelta = 1L
             )
-
             recordShortSignal(
                 uid = authorProfile.uid,
                 short = short,
@@ -611,13 +608,11 @@ class VideoRepository @OptIn(UnstableApi::class)
     ) {
         if (uid.isBlank() || short.durationMs <= 0L) return
         val watchRatio = watchedMs.toDouble() / short.durationMs.toDouble()
-
         val deltaScore = when {
             watchRatio >= HIGH_WATCH_RATIO -> SIGNAL_COMPLETION_DELTA
             watchRatio <= LOW_WATCH_RATIO -> SIGNAL_SKIP_DELTA
             else -> return
         }
-
         recordShortSignal(
             uid = uid,
             short = short,
@@ -646,18 +641,31 @@ class VideoRepository @OptIn(UnstableApi::class)
 
     suspend fun getLikedShortIds(uid: String, shortIds: List<String>): Set<String> {
         if (uid.isBlank() || shortIds.isEmpty()) return emptySet()
-        return coroutineScope {
-            shortIds.distinct().mapNotNull { shortId ->
-                val cacheKey = "$uid$LIKE_CACHE_KEY_SEPARATOR$shortId"
-                val cached = likedShortsCache[cacheKey]
-                when (cached) {
-                    true -> CompletableDeferred(shortId)
-                    false -> null
-                    null -> async {
-                        if (isShortLiked(uid, shortId)) shortId else null
+
+        if (likedShortsHydratedUids.add(uid)) {
+            try {
+                val snap = firestore.collectionGroup(LIKES_SUBCOLLECTION)
+                    .whereEqualTo(FIELD_UID, uid)
+                    .get()
+                    .await()
+
+                for (doc in snap.documents) {
+                    val likedShortId = doc.reference.parent.parent?.id
+                    if (!likedShortId.isNullOrBlank()) {
+                        likedShortsCache["$uid$LIKE_CACHE_KEY_SEPARATOR$likedShortId"] = true
                     }
                 }
-            }.awaitAll().filterNotNull().toSet()
+            } catch (e: CancellationException) {
+                likedShortsHydratedUids.remove(uid)
+                throw e
+            } catch (e: Exception) {
+                likedShortsHydratedUids.remove(uid)
+                Log.e(LOG_TAG, LOG_LIKE_CHECK_ERROR, e)
+            }
+        }
+
+        return shortIds.filterTo(mutableSetOf()) { shortId ->
+            likedShortsCache["$uid$LIKE_CACHE_KEY_SEPARATOR$shortId"] == true
         }
     }
 
@@ -678,7 +686,6 @@ class VideoRepository @OptIn(UnstableApi::class)
                 .whereEqualTo(FIELD_AUTHOR_UID, authorUid)
                 .get()
                 .await()
-
             if (!userShortsSnap.isEmpty) {
                 userShortsSnap.documents.chunked(BATCH_UPDATE_LIMIT).forEach { chunk ->
                     val batch = firestore.batch()
@@ -688,12 +695,10 @@ class VideoRepository @OptIn(UnstableApi::class)
                     batch.commit().await()
                 }
             }
-
             val userCommentsSnap = firestore.collectionGroup(COMMENTS_SUBCOLLECTION)
                 .whereEqualTo(FIELD_AUTHOR_UID, authorUid)
                 .get()
                 .await()
-
             if (!userCommentsSnap.isEmpty) {
                 userCommentsSnap.documents.chunked(BATCH_UPDATE_LIMIT).forEach { chunk ->
                     val batch = firestore.batch()
@@ -719,17 +724,18 @@ class VideoRepository @OptIn(UnstableApi::class)
         markWatched: Boolean
     ) {
         if (uid.isBlank()) return
+        val hasRelevantTags = short.tags.isNotEmpty()
+        val isOtherAuthor = short.authorUid.isNotBlank() && short.authorUid != uid
+        if (!markWatched && !hasRelevantTags && !isOtherAuthor) return
         try {
             val summaryRef = firestore.collection(USERS_COLLECTION)
                 .document(uid)
                 .collection(TASTE_PROFILE_SUBCOLLECTION)
                 .document(TASTE_SUMMARY_DOC)
-
             firestore.runTransaction { transaction ->
                 val current = transaction.get(summaryRef)
                     .toObject(UserTasteProfile::class.java)
                     ?: UserTasteProfile()
-
                 val updatedWatched = if (markWatched) {
                     (current.watchedShortIds + short.shortId)
                         .distinct()
@@ -752,15 +758,14 @@ class VideoRepository @OptIn(UnstableApi::class)
                         this[tag] = next
                     }
                 }
-                transaction.set(
-                    summaryRef,
-                    UserTasteProfile(
-                        watchedShortIds = updatedWatched,
-                        authorScores = updatedAuthors,
-                        tagScores = updatedTags,
-                        updatedAt = System.currentTimeMillis()
-                    )
+                val updatedProfile = UserTasteProfile(
+                    watchedShortIds = updatedWatched,
+                    authorScores = updatedAuthors,
+                    tagScores = updatedTags,
+                    updatedAt = System.currentTimeMillis()
                 )
+                transaction.set(summaryRef, updatedProfile)
+                tasteProfileCache[uid] = updatedProfile
             }.await()
         } catch (e: CancellationException) {
             throw e
