@@ -105,9 +105,10 @@ class UserRepository @Inject constructor(
         onboardingPrefs.getBoolean("$ONBOARDED_KEY_PREFIX$uid", false)
 
     fun getCachedUserProfile(uid: String): UserProfile? {
-        val fromReplay =
-            (profileFlowCache[uid]?.replayCache?.firstOrNull() as? UserProfileState.Success)?.profile
-        return fromReplay ?: profileSnapshotCache[uid]
+        if (uid.isBlank()) return null
+        profileSnapshotCache[uid]?.let { return it }
+        val activeState = profileFlowCache[uid]?.replayCache?.lastOrNull()
+        return (activeState as? UserProfileState.Success)?.profile
     }
 
     fun clearUserCaches() {

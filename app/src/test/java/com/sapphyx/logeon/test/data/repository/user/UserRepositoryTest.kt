@@ -40,6 +40,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -1153,5 +1154,241 @@ class UserRepositoryTest {
             }
 
             verify(exactly = 1) { userDocRef.addSnapshotListener(any()) }
+        }
+
+    // -------------------------------------------------------------------------
+    // observeIsFollowing, toggleFollow, getFollowingUserIds & followingUidsFlow
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `observeIsFollowing emits false immediately for blank or self uid without querying Firestore`() =
+        runTest(testDispatcher) {
+            repository.observeIsFollowing("", "uid-2").test {
+                assertFalse(awaitItem())
+                awaitComplete()
+            }
+            repository.observeIsFollowing("uid-1", "uid-1").test {
+                assertFalse(awaitItem())
+                awaitComplete()
+            }
+            verify(exactly = 0) { usersCollection.document(any()) }
+        }
+
+    @Test
+    fun `observeIsFollowing emits snapshot state, updates followingUidsFlow, and reuses SharedFlow cache`() =
+        runTest(testDispatcher) {
+            val targetDocRef: DocumentReference = mockk()
+            val followersCollection: CollectionReference = mockk()
+            val followerDocRef: DocumentReference = mockk()
+            val registration: ListenerRegistration = mockk(relaxed = true)
+            val listenerSlot = slot<EventListener<DocumentSnapshot>>()
+
+            every { usersCollection.document("uid-target") } returns targetDocRef
+            every { targetDocRef.collection("followers") } returns followersCollection
+            every { followersCollection.document("uid-current") } returns followerDocRef
+            every { followerDocRef.addSnapshotListener(capture(listenerSlot)) } returns registration
+
+            repository.observeIsFollowing("uid-current", "uid-target").test {
+                externalScope.testScheduler.runCurrent()
+
+                val snapshot: DocumentSnapshot = mockk {
+                    every { exists() } returns true
+                }
+                listenerSlot.captured.onEvent(snapshot, null)
+
+                assertTrue(awaitItem())
+                assertEquals(setOf("uid-target"), repository.followingUidsFlow.value)
+
+                // Second collector receives cached replay immediately with zero extra snapshot listeners
+                repository.observeIsFollowing("uid-current", "uid-target").test {
+                    assertTrue(awaitItem())
+                    cancelAndIgnoreRemainingEvents()
+                }
+
+                cancelAndIgnoreRemainingEvents()
+            }
+
+            verify(exactly = 1) { followerDocRef.addSnapshotListener(any()) }
+        }
+
+    @Test
+    fun `observeIsFollowing falls back to cached value when snapshot listener fails`() =
+        runTest(testDispatcher) {
+            val targetDocRef: DocumentReference = mockk()
+            val followersCollection: CollectionReference = mockk()
+            val followerDocRef: DocumentReference = mockk()
+            val registration: ListenerRegistration = mockk(relaxed = true)
+            val listenerSlot = slot<EventListener<DocumentSnapshot>>()
+            val firestoreException: FirebaseFirestoreException = mockk(relaxed = true)
+
+            every { usersCollection.document("uid-target") } returns targetDocRef
+            every { targetDocRef.collection("followers") } returns followersCollection
+            every { followersCollection.document("uid-current") } returns followerDocRef
+            every { followerDocRef.addSnapshotListener(capture(listenerSlot)) } returns registration
+
+            repository.observeIsFollowing("uid-current", "uid-target").test {
+                externalScope.testScheduler.runCurrent()
+
+                val snapshot: DocumentSnapshot = mockk { every { exists() } returns true }
+                listenerSlot.captured.onEvent(snapshot, null)
+                assertTrue(awaitItem())
+
+                // Simulate error after cache is populated -> replays cached true
+                listenerSlot.captured.onEvent(null, firestoreException)
+                expectNoEvents()
+
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
+
+    @Test
+    fun `toggleFollow creates follow edges, updates caches and followingUidsFlow, and adjusts profile counts`() =
+        runTest(testDispatcher) {
+            val currentDocRef: DocumentReference = mockk()
+            val targetDocRef: DocumentReference = mockk()
+            val followersCollection: CollectionReference = mockk()
+            val followingCollection: CollectionReference = mockk()
+            val followerDocRef: DocumentReference = mockk()
+            val followingDocRef: DocumentReference = mockk()
+            val transaction: Transaction = mockk(relaxed = true)
+            val existingFollowerSnap: DocumentSnapshot = mockk { every { exists() } returns false }
+            val functionSlot = slot<Transaction.Function<Any?>>()
+            val registration: ListenerRegistration = mockk(relaxed = true)
+            val profileSlot = slot<EventListener<DocumentSnapshot>>()
+
+            // Seed target profile in profileSnapshotCache via observeUserProfile
+            every { usersCollection.document("uid-target") } returns targetDocRef
+            every { targetDocRef.addSnapshotListener(capture(profileSlot)) } returns registration
+            repository.observeUserProfile("uid-target").test {
+                externalScope.testScheduler.runCurrent()
+                assertEquals(UserProfileState.Loading, awaitItem())
+                val snap: DocumentSnapshot = mockk {
+                    every { toObject(UserProfile::class.java) } returns UserProfile(
+                        uid = "uid-target",
+                        username = "creator",
+                        country = "Romania",
+                        onboardingCompleted = true,
+                        followerCount = 10L
+                    )
+                }
+                profileSlot.captured.onEvent(snap, null)
+                assertTrue(awaitItem() is UserProfileState.Success)
+                cancelAndIgnoreRemainingEvents()
+            }
+            externalScope.advanceTimeBy(5_001L.milliseconds)
+
+            every { usersCollection.document("uid-current") } returns currentDocRef
+            every { targetDocRef.collection("followers") } returns followersCollection
+            every { followersCollection.document("uid-current") } returns followerDocRef
+            every { currentDocRef.collection("following") } returns followingCollection
+            every { followingCollection.document("uid-target") } returns followingDocRef
+            every { transaction.get(followerDocRef) } returns existingFollowerSnap
+            every { firestore.runTransaction(capture(functionSlot)) } answers {
+                functionSlot.captured.apply(transaction)
+                Tasks.forResult(null)
+            }
+
+            val nowFollowing = repository.toggleFollow(
+                currentUid = "uid-current",
+                targetUid = "uid-target",
+                currentlyFollowing = false
+            )
+
+            assertTrue(nowFollowing)
+            assertEquals(setOf("uid-target"), repository.followingUidsFlow.value)
+            assertEquals(
+                11L,
+                repository.getCachedUserProfile("uid-target")?.followerCount
+            )
+            verify(exactly = 1) { transaction.set(followerDocRef, any()) }
+            verify(exactly = 1) { transaction.set(followingDocRef, any()) }
+        }
+
+    @Test
+    fun `toggleFollow removes follow edges when unfollowing and decrements followerCount`() =
+        runTest(testDispatcher) {
+            val currentDocRef: DocumentReference = mockk()
+            val targetDocRef: DocumentReference = mockk()
+            val followersCollection: CollectionReference = mockk()
+            val followingCollection: CollectionReference = mockk()
+            val followerDocRef: DocumentReference = mockk()
+            val followingDocRef: DocumentReference = mockk()
+            val transaction: Transaction = mockk(relaxed = true)
+            val existingFollowerSnap: DocumentSnapshot = mockk { every { exists() } returns true }
+            val functionSlot = slot<Transaction.Function<Any?>>()
+
+            every { usersCollection.document("uid-current") } returns currentDocRef
+            every { usersCollection.document("uid-target") } returns targetDocRef
+            every { targetDocRef.collection("followers") } returns followersCollection
+            every { followersCollection.document("uid-current") } returns followerDocRef
+            every { currentDocRef.collection("following") } returns followingCollection
+            every { followingCollection.document("uid-target") } returns followingDocRef
+            every { transaction.get(followerDocRef) } returns existingFollowerSnap
+            every { firestore.runTransaction(capture(functionSlot)) } answers {
+                functionSlot.captured.apply(transaction)
+                Tasks.forResult(null)
+            }
+
+            val nowFollowing = repository.toggleFollow(
+                currentUid = "uid-current",
+                targetUid = "uid-target",
+                currentlyFollowing = true
+            )
+
+            assertFalse(nowFollowing)
+            assertTrue(repository.followingUidsFlow.value.isEmpty())
+            verify(exactly = 1) { transaction.delete(followerDocRef) }
+            verify(exactly = 1) { transaction.delete(followingDocRef) }
+        }
+
+    @Test
+    fun `getFollowingUserIds hydrates once per session and serves subsequent calls from memory`() =
+        runTest {
+            val currentDocRef: DocumentReference = mockk()
+            val followingCollection: CollectionReference = mockk()
+            val doc1: DocumentSnapshot = mockk { every { id } returns "uid-a" }
+            val doc2: DocumentSnapshot = mockk { every { id } returns "uid-b" }
+            val querySnapshot: QuerySnapshot = mockk {
+                every { documents } returns listOf(doc1, doc2)
+            }
+
+            every { usersCollection.document("uid-current") } returns currentDocRef
+            every { currentDocRef.collection("following") } returns followingCollection
+            every { followingCollection.get() } returns Tasks.forResult(querySnapshot)
+            val firstCall = repository.getFollowingUserIds(
+                currentUid = "uid-current",
+                targetUids = listOf("uid-a", "uid-c", "uid-current")
+            )
+            assertEquals(setOf("uid-a"), firstCall)
+            assertEquals(setOf("uid-a", "uid-b"), repository.followingUidsFlow.value)
+            // Second call for different target UIDs hits session cache -> zero extra Firestore reads
+            val secondCall = repository.getFollowingUserIds(
+                currentUid = "uid-current",
+                targetUids = listOf("uid-b", "uid-d")
+            )
+            assertEquals(setOf("uid-b"), secondCall)
+            verify(exactly = 1) { followingCollection.get() }
+        }
+
+    @Test
+    fun `clearUserCaches resets followingCache, followingHydratedUids, and followingUidsFlow`() =
+        runTest {
+            val currentDocRef: DocumentReference = mockk()
+            val followingCollection: CollectionReference = mockk()
+            val doc1: DocumentSnapshot = mockk { every { id } returns "uid-a" }
+            val querySnapshot: QuerySnapshot = mockk {
+                every { documents } returns listOf(doc1)
+            }
+            every { usersCollection.document("uid-current") } returns currentDocRef
+            every { currentDocRef.collection("following") } returns followingCollection
+            every { followingCollection.get() } returns Tasks.forResult(querySnapshot)
+            repository.getFollowingUserIds("uid-current", listOf("uid-a"))
+            assertEquals(setOf("uid-a"), repository.followingUidsFlow.value)
+            repository.clearUserCaches()
+            assertTrue(repository.followingUidsFlow.value.isEmpty())
+            assertNull(repository.getCachedUserProfile("uid-current"))
+            // Subsequent call re-hydrates from Firestore after cache clear
+            repository.getFollowingUserIds("uid-current", listOf("uid-a"))
+            verify(exactly = 2) { followingCollection.get() }
         }
 }
