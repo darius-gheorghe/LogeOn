@@ -16,11 +16,13 @@ import com.google.firebase.firestore.CollectionReference
 import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.EventListener
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.QuerySnapshot
+import com.google.firebase.firestore.WriteBatch
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageException
 import com.google.firebase.storage.StorageReference
@@ -50,6 +52,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -367,7 +370,7 @@ class VideoRepositoryTest {
                 every { isEmpty } returns false
                 every { documents } returns listOf(snap1)
             }
-            val writeBatch: com.google.firebase.firestore.WriteBatch = mockk()
+            val writeBatch: WriteBatch = mockk()
             val rootRef: StorageReference = mockk()
             val fileRef: StorageReference = mockk()
 
@@ -783,7 +786,7 @@ class VideoRepositoryTest {
             verify(exactly = 1) { likeDoc.get() }
 
             // Mock WriteBatch for toggleShortLike
-            val writeBatch: com.google.firebase.firestore.WriteBatch = mockk()
+            val writeBatch: WriteBatch = mockk()
             every { firestore.batch() } returns writeBatch
             every { writeBatch.set(likeDoc, any()) } returns writeBatch
             every { writeBatch.delete(likeDoc) } returns writeBatch
@@ -936,7 +939,7 @@ class VideoRepositoryTest {
             assertTrue(blankRejected)
 
             // Valid comment writes document via WriteBatch and records taste signal
-            val writeBatch: com.google.firebase.firestore.WriteBatch = mockk()
+            val writeBatch: WriteBatch = mockk()
             every { firestore.batch() } returns writeBatch
             every { writeBatch.set(commentDoc, any()) } returns writeBatch
             every { writeBatch.update(shortDoc, "commentCount", any()) } returns writeBatch
@@ -1132,7 +1135,7 @@ class VideoRepositoryTest {
             every { tasteCollection.document("summary") } returns summaryDoc
             every { summaryDoc.get() } returns Tasks.forResult(tasteSnap)
 
-            val writeBatch: com.google.firebase.firestore.WriteBatch = mockk()
+            val writeBatch: WriteBatch = mockk()
             every { firestore.batch() } returns writeBatch
             every { writeBatch.set(any(), any()) } returns writeBatch
             every { writeBatch.update(shortDoc, any<String>(), any()) } returns writeBatch
@@ -1300,7 +1303,7 @@ class VideoRepositoryTest {
                 every { documents } returns listOf(commentDocSnap)
             }
 
-            val batch: com.google.firebase.firestore.WriteBatch = mockk(relaxed = true)
+            val batch: WriteBatch = mockk(relaxed = true)
 
             every { firestore.collection("shorts") } returns shortsCollection
             every { shortsCollection.whereEqualTo("authorUid", "uid-1") } returns authorShortsQuery
@@ -1401,4 +1404,149 @@ class VideoRepositoryTest {
 
         verify(exactly = 0) { firestore.runTransaction<Any>(any()) }
     }
+
+    // -------------------------------------------------------------------------
+    // recordShortView & batched view increments
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `recordShortView returns false when watchedMs is below threshold or viewer is the author`() =
+        runTest(testDispatcher) {
+            val short = ShortVideo(
+                shortId = "s-1",
+                authorUid = "author-1",
+                viewCount = 5L
+            )
+
+            // Below 2,000ms threshold
+            assertFalse(
+                repository.recordShortView(
+                    uid = "viewer-1",
+                    short = short,
+                    watchedMs = VideoRepository.SHORT_VIEW_THRESHOLD_MS - 1L
+                )
+            )
+
+            // Author watching their own Short
+            assertFalse(
+                repository.recordShortView(
+                    uid = "author-1",
+                    short = short,
+                    watchedMs = VideoRepository.SHORT_VIEW_THRESHOLD_MS
+                )
+            )
+
+            // Blank uid or shortId
+            assertFalse(
+                repository.recordShortView(
+                    uid = "",
+                    short = short,
+                    watchedMs = VideoRepository.SHORT_VIEW_THRESHOLD_MS
+                )
+            )
+
+            verify(exactly = 0) { firestore.batch() }
+        }
+
+    @Test
+    fun `recordShortView counts once per session, updates cached viewCount, and flushes batch to Firestore`() =
+        runTest(testDispatcher) {
+            val shortsCollection: CollectionReference = mockk()
+            val query: Query = mockk()
+            val shortDocRef: DocumentReference = mockk()
+            val writeBatch: WriteBatch = mockk(relaxed = true)
+
+            val initialShort = ShortVideo(
+                shortId = "s-1",
+                authorUid = "author-1",
+                viewCount = 10L
+            )
+            val docSnap: DocumentSnapshot = mockk {
+                every { toObject(ShortVideo::class.java) } returns initialShort
+            }
+            val querySnap: QuerySnapshot = mockk {
+                every { documents } returns listOf(docSnap)
+            }
+
+            every { firestore.collection("shorts") } returns shortsCollection
+            every { shortsCollection.limit(any()) } returns query
+            every { query.get() } returns Tasks.forResult(querySnap)
+            every { shortsCollection.document("s-1") } returns shortDocRef
+            every { firestore.batch() } returns writeBatch
+            every { writeBatch.commit() } returns Tasks.forResult(null)
+
+            // Seed recommendedShortsCache
+            val initialFeed = repository.getRecommendedShorts(uid = "viewer-1", forceRefresh = true)
+            assertEquals(10L, initialFeed.first().viewCount)
+
+            // First valid 2s view -> returns true and increments cached viewCount immediately
+            val firstCounted = repository.recordShortView(
+                uid = "viewer-1",
+                short = initialShort,
+                watchedMs = VideoRepository.SHORT_VIEW_THRESHOLD_MS
+            )
+            assertTrue(firstCounted)
+            val updatedFeed =
+                repository.getRecommendedShorts(uid = "viewer-1", forceRefresh = false)
+            assertEquals(11L, updatedFeed.first().viewCount)
+
+            // Duplicate view in same session -> returns false and does not double-increment
+            val duplicateCounted = repository.recordShortView(
+                uid = "viewer-1",
+                short = initialShort,
+                watchedMs = 5_000L
+            )
+            assertFalse(duplicateCounted)
+            val afterDuplicateFeed =
+                repository.getRecommendedShorts(uid = "viewer-1", forceRefresh = false)
+            assertEquals(11L, afterDuplicateFeed.first().viewCount)
+
+            // Advance past the batch flush delay (10,000ms) so Firestore batch commits once
+            externalScope.advanceTimeBy(10_001L.milliseconds)
+
+            verify(exactly = 1) {
+                writeBatch.update(shortDocRef, "viewCount", any<FieldValue>())
+            }
+            verify(exactly = 1) { writeBatch.commit() }
+        }
+
+    @Test
+    fun `clearSessionCaches resets viewedShortIdsSession so subsequent views can be counted again`() =
+        runTest(testDispatcher) {
+            val shortsCollection: CollectionReference = mockk()
+            val shortDocRef: DocumentReference = mockk()
+            val writeBatch: WriteBatch = mockk(relaxed = true)
+
+            every { firestore.collection("shorts") } returns shortsCollection
+            every { shortsCollection.document("s-1") } returns shortDocRef
+            every { firestore.batch() } returns writeBatch
+            every { writeBatch.commit() } returns Tasks.forResult(null)
+
+            val short = ShortVideo(shortId = "s-1", authorUid = "author-1")
+
+            assertTrue(
+                repository.recordShortView(
+                    uid = "viewer-1",
+                    short = short,
+                    watchedMs = VideoRepository.SHORT_VIEW_THRESHOLD_MS
+                )
+            )
+            assertFalse(
+                repository.recordShortView(
+                    uid = "viewer-1",
+                    short = short,
+                    watchedMs = VideoRepository.SHORT_VIEW_THRESHOLD_MS
+                )
+            )
+
+            repository.clearSessionCaches()
+
+            assertTrue(
+                repository.recordShortView(
+                    uid = "viewer-1",
+                    short = short,
+                    watchedMs = VideoRepository.SHORT_VIEW_THRESHOLD_MS
+                )
+            )
+        }
 }
