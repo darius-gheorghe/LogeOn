@@ -215,4 +215,58 @@ class PulseScreenViewModelTest {
             assertTrue(dismissed.comments.isEmpty())
             assertFalse(dismissed.isCommentsLoading)
         }
+
+    @Test
+    fun `handleResult manages paginated comments loading, deduplication, and preserves pages on live updates`() =
+        runTest {
+            val s1 = ShortVideo(shortId = "s1", commentCount = 25L)
+            val page1 = List(VideoRepository.COMMENTS_PAGE_SIZE.toInt()) { index ->
+                ShortComment(commentId = "c$index", text = "Comment $index")
+            }
+            val page2 = listOf(
+                ShortComment(commentId = "c19", text = "Duplicate overlap"),
+                ShortComment(commentId = "c20", text = "Page 2 comment")
+            )
+
+            // 1. Open sheet -> resets pagination flags
+            val opened = viewModel.handleResult(
+                PulseScreenState(hasMoreComments = true, isLoadingMoreComments = true),
+                PulseScreenResult.CommentsSheetOpened(s1)
+            )
+            assertFalse(opened.hasMoreComments)
+            assertFalse(opened.isLoadingMoreComments)
+
+            // 2. Initial full page -> sets hasMoreComments = true
+            val afterPage1 =
+                viewModel.handleResult(opened, PulseScreenResult.CommentsUpdated(page1))
+            assertEquals(page1.size, afterPage1.comments.size)
+            assertTrue(afterPage1.hasMoreComments)
+
+            // 3. Loading more -> sets isLoadingMoreComments = true
+            val loadingMore =
+                viewModel.handleResult(afterPage1, PulseScreenResult.CommentsLoadingMore)
+            assertTrue(loadingMore.isLoadingMoreComments)
+
+            // 4. Page 2 loaded -> deduplicates overlapping commentId and updates hasMoreComments = false
+            val afterPage2 = viewModel.handleResult(
+                loadingMore,
+                PulseScreenResult.CommentsPageLoaded(newComments = page2, hasMore = false)
+            )
+            assertFalse(afterPage2.isLoadingMoreComments)
+            assertFalse(afterPage2.hasMoreComments)
+            assertEquals(page1.size + 1, afterPage2.comments.size)
+            assertEquals("c20", afterPage2.comments.last().commentId)
+
+            // 5. Subsequent live CommentsUpdated preserves already-paginated items
+            val afterLiveUpdate =
+                viewModel.handleResult(afterPage2, PulseScreenResult.CommentsUpdated(page1))
+            assertEquals(page1.size + 1, afterLiveUpdate.comments.size)
+
+            // 6. Dismiss resets pagination state
+            val dismissed =
+                viewModel.handleResult(afterLiveUpdate, PulseScreenResult.CommentsSheetDismissed)
+            assertFalse(dismissed.hasMoreComments)
+            assertFalse(dismissed.isLoadingMoreComments)
+            assertTrue(dismissed.comments.isEmpty())
+        }
 }

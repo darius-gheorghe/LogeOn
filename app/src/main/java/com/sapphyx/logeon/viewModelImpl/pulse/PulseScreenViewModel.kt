@@ -113,6 +113,8 @@ class PulseScreenViewModel @Inject constructor(
                     commentsSheetBaseCount = result.shortVideo.commentCount,
                     comments = emptyList(),
                     isCommentsLoading = true,
+                    hasMoreComments = false,
+                    isLoadingMoreComments = false,
                     commentInput = COMMENT_INPUT_EMPTY_STRING,
                     isSubmittingComment = false
                 )
@@ -122,13 +124,20 @@ class PulseScreenViewModel @Inject constructor(
                     activeCommentsShort = null,
                     comments = emptyList(),
                     isCommentsLoading = false,
+                    hasMoreComments = false,
+                    isLoadingMoreComments = false,
                     commentInput = COMMENT_INPUT_EMPTY_STRING,
                     isSubmittingComment = false
                 )
 
             is PulseScreenResult.CommentsUpdated -> {
                 val activeId = previousState.activeCommentsShort?.shortId
-                val liveCount = result.comments.size.toLong()
+                val mergedComments = if (previousState.comments.size > result.comments.size) {
+                    (result.comments + previousState.comments).distinctBy { it.commentId }
+                } else {
+                    result.comments
+                }
+                val liveCount = mergedComments.size.toLong()
                 val targetCount = maxOf(previousState.commentsSheetBaseCount, liveCount)
                 val updatedShorts = if (activeId != null) {
                     previousState.shorts.map { item ->
@@ -139,11 +148,30 @@ class PulseScreenViewModel @Inject constructor(
                 }
                 val updatedActive =
                     previousState.activeCommentsShort?.copy(commentCount = targetCount)
+                val hasMore = if (previousState.comments.isEmpty()) {
+                    result.comments.size >= VideoRepository.COMMENTS_PAGE_SIZE
+                } else {
+                    previousState.hasMoreComments
+                }
                 previousState.copy(
-                    comments = result.comments,
+                    comments = mergedComments,
                     isCommentsLoading = false,
+                    hasMoreComments = hasMore,
                     shorts = updatedShorts,
                     activeCommentsShort = updatedActive
+                )
+            }
+
+            is PulseScreenResult.CommentsLoadingMore ->
+                previousState.copy(isLoadingMoreComments = true)
+
+            is PulseScreenResult.CommentsPageLoaded -> {
+                val mergedComments =
+                    (previousState.comments + result.newComments).distinctBy { it.commentId }
+                previousState.copy(
+                    comments = mergedComments,
+                    isLoadingMoreComments = false,
+                    hasMoreComments = result.hasMore
                 )
             }
 
@@ -207,6 +235,8 @@ data class PulseScreenState(
     val activeCommentsShort: ShortVideo? = null,
     val comments: List<ShortComment> = emptyList(),
     val isCommentsLoading: Boolean = false,
+    val hasMoreComments: Boolean = false,
+    val isLoadingMoreComments: Boolean = false,
     val commentInput: String = "",
     val isSubmittingComment: Boolean = false,
     val commentsSheetBaseCount: Long = 0L,
@@ -224,6 +254,7 @@ sealed interface PulseScreenAction {
 
     data class OpenCommentsClick(val shortVideo: ShortVideo) : PulseScreenAction
     data object DismissCommentsClick : PulseScreenAction
+    data class LoadMoreComments(val shortId: String, val afterCreatedAt: Long) : PulseScreenAction
     data class CommentInputChanged(val text: String) : PulseScreenAction
     data class SubmitCommentClick(val shortVideo: ShortVideo, val text: String) : PulseScreenAction
     data class RecordWatchProgress(val shortVideo: ShortVideo, val watchedMs: Long) :
@@ -260,6 +291,12 @@ sealed interface PulseScreenResult {
     data class CommentsSheetOpened(val shortVideo: ShortVideo) : PulseScreenResult
     data object CommentsSheetDismissed : PulseScreenResult
     data class CommentsUpdated(val comments: List<ShortComment>) : PulseScreenResult
+    data object CommentsLoadingMore : PulseScreenResult
+    data class CommentsPageLoaded(
+        val newComments: List<ShortComment>,
+        val hasMore: Boolean
+    ) : PulseScreenResult
+
     data class CommentInputUpdated(val text: String) : PulseScreenResult
     data object CommentSubmitting : PulseScreenResult
     data class CommentSubmitted(val shortId: String) : PulseScreenResult

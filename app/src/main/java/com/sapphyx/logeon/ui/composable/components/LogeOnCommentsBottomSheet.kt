@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -35,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +60,8 @@ import com.sapphyx.logeon.data.repository.VideoRepository
 import java.util.Locale
 
 private const val EMPTY_STRING = ""
+private const val LOAD_MORE_THRESHOLD_ITEMS = 3
+private const val COMMENT_ITEM_KEY = "comments_loading_more"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -69,6 +73,9 @@ fun LogeOnCommentsBottomSheet(
     isSubmitting: Boolean,
     onInputChanged: (String) -> Unit,
     onSubmitClick: () -> Unit,
+    hasMoreComments: Boolean = false,
+    isLoadingMore: Boolean = false,
+    onLoadMore: () -> Unit = {},
     onAuthorClick: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
@@ -140,7 +147,31 @@ fun LogeOnCommentsBottomSheet(
                     }
 
                     else -> {
+                        val listState = rememberLazyListState()
+                        val shouldLoadMore by remember {
+                            derivedStateOf {
+                                val layoutInfo = listState.layoutInfo
+                                val totalItems = layoutInfo.totalItemsCount
+                                val lastVisibleIndex =
+                                    layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                                totalItems > 0 &&
+                                        lastVisibleIndex >= totalItems - LOAD_MORE_THRESHOLD_ITEMS
+                            }
+                        }
+
+                        LaunchedEffect(
+                            shouldLoadMore,
+                            hasMoreComments,
+                            isLoadingMore,
+                            comments.size
+                        ) {
+                            if (shouldLoadMore && hasMoreComments && !isLoadingMore) {
+                                onLoadMore()
+                            }
+                        }
+
                         LazyColumn(
+                            state = listState,
                             contentPadding = PaddingValues(16.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                             modifier = Modifier.fillMaxSize()
@@ -186,6 +217,21 @@ fun LogeOnCommentsBottomSheet(
                                         Text(
                                             text = comment.text,
                                             style = MaterialTheme.typography.bodyMedium
+                                        )
+                                    }
+                                }
+                            }
+                            if (isLoadingMore) {
+                                item(key = COMMENT_ITEM_KEY) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(20.dp),
+                                            strokeWidth = 2.dp
                                         )
                                     }
                                 }

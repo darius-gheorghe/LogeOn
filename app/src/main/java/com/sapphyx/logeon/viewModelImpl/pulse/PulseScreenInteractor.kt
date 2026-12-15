@@ -93,6 +93,9 @@ class PulseScreenInteractor @Inject constructor(
 
             is PulseScreenAction.PrecacheShort ->
                 flow { videoRepository.precacheShort(action.videoUrl) }
+
+            is PulseScreenAction.LoadMoreComments ->
+                loadMoreComments(action.shortId, action.afterCreatedAt)
         }
 
     private fun observeRecommendedFeed(): Flow<PulseScreenResult> =
@@ -138,6 +141,23 @@ class PulseScreenInteractor @Inject constructor(
                     }
             }
         }
+
+    private fun loadMoreComments(
+        shortId: String,
+        afterCreatedAt: Long
+    ): Flow<PulseScreenResult> = flow {
+        emit(PulseScreenResult.CommentsLoadingMore)
+        val nextPage = videoRepository.loadMoreComments(
+            shortId = shortId,
+            afterCreatedAt = afterCreatedAt
+        )
+        emit(
+            PulseScreenResult.CommentsPageLoaded(
+                newComments = nextPage,
+                hasMore = nextPage.size >= VideoRepository.COMMENTS_PAGE_SIZE
+            )
+        )
+    }
 
     private fun toggleLike(
         shortVideo: ShortVideo,

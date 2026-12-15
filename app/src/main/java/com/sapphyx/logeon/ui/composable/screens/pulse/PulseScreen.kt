@@ -1,5 +1,6 @@
 package com.sapphyx.logeon.ui.composable.screens.pulse
 
+import android.app.Activity
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
@@ -54,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +63,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -106,6 +109,8 @@ object PulseScreen :
                 }
             }
         }
+
+        PulseSystemBarEffect()
 
         Scaffold(
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
@@ -198,6 +203,19 @@ object PulseScreen :
                 isLoading = state.isCommentsLoading,
                 commentInput = state.commentInput,
                 isSubmitting = state.isSubmittingComment,
+                hasMoreComments = state.hasMoreComments,
+                isLoadingMore = state.isLoadingMoreComments,
+                onLoadMore = {
+                    val lastCreatedAt = state.comments.lastOrNull()?.createdAt
+                    if (lastCreatedAt != null) {
+                        processUiAction(
+                            PulseScreenAction.LoadMoreComments(
+                                shortId = targetShort.shortId,
+                                afterCreatedAt = lastCreatedAt
+                            )
+                        )
+                    }
+                },
                 onInputChanged = { processUiAction(PulseScreenAction.CommentInputChanged(it)) },
                 onSubmitClick = {
                     processUiAction(
@@ -213,6 +231,22 @@ object PulseScreen :
                 },
                 onDismiss = { processUiAction(PulseScreenAction.DismissCommentsClick) }
             )
+        }
+    }
+
+    @Composable
+    private fun PulseSystemBarEffect() {
+        val view = LocalView.current
+        if (!view.isInEditMode) {
+            DisposableEffect(view) {
+                val window = (view.context as? Activity)?.window
+                val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+                val previousAppearance = controller?.isAppearanceLightStatusBars ?: true
+                controller?.isAppearanceLightStatusBars = false
+                onDispose {
+                    controller?.isAppearanceLightStatusBars = previousAppearance
+                }
+            }
         }
     }
 

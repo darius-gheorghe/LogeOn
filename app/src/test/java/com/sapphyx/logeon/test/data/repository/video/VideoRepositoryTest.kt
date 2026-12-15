@@ -727,7 +727,15 @@ class VideoRepositoryTest {
             assertEquals(false, repository.isShortLiked("uid-1", "s1"))
             verify(exactly = 1) { likeDoc.get() }
 
-            // Toggle like -> true (also mocks taste_profile transaction)
+            // Mock WriteBatch for toggleShortLike
+            val writeBatch: com.google.firebase.firestore.WriteBatch = mockk()
+            every { firestore.batch() } returns writeBatch
+            every { writeBatch.set(likeDoc, any()) } returns writeBatch
+            every { writeBatch.delete(likeDoc) } returns writeBatch
+            every { writeBatch.update(shortDoc, "likeCount", any()) } returns writeBatch
+            every { writeBatch.commit() } returns Tasks.forResult(null)
+
+            // Mock taste_profile transaction triggered when newLiked == true
             val usersCollection: CollectionReference = mockk()
             val userDoc: DocumentReference = mockk()
             val tasteCollection: CollectionReference = mockk()
@@ -741,8 +749,6 @@ class VideoRepositoryTest {
             every { tasteCollection.document("summary") } returns summaryDoc
 
             val transaction: com.google.firebase.firestore.Transaction = mockk(relaxed = true)
-            val shortSnap: DocumentSnapshot = mockk { every { getLong("likeCount") } returns 5L }
-            every { transaction.get(shortDoc) } returns shortSnap
             every { transaction.get(summaryDoc) } returns summarySnap
             val fnSlot = slot<com.google.firebase.firestore.Transaction.Function<Any?>>()
             every { firestore.runTransaction(capture(fnSlot)) } answers {
@@ -765,8 +771,7 @@ class VideoRepositoryTest {
             assertEquals(false, unlikedResult)
 
             // Failure rolls back likedShortsCache
-            every { firestore.runTransaction(any<com.google.firebase.firestore.Transaction.Function<Any?>>()) } returns
-                    Tasks.forException(RuntimeException("Transaction failed"))
+            every { writeBatch.commit() } returns Tasks.forException(RuntimeException("Batch failed"))
             var failed = false
             try {
                 repository.toggleShortLike("uid-1", short, currentlyLiked = false)
@@ -776,6 +781,49 @@ class VideoRepositoryTest {
             assertTrue(failed)
             assertEquals(false, repository.isShortLiked("uid-1", "s1"))
         }
+
+    @Test
+    fun `loadMoreComments fetches next page using startAfter cursor`() = runTest {
+        val shortsCollection: CollectionReference = mockk()
+        val shortDoc: DocumentReference = mockk()
+        val commentsCollection: CollectionReference = mockk()
+        val orderedQuery: Query = mockk()
+        val cursorQuery: Query = mockk()
+        val limitedQuery: Query = mockk()
+
+        val page2Comment = com.sapphyx.logeon.data.model.ShortComment(
+            commentId = "c21",
+            shortId = "s1",
+            authorUid = "uid-2",
+            authorUsername = "sam",
+            text = "Page 2!",
+            createdAt = 2_000L
+        )
+        val docSnap: DocumentSnapshot = mockk {
+            every { toObject(com.sapphyx.logeon.data.model.ShortComment::class.java) } returns page2Comment
+        }
+        val snap: QuerySnapshot = mockk { every { documents } returns listOf(docSnap) }
+
+        every { firestore.collection("shorts") } returns shortsCollection
+        every { shortsCollection.document("s1") } returns shortDoc
+        every { shortDoc.collection("comments") } returns commentsCollection
+        every {
+            commentsCollection.orderBy(
+                "createdAt",
+                Query.Direction.ASCENDING
+            )
+        } returns orderedQuery
+        every { orderedQuery.startAfter(1_000L) } returns cursorQuery
+        every { cursorQuery.limit(VideoRepository.COMMENTS_PAGE_SIZE) } returns limitedQuery
+        every { limitedQuery.get() } returns Tasks.forResult(snap)
+
+        assertEquals(
+            emptyList<com.sapphyx.logeon.data.model.ShortComment>(),
+            repository.loadMoreComments("", 1_000L)
+        )
+        val page2 = repository.loadMoreComments(shortId = "s1", afterCreatedAt = 1_000L)
+        assertEquals(listOf(page2Comment), page2)
+    }
 
     @Test
     fun `observeShortComments and addComment stream comments and reject blank text`() =
@@ -798,7 +846,7 @@ class VideoRepositoryTest {
                     Query.Direction.ASCENDING
                 )
             } returns orderedQuery
-            every { orderedQuery.limit(50L) } returns limitedQuery
+            every { orderedQuery.limit(VideoRepository.COMMENTS_PAGE_SIZE) } returns limitedQuery
             every { limitedQuery.addSnapshotListener(capture(listenerSlot)) } returns registration
             every { commentsCollection.document(any()) } returns commentDoc
 
@@ -820,6 +868,7 @@ class VideoRepositoryTest {
                 assertEquals(listOf(sampleComment), awaitItem())
                 cancelAndIgnoreRemainingEvents()
             }
+
             // Blank comment throws IllegalArgumentException
             val short = ShortVideo(shortId = "s1", authorUid = "author-2", commentCount = 1L)
             val author = UserProfile(uid = "uid-1", username = "alex")
@@ -830,7 +879,14 @@ class VideoRepositoryTest {
                 blankRejected = true
             }
             assertTrue(blankRejected)
-            // Valid comment writes document and increments commentCount
+
+            // Valid comment writes document via WriteBatch and records taste signal
+            val writeBatch: com.google.firebase.firestore.WriteBatch = mockk()
+            every { firestore.batch() } returns writeBatch
+            every { writeBatch.set(commentDoc, any()) } returns writeBatch
+            every { writeBatch.update(shortDoc, "commentCount", any()) } returns writeBatch
+            every { writeBatch.commit() } returns Tasks.forResult(null)
+
             val usersCollection: CollectionReference = mockk()
             val userDoc: DocumentReference = mockk()
             val tasteCollection: CollectionReference = mockk()
@@ -844,21 +900,21 @@ class VideoRepositoryTest {
             every { userDoc.collection("taste_profile") } returns tasteCollection
             every { tasteCollection.document("summary") } returns summaryDoc
             val transaction: com.google.firebase.firestore.Transaction = mockk(relaxed = true)
-            val shortSnap: DocumentSnapshot = mockk { every { getLong("commentCount") } returns 1L }
-            every { transaction.get(shortDoc) } returns shortSnap
             every { transaction.get(summaryDoc) } returns summarySnap
             val fnSlot = slot<com.google.firebase.firestore.Transaction.Function<Any?>>()
             every { firestore.runTransaction(capture(fnSlot)) } answers {
                 fnSlot.captured.apply(transaction)
                 Tasks.forResult(null)
             }
+
             val created = repository.addComment(short, author, "  Amazing set!  ")
             assertEquals("Amazing set!", created.text)
             assertEquals("uid-1", created.authorUid)
+            verify(exactly = 1) { writeBatch.commit() }
         }
 
     @Test
-    fun `recordWatchProgress records high completion and skip signals and ignores mid-range ratios`() =
+    fun `recordWatchProgress records high completion and skip signals once per short per session and ignores mid-range ratios`() =
         runTest {
             val usersCollection: CollectionReference = mockk()
             val userDoc: DocumentReference = mockk()
@@ -879,20 +935,34 @@ class VideoRepositoryTest {
                 fnSlot.captured.apply(transaction)
                 Tasks.forResult(null)
             }
-            val short = ShortVideo(
+
+            val short1 = ShortVideo(
                 shortId = "s1",
                 authorUid = "author-2",
                 durationMs = 10_000L,
                 tags = listOf("club")
             )
+            val short2 = ShortVideo(
+                shortId = "s2",
+                authorUid = "author-2",
+                durationMs = 10_000L,
+                tags = listOf("club")
+            )
+
             // Mid-range watch (50%) -> ignored (0 transactions)
-            repository.recordWatchProgress(uid = "uid-1", short = short, watchedMs = 5_000L)
+            repository.recordWatchProgress(uid = "uid-1", short = short1, watchedMs = 5_000L)
             verify(exactly = 0) { firestore.runTransaction(any<com.google.firebase.firestore.Transaction.Function<Any?>>()) }
-            // High completion (90%) -> recorded (1 transaction)
-            repository.recordWatchProgress(uid = "uid-1", short = short, watchedMs = 9_000L)
+
+            // High completion (90%) on short1 -> recorded (1 transaction)
+            repository.recordWatchProgress(uid = "uid-1", short = short1, watchedMs = 9_000L)
             verify(exactly = 1) { firestore.runTransaction(any<com.google.firebase.firestore.Transaction.Function<Any?>>()) }
-            // Quick skip (10%) -> recorded (2nd transaction)
-            repository.recordWatchProgress(uid = "uid-1", short = short, watchedMs = 1_000L)
+
+            // Duplicate signal for short1 in the same session -> ignored (still 1 transaction)
+            repository.recordWatchProgress(uid = "uid-1", short = short1, watchedMs = 1_000L)
+            verify(exactly = 1) { firestore.runTransaction(any<com.google.firebase.firestore.Transaction.Function<Any?>>()) }
+
+            // Quick skip (10%) on a different short2 -> recorded (2nd transaction)
+            repository.recordWatchProgress(uid = "uid-1", short = short2, watchedMs = 1_000L)
             verify(exactly = 2) { firestore.runTransaction(any<com.google.firebase.firestore.Transaction.Function<Any?>>()) }
         }
 
@@ -986,16 +1056,6 @@ class VideoRepositoryTest {
                         com.sapphyx.logeon.data.model.UserTasteProfile()
             }
 
-            val authorWhereInQuery: Query = mockk()
-            val emptyAuthorsSnap: QuerySnapshot = mockk { every { documents } returns emptyList() }
-            every {
-                usersCollection.whereIn(
-                    com.google.firebase.firestore.FieldPath.documentId(),
-                    any()
-                )
-            } returns authorWhereInQuery
-            every { authorWhereInQuery.get() } returns Tasks.forResult(emptyAuthorsSnap)
-
             every { firestore.collection("shorts") } returns shortsCollection
             every {
                 shortsCollection.orderBy(
@@ -1017,12 +1077,13 @@ class VideoRepositoryTest {
             every { tasteCollection.document("summary") } returns summaryDoc
             every { summaryDoc.get() } returns Tasks.forResult(tasteSnap)
 
+            val writeBatch: com.google.firebase.firestore.WriteBatch = mockk()
+            every { firestore.batch() } returns writeBatch
+            every { writeBatch.set(any(), any()) } returns writeBatch
+            every { writeBatch.update(shortDoc, any<String>(), any()) } returns writeBatch
+            every { writeBatch.commit() } returns Tasks.forResult(null)
+
             val transaction: com.google.firebase.firestore.Transaction = mockk(relaxed = true)
-            val shortSnap: DocumentSnapshot = mockk {
-                every { getLong("likeCount") } returns 2L
-                every { getLong("commentCount") } returns 1L
-            }
-            every { transaction.get(shortDoc) } returns shortSnap
             every { transaction.get(summaryDoc) } returns tasteSnap
             val fnSlot = slot<com.google.firebase.firestore.Transaction.Function<Any?>>()
             every { firestore.runTransaction(capture(fnSlot)) } answers {
@@ -1225,5 +1286,50 @@ class VideoRepositoryTest {
             verify(exactly = 1) { batch.update(commentDocRef, expectedFields) }
             verify(exactly = 2) { batch.commit() }
             job.cancel()
+        }
+
+    @Test
+    fun `recordWatchProgress skips transaction when skipping own untagged short`() = runTest {
+        val ownUntaggedShort = ShortVideo(
+            shortId = "own-1",
+            authorUid = "uid-1",
+            durationMs = 10_000L,
+            tags = emptyList()
+        )
+
+        // Quick skip (10%) on own untagged video -> 0 Firestore transactions
+        repository.recordWatchProgress(uid = "uid-1", short = ownUntaggedShort, watchedMs = 1_000L)
+        verify(exactly = 0) {
+            firestore.runTransaction(any<com.google.firebase.firestore.Transaction.Function<Any?>>())
+        }
+    }
+
+    @Test
+    fun `getLikedShortIds retries after error and clearSessionCaches resets hydration`() =
+        runTest {
+            val likesGroup: Query = mockk()
+            val uidQuery: Query = mockk()
+            val shortDoc1: DocumentReference = mockk { every { id } returns "s1" }
+            val likesCollection1: CollectionReference = mockk { every { parent } returns shortDoc1 }
+            val likeDocRef1: DocumentReference = mockk { every { parent } returns likesCollection1 }
+            val likeSnap1: DocumentSnapshot = mockk { every { reference } returns likeDocRef1 }
+            val querySnap: QuerySnapshot = mockk { every { documents } returns listOf(likeSnap1) }
+
+            every { firestore.collectionGroup("likes") } returns likesGroup
+            every { likesGroup.whereEqualTo("uid", "uid-1") } returns uidQuery
+
+            // 1. First attempt fails -> returns emptySet without poisoning hydration cache
+            every { uidQuery.get() } returns Tasks.forException(RuntimeException("Network error"))
+            assertEquals(emptySet<String>(), repository.getLikedShortIds("uid-1", listOf("s1")))
+
+            // 2. Next attempt retries and succeeds
+            every { uidQuery.get() } returns Tasks.forResult(querySnap)
+            assertEquals(setOf("s1"), repository.getLikedShortIds("uid-1", listOf("s1")))
+            verify(exactly = 2) { uidQuery.get() }
+
+            // 3. clearSessionCaches resets hydration so next call queries Firestore again
+            repository.clearSessionCaches()
+            assertEquals(setOf("s1"), repository.getLikedShortIds("uid-1", listOf("s1")))
+            verify(exactly = 3) { uidQuery.get() }
         }
 }

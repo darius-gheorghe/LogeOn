@@ -23,6 +23,7 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.storage.FirebaseStorage
@@ -78,6 +79,7 @@ class VideoRepository @OptIn(UnstableApi::class)
     private val tasteProfileCache = ConcurrentHashMap<String, UserTasteProfile>()
     private val likedShortsCache = ConcurrentHashMap<String, Boolean>()
     private val likedShortsHydratedUids = ConcurrentHashMap.newKeySet<String>()
+    private val recordedWatchSignals = ConcurrentHashMap.newKeySet<String>()
     private val commentsFlowCache = ConcurrentHashMap<String, SharedFlow<List<ShortComment>>>()
     private val prefetchedUrls = ConcurrentHashMap.newKeySet<String>()
     private val _feedInvalidated = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -94,6 +96,7 @@ class VideoRepository @OptIn(UnstableApi::class)
         tasteProfileCache.clear()
         likedShortsCache.clear()
         likedShortsHydratedUids.clear()
+        recordedWatchSignals.clear()
         userShortsFlowCache.clear()
         commentsFlowCache.clear()
     }
@@ -262,6 +265,7 @@ class VideoRepository @OptIn(UnstableApi::class)
             feedCache.clear()
             commentsFlowCache.remove(shortId)
             likedShortsCache.keys.removeAll { it.endsWith("$LIKE_CACHE_KEY_SEPARATOR$shortId") }
+            recordedWatchSignals.removeAll { it.endsWith("$LIKE_CACHE_KEY_SEPARATOR$shortId") }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -297,6 +301,7 @@ class VideoRepository @OptIn(UnstableApi::class)
             tasteProfileCache.remove(uid)
             likedShortsCache.clear()
             likedShortsHydratedUids.remove(uid)
+            recordedWatchSignals.clear()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -483,29 +488,23 @@ class VideoRepository @OptIn(UnstableApi::class)
         val shortId = short.shortId
         val cacheKey = "$uid$LIKE_CACHE_KEY_SEPARATOR$shortId"
         likedShortsCache[cacheKey] = newLiked
-        val shortRef = firestore.collection(SHORTS_COLLECTION).document(short.shortId)
+        val shortRef = firestore.collection(SHORTS_COLLECTION).document(shortId)
         val likeRef = shortRef.collection(LIKES_SUBCOLLECTION).document(uid)
         return try {
-            firestore.runTransaction { transaction ->
-                val snapshot = transaction.get(shortRef)
-                val currentCount = snapshot.getLong(FIELD_LIKE_COUNT) ?: short.likeCount
-                if (newLiked) {
-                    transaction.set(
-                        likeRef,
-                        mapOf(FIELD_UID to uid, FIELD_CREATED_AT to System.currentTimeMillis())
-                    )
-                    transaction.update(shortRef, FIELD_LIKE_COUNT, currentCount + 1L)
-                } else {
-                    transaction.delete(likeRef)
-                    transaction.update(
-                        shortRef,
-                        FIELD_LIKE_COUNT,
-                        (currentCount - 1L).coerceAtLeast(0L)
-                    )
-                }
-            }.await()
+            val batch = firestore.batch()
+            if (newLiked) {
+                batch.set(
+                    likeRef,
+                    mapOf(FIELD_UID to uid, FIELD_CREATED_AT to System.currentTimeMillis())
+                )
+                batch.update(shortRef, FIELD_LIKE_COUNT, FieldValue.increment(1L))
+            } else {
+                batch.delete(likeRef)
+                batch.update(shortRef, FIELD_LIKE_COUNT, FieldValue.increment(-1L))
+            }
+            batch.commit().await()
             updateCachedShortCounts(
-                shortId = short.shortId,
+                shortId = shortId,
                 likeDelta = if (newLiked) 1L else -1L
             )
             if (newLiked) {
@@ -534,7 +533,7 @@ class VideoRepository @OptIn(UnstableApi::class)
                     .document(shortId)
                     .collection(COMMENTS_SUBCOLLECTION)
                     .orderBy(FIELD_CREATED_AT, Query.Direction.ASCENDING)
-                    .limit(COMMENTS_LIMIT)
+                    .limit(COMMENTS_PAGE_SIZE)
                     .addSnapshotListener { snapshot, error ->
                         if (error != null) {
                             Log.e(LOG_TAG, LOG_COMMENTS_ERROR, error)
@@ -552,6 +551,30 @@ class VideoRepository @OptIn(UnstableApi::class)
                 started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
                 replay = 1
             )
+        }
+    }
+
+    suspend fun loadMoreComments(
+        shortId: String,
+        afterCreatedAt: Long,
+        pageSize: Long = COMMENTS_PAGE_SIZE
+    ): List<ShortComment> {
+        if (shortId.isBlank()) return emptyList()
+        return try {
+            val snap = firestore.collection(SHORTS_COLLECTION)
+                .document(shortId)
+                .collection(COMMENTS_SUBCOLLECTION)
+                .orderBy(FIELD_CREATED_AT, Query.Direction.ASCENDING)
+                .startAfter(afterCreatedAt)
+                .limit(pageSize)
+                .get()
+                .await()
+            snap.documents.mapNotNull { it.toObject(ShortComment::class.java) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_COMMENTS_ERROR, e)
+            emptyList()
         }
     }
 
@@ -576,12 +599,10 @@ class VideoRepository @OptIn(UnstableApi::class)
         val shortRef = firestore.collection(SHORTS_COLLECTION).document(short.shortId)
         val commentRef = shortRef.collection(COMMENTS_SUBCOLLECTION).document(commentId)
         try {
-            firestore.runTransaction { transaction ->
-                val snapshot = transaction.get(shortRef)
-                val currentCount = snapshot.getLong(FIELD_COMMENT_COUNT) ?: short.commentCount
-                transaction.set(commentRef, comment)
-                transaction.update(shortRef, FIELD_COMMENT_COUNT, currentCount + 1L)
-            }.await()
+            val batch = firestore.batch()
+            batch.set(commentRef, comment)
+            batch.update(shortRef, FIELD_COMMENT_COUNT, FieldValue.increment(1L))
+            batch.commit().await()
             updateCachedShortCounts(
                 shortId = short.shortId,
                 commentDelta = 1L
@@ -613,6 +634,8 @@ class VideoRepository @OptIn(UnstableApi::class)
             watchRatio <= LOW_WATCH_RATIO -> SIGNAL_SKIP_DELTA
             else -> return
         }
+        val sessionKey = "$uid$LIKE_CACHE_KEY_SEPARATOR${short.shortId}"
+        if (!recordedWatchSignals.add(sessionKey)) return
         recordShortSignal(
             uid = uid,
             short = short,
@@ -641,14 +664,12 @@ class VideoRepository @OptIn(UnstableApi::class)
 
     suspend fun getLikedShortIds(uid: String, shortIds: List<String>): Set<String> {
         if (uid.isBlank() || shortIds.isEmpty()) return emptySet()
-
         if (likedShortsHydratedUids.add(uid)) {
             try {
                 val snap = firestore.collectionGroup(LIKES_SUBCOLLECTION)
                     .whereEqualTo(FIELD_UID, uid)
                     .get()
                     .await()
-
                 for (doc in snap.documents) {
                     val likedShortId = doc.reference.parent.parent?.id
                     if (!likedShortId.isNullOrBlank()) {
@@ -663,7 +684,6 @@ class VideoRepository @OptIn(UnstableApi::class)
                 Log.e(LOG_TAG, LOG_LIKE_CHECK_ERROR, e)
             }
         }
-
         return shortIds.filterTo(mutableSetOf()) { shortId ->
             likedShortsCache["$uid$LIKE_CACHE_KEY_SEPARATOR$shortId"] == true
         }
@@ -830,7 +850,7 @@ class VideoRepository @OptIn(UnstableApi::class)
         private const val FIELD_COMMENT_COUNT = "commentCount"
         private const val FEED_CACHE_TTL_MS = 3L * 60L * 1000L
         private const val FEED_CANDIDATE_LIMIT = 60L
-        private const val COMMENTS_LIMIT = 50L
+        const val COMMENTS_PAGE_SIZE = 20L
         private const val MAX_WATCHED_HISTORY = 150
         private const val HIGH_WATCH_RATIO = 0.80
         private const val LOW_WATCH_RATIO = 0.15
