@@ -345,4 +345,86 @@ class UserProfileScreenViewModelTest {
             assertFalse(dismissed.isLoadingMoreComments)
             assertTrue(dismissed.comments.isEmpty())
         }
+
+    @Test
+    fun `handleResult updates follow state, adjusts followerCount, and emits snackbar on follow error`() =
+        runTest {
+            val profile = UserProfile(
+                uid = "uid-2",
+                username = "alex",
+                followerCount = 5L
+            )
+            val initialState = UserProfileScreenState(profile = profile)
+
+            val statusLoaded = viewModel.handleResult(
+                initialState,
+                UserProfileScreenResult.FollowStatusUpdated(isFollowing = false)
+            )
+            assertFalse(statusLoaded.isFollowing)
+
+            val updating = viewModel.handleResult(
+                statusLoaded,
+                UserProfileScreenResult.FollowUpdating
+            )
+            assertTrue(updating.isFollowUpdating)
+
+            val followed = viewModel.handleResult(
+                updating,
+                UserProfileScreenResult.FollowToggleCompleted(
+                    isFollowing = true,
+                    deltaFollowers = 1L
+                )
+            )
+            assertFalse(followed.isFollowUpdating)
+            assertTrue(followed.isFollowing)
+            assertEquals(6L, followed.profile?.followerCount)
+
+            // Unfollowing clamps followerCount at 0L if delta exceeds count
+            val unfollowed = viewModel.handleResult(
+                followed,
+                UserProfileScreenResult.FollowToggleCompleted(
+                    isFollowing = false,
+                    deltaFollowers = -10L
+                )
+            )
+            assertFalse(unfollowed.isFollowing)
+            assertEquals(0L, unfollowed.profile?.followerCount)
+
+            // FollowToggleError resets isFollowLoading and emits ShowSnackbar
+            viewModel.uiEffect.test {
+                val errored = viewModel.handleResult(
+                    unfollowed.copy(isFollowUpdating = true),
+                    UserProfileScreenResult.FollowToggleError("Unable to update follow")
+                )
+                assertFalse(errored.isFollowUpdating)
+                assertEquals(
+                    UserProfileScreenEffect.ShowSnackbar("Unable to update follow"),
+                    awaitItem()
+                )
+            }
+        }
+
+
+    @Test
+    fun `handleResult ShortViewRecorded increments viewCount on matching short and activeShort`() =
+        runTest {
+            val short1 = ShortVideo(shortId = "s1", authorUid = "uid-2", viewCount = 12L)
+            val short2 = ShortVideo(shortId = "s2", authorUid = "uid-2", viewCount = 3L)
+            val initialState = UserProfileScreenState(
+                userShorts = listOf(
+                    ProfileShortItem(short1, "0:10"),
+                    ProfileShortItem(short2, "0:15")
+                ),
+                activeShort = short1
+            )
+
+            val updated = viewModel.handleResult(
+                initialState,
+                UserProfileScreenResult.ShortViewRecorded("s1")
+            )
+
+            assertEquals(13L, updated.userShorts[0].shortVideo.viewCount)
+            assertEquals(3L, updated.userShorts[1].shortVideo.viewCount)
+            assertEquals(13L, updated.activeShort?.viewCount)
+        }
 }

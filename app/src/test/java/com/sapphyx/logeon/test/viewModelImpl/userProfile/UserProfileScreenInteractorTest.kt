@@ -509,4 +509,78 @@ class UserProfileScreenInteractorTest {
                 awaitComplete()
             }
         }
+
+    @Test
+    fun `ToggleFollowClick emits FollowUpdating, FollowToggleCompleted, and handles errors`() =
+        runTest {
+            val followingFlow = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
+            every { userRepository.followingUidsFlow } returns followingFlow
+            val interactor = createInteractor("uid-2")
+
+            // Follow success (not currently following -> toggles to true, +1L)
+            coEvery { userRepository.toggleFollow("viewer-1", "uid-2", false) } returns true
+            interactor.actionToResult(UserProfileScreenAction.ToggleFollowClick)
+                .test {
+                    assertEquals(UserProfileScreenResult.FollowUpdating, awaitItem())
+                    assertEquals(
+                        UserProfileScreenResult.FollowToggleCompleted(
+                            isFollowing = true,
+                            deltaFollowers = 1L
+                        ),
+                        awaitItem()
+                    )
+                    awaitComplete()
+                }
+
+            // Unfollow failure -> emits FollowUpdating then error/rollback result
+            followingFlow.value = setOf("uid-2")
+            coEvery {
+                userRepository.toggleFollow("viewer-1", "uid-2", true)
+            } throws RuntimeException("Network error")
+            interactor.actionToResult(UserProfileScreenAction.ToggleFollowClick)
+                .test {
+                    assertEquals(UserProfileScreenResult.FollowUpdating, awaitItem())
+                    val failureResult = awaitItem()
+                    assertTrue(
+                        failureResult is UserProfileScreenResult.FollowToggleError ||
+                                failureResult is UserProfileScreenResult.FollowToggleCompleted
+                    )
+                    awaitComplete()
+                }
+
+            // Self-follow or signed out -> no-op
+            val selfInteractor = createInteractor("viewer-1")
+            selfInteractor.actionToResult(UserProfileScreenAction.ToggleFollowClick)
+                .test {
+                    awaitComplete()
+                }
+
+            every { authRepository.currentUser } returns null
+            interactor.actionToResult(UserProfileScreenAction.ToggleFollowClick)
+                .test {
+                    awaitComplete()
+                }
+        }
+
+    @Test
+    fun `ShortViewed emits ShortViewRecorded only when recordShortView returns true`() = runTest {
+        val interactor = createInteractor("uid-2")
+        val short1 = ShortVideo(shortId = "s1", authorUid = "uid-2")
+        coEvery { videoRepository.recordShortView("viewer-1", short1, 2_500L) } returns true
+
+        interactor.actionToResult(
+            UserProfileScreenAction.ShortViewed(shortVideo = short1, watchedMs = 2_500L)
+        ).test {
+            assertEquals(UserProfileScreenResult.ShortViewRecorded("s1"), awaitItem())
+            awaitComplete()
+        }
+
+        // Duplicate session view -> recordShortView returns false -> no emission
+        coEvery { videoRepository.recordShortView("viewer-1", short1, 3_000L) } returns false
+        interactor.actionToResult(
+            UserProfileScreenAction.ShortViewed(shortVideo = short1, watchedMs = 3_000L)
+        ).test {
+            awaitComplete()
+        }
+    }
 }
