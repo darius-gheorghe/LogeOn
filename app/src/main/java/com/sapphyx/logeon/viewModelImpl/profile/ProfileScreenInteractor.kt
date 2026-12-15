@@ -159,6 +159,9 @@ class ProfileScreenInteractor @Inject constructor(
 
             is ProfileScreenAction.LoadMoreComments ->
                 handleLoadMoreComments(action.shortId, action.afterCreatedAt)
+
+            is ProfileScreenAction.ShortViewed ->
+                handleShortViewed(action.shortVideo, action.watchedMs)
         }
 
     private fun observeActiveShortComments(): Flow<ProfileScreenResult> =
@@ -377,6 +380,18 @@ class ProfileScreenInteractor @Inject constructor(
                 hasMore = nextPage.size >= VideoRepository.COMMENTS_PAGE_SIZE
             )
         )
+    }
+
+    private fun handleShortViewed(
+        shortVideo: ShortVideo,
+        watchedMs: Long
+    ): Flow<ProfileScreenResult> = flow {
+        val uid = authRepository.currentUser?.uid ?: return@flow
+        if (shortVideo.authorUid == uid) return@flow
+        val counted = videoRepository.recordShortView(uid, shortVideo, watchedMs)
+        if (counted) {
+            emit(ProfileScreenResult.ShortViewRecorded(shortVideo.shortId))
+        }
     }
 
     private companion object {

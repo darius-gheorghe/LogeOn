@@ -330,6 +330,27 @@ class ProfileScreenViewModel @Inject constructor(
                 navigationManager.navigate(LogeOnDestinations.Settings)
                 previousState
             }
+
+            is ProfileScreenResult.ShortViewRecorded -> previousState.copy(
+                userShorts = previousState.userShorts.map { item ->
+                    if (item.shortVideo.shortId == result.shortId) {
+                        item.copy(
+                            shortVideo = item.shortVideo.copy(
+                                viewCount = item.shortVideo.viewCount + 1L
+                            )
+                        )
+                    } else {
+                        item
+                    }
+                },
+                activeShort = previousState.activeShort?.let { active ->
+                    if (active.shortId == result.shortId) {
+                        active.copy(viewCount = active.viewCount + 1L)
+                    } else {
+                        active
+                    }
+                }
+            )
         }
     }
 
@@ -417,6 +438,8 @@ sealed interface ProfileScreenAction {
 
     data class LoadMoreComments(val shortId: String, val afterCreatedAt: Long) :
         ProfileScreenAction
+
+    data class ShortViewed(val shortVideo: ShortVideo, val watchedMs: Long) : ProfileScreenAction
 }
 
 sealed interface ProfileScreenEffect {
@@ -484,4 +507,5 @@ sealed interface ProfileScreenResult {
     data class SaveUsernameError(val error: UsernameValidationResult) : ProfileScreenResult
     data object SaveCountryError : ProfileScreenResult
     data class SaveError(val message: String) : ProfileScreenResult
+    data class ShortViewRecorded(val shortId: String) : ProfileScreenResult
 }

@@ -41,6 +41,8 @@ class UserProfileScreenInteractor @Inject constructor(
 
     private val commentsShortIdFlow = MutableStateFlow<String?>(null)
 
+    private var latestIsFollowing = false
+
     override fun initResults(): Flow<UserProfileScreenResult> {
         if (targetUid.isBlank()) {
             return flowOf(UserProfileScreenResult.ProfileError(DEFAULT_NOT_FOUND_ERROR))
@@ -49,7 +51,8 @@ class UserProfileScreenInteractor @Inject constructor(
             flowOf(UserProfileScreenResult.CacheFactoryReady(videoRepository.cacheDataSourceFactory)),
             observeTargetProfile(),
             observeTargetShorts(),
-            observeActiveShortComments()
+            observeActiveShortComments(),
+            observeTargetFollowStatus(),
         )
     }
 
@@ -92,6 +95,10 @@ class UserProfileScreenInteractor @Inject constructor(
 
             is UserProfileScreenAction.LoadMoreComments ->
                 handleLoadMoreComments(action.shortId, action.afterCreatedAt)
+
+            is UserProfileScreenAction.ToggleFollowClick -> handleToggleFollow()
+            is UserProfileScreenAction.ShortViewed ->
+                handleShortViewed(action.shortVideo, action.watchedMs)
         }
 
     private fun observeTargetProfile(): Flow<UserProfileScreenResult> =
@@ -105,6 +112,17 @@ class UserProfileScreenInteractor @Inject constructor(
                 is UserProfileState.Error -> UserProfileScreenResult.ProfileError(state.message)
             }
         }
+
+    private fun observeTargetFollowStatus(): Flow<UserProfileScreenResult> {
+        val currentUid = authRepository.currentUser?.uid.orEmpty()
+        if (currentUid.isBlank() || currentUid == targetUid) {
+            return flowOf(UserProfileScreenResult.FollowStatusUpdated(false))
+        }
+        return userRepository.observeIsFollowing(currentUid, targetUid).map { following ->
+            latestIsFollowing = following
+            UserProfileScreenResult.FollowStatusUpdated(following)
+        }
+    }
 
     private fun observeTargetShorts(): Flow<UserProfileScreenResult> =
         videoRepository.observeUserShorts(targetUid).map { state ->
@@ -249,11 +267,56 @@ class UserProfileScreenInteractor @Inject constructor(
         )
     }
 
+    private fun handleToggleFollow(): Flow<UserProfileScreenResult> = flow {
+        val currentUid = authRepository.currentUser?.uid ?: return@flow
+        if (currentUid == targetUid) return@flow
+        val previousFollowing = latestIsFollowing
+        emit(UserProfileScreenResult.FollowUpdating)
+        try {
+            val updatedFollowing = userRepository.toggleFollow(
+                currentUid = currentUid,
+                targetUid = targetUid,
+                currentlyFollowing = previousFollowing
+            )
+            latestIsFollowing = updatedFollowing
+            val delta = if (updatedFollowing && !previousFollowing) 1L
+            else if (!updatedFollowing && previousFollowing) -1L
+            else 0L
+            emit(
+                UserProfileScreenResult.FollowToggleCompleted(
+                    isFollowing = updatedFollowing,
+                    deltaFollowers = delta
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emit(
+                UserProfileScreenResult.FollowToggleError(
+                    e.message ?: DEFAULT_FOLLOW_ERROR
+                )
+            )
+        }
+    }
+
+    private fun handleShortViewed(
+        shortVideo: ShortVideo,
+        watchedMs: Long
+    ): Flow<UserProfileScreenResult> = flow {
+        val uid = authRepository.currentUser?.uid ?: return@flow
+        if (shortVideo.authorUid == uid) return@flow
+        val counted = videoRepository.recordShortView(uid, shortVideo, watchedMs)
+        if (counted) {
+            emit(UserProfileScreenResult.ShortViewRecorded(shortVideo.shortId))
+        }
+    }
+
     private companion object {
         const val DEFAULT_NOT_FOUND_ERROR = "User profile not found."
         const val DEFAULT_COMMENT_SUBMIT_ERROR = "Unable to post comment."
         const val DISPLAY_NAME_REGEX = "[^a-z0-9._]"
         const val DISPLAY_NAME_REPLACEMENT_STRING = "_"
         const val DISPLAY_NAME_NULL_STRING = "user"
+        const val DEFAULT_FOLLOW_ERROR = "Unable to update follow status."
     }
 }

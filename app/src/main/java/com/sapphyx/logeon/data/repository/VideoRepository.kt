@@ -44,6 +44,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -52,6 +53,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -63,6 +65,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.time.Duration.Companion.milliseconds
 
 @Singleton
 class VideoRepository @OptIn(UnstableApi::class)
@@ -84,6 +87,11 @@ class VideoRepository @OptIn(UnstableApi::class)
     private val recordedWatchSignals = ConcurrentHashMap.newKeySet<String>()
     private val commentsFlowCache = ConcurrentHashMap<String, SharedFlow<List<ShortComment>>>()
     private val prefetchedUrls = ConcurrentHashMap.newKeySet<String>()
+    private val viewedShortIdsSession = ConcurrentHashMap.newKeySet<String>()
+    private val pendingViewShortIds = ConcurrentHashMap.newKeySet<String>()
+
+    @Volatile
+    private var viewFlushJob: Job? = null
     private val _feedInvalidated = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val feedInvalidated: Flow<Unit> = _feedInvalidated.asSharedFlow()
 
@@ -101,6 +109,7 @@ class VideoRepository @OptIn(UnstableApi::class)
         recordedWatchSignals.clear()
         userShortsFlowCache.clear()
         commentsFlowCache.clear()
+        viewedShortIdsSession.clear()
     }
 
     fun invalidateFeedCache() {
@@ -267,6 +276,7 @@ class VideoRepository @OptIn(UnstableApi::class)
             commentsFlowCache.remove(shortId)
             likedShortsCache.keys.removeAll { it.endsWith("$LIKE_CACHE_KEY_SEPARATOR$shortId") }
             recordedWatchSignals.removeAll { it.endsWith("$LIKE_CACHE_KEY_SEPARATOR$shortId") }
+            viewedShortIdsSession.removeAll { it.endsWith("$LIKE_CACHE_KEY_SEPARATOR$shortId") }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -308,6 +318,7 @@ class VideoRepository @OptIn(UnstableApi::class)
             likedShortsCache.clear()
             likedShortsHydratedUids.remove(uid)
             recordedWatchSignals.clear()
+            viewedShortIdsSession.clear()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -650,6 +661,55 @@ class VideoRepository @OptIn(UnstableApi::class)
         )
     }
 
+    suspend fun recordShortView(
+        uid: String,
+        short: ShortVideo,
+        watchedMs: Long
+    ): Boolean {
+        if (uid.isBlank() ||
+            short.shortId.isBlank() ||
+            short.authorUid == uid ||
+            watchedMs < SHORT_VIEW_THRESHOLD_MS
+        ) return false
+
+        val sessionKey = "$uid$LIKE_CACHE_KEY_SEPARATOR${short.shortId}"
+        if (!viewedShortIdsSession.add(sessionKey)) return false
+
+        updateCachedShortCounts(shortId = short.shortId, viewDelta = 1L)
+        pendingViewShortIds.add(short.shortId)
+
+        if (pendingViewShortIds.size >= VIEW_BATCH_FLUSH_THRESHOLD) {
+            flushPendingViews()
+        } else if (viewFlushJob?.isActive != true) {
+            viewFlushJob = externalScope.launch {
+                delay(VIEW_BATCH_FLUSH_DELAY_MS.milliseconds)
+                flushPendingViews()
+            }
+        }
+        return true
+    }
+
+    private suspend fun flushPendingViews() {
+        val batchIds = pendingViewShortIds.toList()
+        if (batchIds.isEmpty()) return
+        pendingViewShortIds.removeAll(batchIds.toSet())
+        try {
+            batchIds.chunked(BATCH_UPDATE_LIMIT).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { shortId ->
+                    val ref = firestore.collection(SHORTS_COLLECTION).document(shortId)
+                    batch.update(ref, FIELD_VIEW_COUNT, FieldValue.increment(1L))
+                }
+                batch.commit().await()
+            }
+        } catch (e: CancellationException) {
+            pendingViewShortIds.addAll(batchIds)
+            throw e
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_VIEW_COUNT_ERROR, e)
+        }
+    }
+
     @OptIn(UnstableApi::class)
     suspend fun precacheShort(videoUrl: String) {
         if (videoUrl.isBlank() || !prefetchedUrls.add(videoUrl)) return
@@ -815,9 +875,10 @@ class VideoRepository @OptIn(UnstableApi::class)
     private fun updateCachedShortCounts(
         shortId: String,
         likeDelta: Long = 0L,
-        commentDelta: Long = 0L
+        commentDelta: Long = 0L,
+        viewDelta: Long = 0L
     ) {
-        if (likeDelta == 0L && commentDelta == 0L) return
+        if (likeDelta == 0L && commentDelta == 0L && viewDelta == 0L) return
         feedCache.forEach { (uid, entry) ->
             var changed = false
             val updatedShorts = entry.shorts.map { item ->
@@ -825,7 +886,8 @@ class VideoRepository @OptIn(UnstableApi::class)
                     changed = true
                     item.copy(
                         likeCount = (item.likeCount + likeDelta).coerceAtLeast(0L),
-                        commentCount = (item.commentCount + commentDelta).coerceAtLeast(0L)
+                        commentCount = (item.commentCount + commentDelta).coerceAtLeast(0L),
+                        viewCount = (item.viewCount + viewDelta).coerceAtLeast(0L)
                     )
                 } else {
                     item
@@ -914,6 +976,11 @@ class VideoRepository @OptIn(UnstableApi::class)
         private const val FIELD_AUTHOR_PHOTO_URL = "authorPhotoUrl"
         private const val LOG_SYNC_AUTHOR_ERROR = "Failed to sync author profile on shorts"
         private const val MIN_VALID_WATCH_MS = 250L
+        const val SHORT_VIEW_THRESHOLD_MS = 2_000L
+        private const val FIELD_VIEW_COUNT = "viewCount"
+        private const val LOG_VIEW_COUNT_ERROR = "Error incrementing short view count"
+        private const val VIEW_BATCH_FLUSH_THRESHOLD = 10
+        private const val VIEW_BATCH_FLUSH_DELAY_MS = 10_000L
     }
 }
 

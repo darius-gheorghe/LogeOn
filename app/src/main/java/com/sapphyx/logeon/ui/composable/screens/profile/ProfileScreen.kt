@@ -174,12 +174,18 @@ object ProfileScreen :
 
                     state.profile != null -> {
                         val profile = state.profile
+                        val totalViews = remember(state.userShorts) {
+                            state.userShorts.sumOf { it.shortVideo.viewCount }
+                        }
                         LogeOnProfileDetailsSection(
                             username = profile.username,
                             displayName = profile.displayName,
                             bio = profile.bio,
                             country = profile.country,
                             age = state.age,
+                            followingCount = profile.followingCount,
+                            followerCount = profile.followerCount,
+                            totalViews = totalViews,
                             userShorts = state.userShorts,
                             isShortsLoading = state.isShortsLoading,
                             shortsLoadError = state.shortsLoadError,
@@ -188,11 +194,14 @@ object ProfileScreen :
                                 processUiAction(ProfileScreenAction.ShortClicked(shortVideo))
                             },
                             avatarContent = {
-                                EditableProfileAvatar(
+                                LogeOnUserAvatar(
                                     photoModel = profile.photoUrl,
                                     username = profile.username,
                                     displayName = profile.displayName,
-                                    isEditing = false
+                                    size = 84.dp,
+                                    borderWidth = 2.dp,
+                                    initialStyle = MaterialTheme.typography.headlineMedium,
+                                    initialFontWeight = FontWeight.Normal
                                 )
                             }
                         )
@@ -247,6 +256,9 @@ object ProfileScreen :
                     processUiAction(ProfileScreenAction.DismissCommentsClick)
                 },
                 onDismiss = { processUiAction(ProfileScreenAction.CloseShortPlayerClick) },
+                onShortViewed = { short, watchedMs ->
+                    processUiAction(ProfileScreenAction.ShortViewed(short, watchedMs))
+                },
                 trailingTopAction = {
                     IconButton(
                         onClick = { showDeleteConfirm = true },

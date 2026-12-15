@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -55,6 +56,12 @@ import androidx.media3.ui.PlayerView
 import com.sapphyx.logeon.R
 import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
+import com.sapphyx.logeon.data.repository.VideoRepository
+import kotlinx.coroutines.delay
+import kotlin.time.Duration.Companion.milliseconds
+
+private const val ACCUMULATED_TIME = 0L
+private const val DELAY_TIME = 200L
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -79,6 +86,7 @@ fun LogeOnFullScreenShortPlayerDialog(
     onCommentAuthorClick: ((String) -> Unit)? = null,
     onDismissComments: () -> Unit = {},
     onDismiss: () -> Unit,
+    onShortViewed: ((ShortVideo, Long) -> Unit)? = null,
     trailingTopAction: (@Composable RowScope.() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -101,6 +109,22 @@ fun LogeOnFullScreenShortPlayerDialog(
             playWhenReady = true
             prepare()
         }
+    }
+
+    val latestOnShortViewed by rememberUpdatedState(onShortViewed)
+
+    LaunchedEffect(exoPlayer, shortVideo.shortId) {
+        var accumulatedActiveMs = ACCUMULATED_TIME
+        var lastTickMs = System.currentTimeMillis()
+        while (accumulatedActiveMs < VideoRepository.SHORT_VIEW_THRESHOLD_MS) {
+            delay(DELAY_TIME.milliseconds)
+            val nowMs = System.currentTimeMillis()
+            if (exoPlayer.isPlaying) {
+                accumulatedActiveMs += (nowMs - lastTickMs).coerceAtLeast(ACCUMULATED_TIME)
+            }
+            lastTickMs = nowMs
+        }
+        latestOnShortViewed?.invoke(latestShort, accumulatedActiveMs)
     }
 
     DisposableEffect(lifecycleOwner, exoPlayer) {

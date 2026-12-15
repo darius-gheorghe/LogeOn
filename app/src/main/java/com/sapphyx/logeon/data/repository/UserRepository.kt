@@ -33,6 +33,10 @@ import java.util.Collections
 import javax.inject.Inject
 import javax.inject.Singleton
 import androidx.core.content.edit
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.flow.flowOf
+import java.util.concurrent.ConcurrentHashMap
 
 @Singleton
 class UserRepository @Inject constructor(
@@ -49,7 +53,7 @@ class UserRepository @Inject constructor(
         Collections.synchronizedMap(
             object : LinkedHashMap<String, SharedFlow<UserProfileState>>(
                 MAX_PROFILE_FLOW_CACHE,
-                0.75f,
+                LOAD_FACTOR,
                 true
             ) {
                 override fun removeEldestEntry(
@@ -60,7 +64,8 @@ class UserRepository @Inject constructor(
 
     private val profileSnapshotCache: MutableMap<String, UserProfile> =
         Collections.synchronizedMap(
-            object : LinkedHashMap<String, UserProfile>(MAX_PROFILE_SNAPSHOT_CACHE, 0.75f, true) {
+            object :
+                LinkedHashMap<String, UserProfile>(MAX_PROFILE_SNAPSHOT_CACHE, LOAD_FACTOR, true) {
                 override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, UserProfile>?): Boolean =
                     size > MAX_PROFILE_SNAPSHOT_CACHE
             }
@@ -74,7 +79,11 @@ class UserRepository @Inject constructor(
     private val searchCache: MutableMap<String, CachedSearchEntry> =
         Collections.synchronizedMap(
             object :
-                LinkedHashMap<String, CachedSearchEntry>(MAX_SEARCH_CACHE_ENTRIES, 0.75f, true) {
+                LinkedHashMap<String, CachedSearchEntry>(
+                    MAX_SEARCH_CACHE_ENTRIES,
+                    LOAD_FACTOR,
+                    true
+                ) {
                 override fun removeEldestEntry(
                     eldest: MutableMap.MutableEntry<String, CachedSearchEntry>?
                 ): Boolean = size > MAX_SEARCH_CACHE_ENTRIES
@@ -84,6 +93,13 @@ class UserRepository @Inject constructor(
     private val onboardingPrefs by lazy {
         context.getSharedPreferences(ONBOARDING_PREFS_NAME, Context.MODE_PRIVATE)
     }
+
+    private val followingCache = ConcurrentHashMap<String, Boolean>()
+    private val followingFlowCache = ConcurrentHashMap<String, SharedFlow<Boolean>>()
+    private val followingHydratedUids = ConcurrentHashMap.newKeySet<String>()
+    private val _followingUidsFlow =
+        kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
+    val followingUidsFlow: kotlinx.coroutines.flow.StateFlow<Set<String>> = _followingUidsFlow
 
     fun isOnboardingCompletedLocally(uid: String): Boolean =
         onboardingPrefs.getBoolean("$ONBOARDED_KEY_PREFIX$uid", false)
@@ -98,6 +114,10 @@ class UserRepository @Inject constructor(
         searchCache.clear()
         profileSnapshotCache.clear()
         profileFlowCache.clear()
+        followingCache.clear()
+        followingFlowCache.clear()
+        followingHydratedUids.clear()
+        _followingUidsFlow.value = emptySet()
     }
 
     fun observeUserProfile(uid: String): Flow<UserProfileState> {
@@ -142,7 +162,7 @@ class UserRepository @Inject constructor(
                 awaitClose { registration.remove() }
             }.shareIn(
                 scope = externalScope,
-                started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
+                started = SharingStarted.WhileSubscribed(stopTimeoutMillis = STOP_TIMEOUT),
                 replay = 1
             )
 
@@ -419,6 +439,164 @@ class UserRepository @Inject constructor(
         }
     }
 
+    fun observeIsFollowing(currentUid: String, targetUid: String): Flow<Boolean> {
+        if (currentUid.isBlank() || targetUid.isBlank() || currentUid == targetUid) {
+            return flowOf(false)
+        }
+        val cacheKey = "${currentUid}_$targetUid"
+        return followingFlowCache.getOrPut(cacheKey) {
+            callbackFlow {
+                followingCache[cacheKey]?.let { trySend(it) }
+                val registration = firestore.collection(USERS_COLLECTION)
+                    .document(targetUid)
+                    .collection(FOLLOWERS_SUBCOLLECTION)
+                    .document(currentUid)
+                    .addSnapshotListener { snapshot, error ->
+                        if (error != null) {
+                            Log.e(LOG_TAG, LOG_OBSERVE_FOLLOW_ERROR, error)
+                            trySend(followingCache[cacheKey] ?: false)
+                            return@addSnapshotListener
+                        }
+                        val isFollowing = snapshot?.exists() == true
+                        followingCache[cacheKey] = isFollowing
+                        publishFollowingUids(currentUid)
+                        trySend(isFollowing)
+                    }
+                awaitClose { registration.remove() }
+            }.shareIn(
+                scope = externalScope,
+                started = SharingStarted.WhileSubscribed(stopTimeoutMillis = STOP_TIMEOUT),
+                replay = 1
+            )
+        }
+    }
+
+    suspend fun getFollowingUserIds(
+        currentUid: String,
+        targetUids: List<String>
+    ): Set<String> {
+        if (currentUid.isBlank() || targetUids.isEmpty()) return emptySet()
+        if (followingHydratedUids.add(currentUid)) {
+            try {
+                val snap = firestore.collection(USERS_COLLECTION)
+                    .document(currentUid)
+                    .collection(FOLLOWING_SUBCOLLECTION)
+                    .get()
+                    .await()
+                for (doc in snap.documents) {
+                    val followedUid = doc.id
+                    if (followedUid.isNotBlank()) {
+                        followingCache["${currentUid}_$followedUid"] = true
+                    }
+                }
+                publishFollowingUids(currentUid)
+            } catch (e: CancellationException) {
+                followingHydratedUids.remove(currentUid)
+                throw e
+            } catch (e: Exception) {
+                followingHydratedUids.remove(currentUid)
+                Log.e(LOG_TAG, LOG_OBSERVE_FOLLOW_ERROR, e)
+            }
+        }
+        return targetUids.filterTo(mutableSetOf()) { targetUid ->
+            targetUid != currentUid && followingCache["${currentUid}_$targetUid"] == true
+        }
+    }
+
+    suspend fun toggleFollow(
+        currentUid: String,
+        targetUid: String,
+        currentlyFollowing: Boolean
+    ): Boolean {
+        if (currentUid.isBlank() || targetUid.isBlank() || currentUid == targetUid) {
+            return currentlyFollowing
+        }
+        val shouldFollow = !currentlyFollowing
+        val targetUserRef = firestore.collection(USERS_COLLECTION).document(targetUid)
+        val currentUserRef = firestore.collection(USERS_COLLECTION).document(currentUid)
+        val followerDocRef = targetUserRef
+            .collection(FOLLOWERS_SUBCOLLECTION)
+            .document(currentUid)
+        val followingDocRef = currentUserRef
+            .collection(FOLLOWING_SUBCOLLECTION)
+            .document(targetUid)
+
+        return try {
+            firestore.runTransaction { transaction ->
+                val existingFollowerSnap = transaction.get(followerDocRef)
+                val isAlreadyFollowing = existingFollowerSnap.exists()
+                if (shouldFollow && !isAlreadyFollowing) {
+                    transaction.set(
+                        followerDocRef,
+                        mapOf(
+                            FIELD_UID to currentUid,
+                            FIELD_CREATED_AT to currentTimeMillisProvider()
+                        )
+                    )
+                    transaction.set(
+                        followingDocRef,
+                        mapOf(
+                            FIELD_UID to targetUid,
+                            FIELD_CREATED_AT to currentTimeMillisProvider()
+                        )
+                    )
+                    transaction.set(
+                        targetUserRef,
+                        mapOf(FIELD_FOLLOWER_COUNT to FieldValue.increment(1L)),
+                        SetOptions.merge()
+                    )
+                    transaction.set(
+                        currentUserRef,
+                        mapOf(FIELD_FOLLOWING_COUNT to FieldValue.increment(1L)),
+                        SetOptions.merge()
+                    )
+                } else if (!shouldFollow && isAlreadyFollowing) {
+                    transaction.delete(followerDocRef)
+                    transaction.delete(followingDocRef)
+                    transaction.set(
+                        targetUserRef,
+                        mapOf(FIELD_FOLLOWER_COUNT to FieldValue.increment(-1L)),
+                        SetOptions.merge()
+                    )
+                    transaction.set(
+                        currentUserRef,
+                        mapOf(FIELD_FOLLOWING_COUNT to FieldValue.increment(-1L)),
+                        SetOptions.merge()
+                    )
+                }
+            }.await()
+            followingCache["${currentUid}_$targetUid"] = shouldFollow
+            publishFollowingUids(currentUid)
+            val delta = if (shouldFollow) 1L else -1L
+            profileSnapshotCache[targetUid]?.let { target ->
+                profileSnapshotCache[targetUid] = target.copy(
+                    followerCount = (target.followerCount + delta).coerceAtLeast(0L)
+                )
+            }
+            profileSnapshotCache[currentUid]?.let { current ->
+                profileSnapshotCache[currentUid] = current.copy(
+                    followingCount = (current.followingCount + delta).coerceAtLeast(0L)
+                )
+            }
+            shouldFollow
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_TOGGLE_FOLLOW_ERROR, e)
+            throw e
+        }
+    }
+
+    private fun publishFollowingUids(currentUid: String) {
+        if (currentUid.isBlank()) return
+        val prefix = "${currentUid}_"
+        val updated = followingCache.entries
+            .filter { (key, isFollowing) -> key.startsWith(prefix) && isFollowing }
+            .map { (key, _) -> key.removePrefix(prefix) }
+            .toSet()
+        _followingUidsFlow.value = updated
+    }
+
     private suspend fun compressAvatarImage(imageUri: Uri): ByteArray =
         withContext(Dispatchers.IO) {
             val resolver = context.contentResolver
@@ -433,7 +611,7 @@ class UserRepository @Inject constructor(
             val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
             val decodedBitmap = resolver.openInputStream(imageUri)?.use { input ->
                 BitmapFactory.decodeStream(input, null, decodeOptions)
-            } ?: throw IllegalArgumentException("Unable to decode selected image.")
+            } ?: throw IllegalArgumentException(UNABLE_TO_DECODE_EXCEPTION)
             val rotatedBitmap = applyExifOrientation(imageUri, decodedBitmap)
             val side = minOf(rotatedBitmap.width, rotatedBitmap.height)
             val xOffset = (rotatedBitmap.width - side) / 2
@@ -462,9 +640,9 @@ class UserRepository @Inject constructor(
             )
         } ?: ExifInterface.ORIENTATION_NORMAL
         val degrees = when (orientation) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            ExifInterface.ORIENTATION_ROTATE_90 -> ORIENTATION_ROTATE_90_DEGREES
+            ExifInterface.ORIENTATION_ROTATE_180 -> ORIENTATION_ROTATE_180_DEGREES
+            ExifInterface.ORIENTATION_ROTATE_270 -> ORIENTATION_ROTATE_270_DEGREES
             else -> return bitmap
         }
         val matrix = Matrix().apply { postRotate(degrees) }
@@ -533,6 +711,19 @@ class UserRepository @Inject constructor(
         const val ONBOARDED_KEY_PREFIX = "onboarded_"
         const val TASTE_PROFILE_SUBCOLLECTION = "taste_profile"
         const val TASTE_SUMMARY_DOC = "summary"
+        const val UNABLE_TO_DECODE_EXCEPTION = "Unable to decode selected image."
+        const val STOP_TIMEOUT = 5_000L
+        const val LOAD_FACTOR = 0.75f
+        const val ORIENTATION_ROTATE_90_DEGREES = 90f
+        const val ORIENTATION_ROTATE_180_DEGREES = 180f
+        const val ORIENTATION_ROTATE_270_DEGREES = 270f
+        const val FOLLOWERS_SUBCOLLECTION = "followers"
+        const val FOLLOWING_SUBCOLLECTION = "following"
+        const val FIELD_FOLLOWER_COUNT = "followerCount"
+        const val FIELD_FOLLOWING_COUNT = "followingCount"
+        const val FIELD_CREATED_AT = "createdAt"
+        const val LOG_OBSERVE_FOLLOW_ERROR = "Error observing follow state"
+        const val LOG_TOGGLE_FOLLOW_ERROR = "Error toggling follow state"
     }
 }
 

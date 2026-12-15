@@ -52,9 +52,20 @@ class PulseScreenViewModel @Inject constructor(
                     isRefreshing = false,
                     loadError = null,
                     shorts = visibleShorts,
-                    likedShortIds = result.likedShortIds
+                    likedShortIds = result.likedShortIds,
+                    followingUserIds = result.followingUserIds
                 )
             }
+
+            is PulseScreenResult.FollowUpdated -> {
+                val updatedFollowing = if (result.isFollowing) {
+                    previousState.followingUserIds + result.targetUid
+                } else {
+                    previousState.followingUserIds - result.targetUid
+                }
+                previousState.copy(followingUserIds = updatedFollowing)
+            }
+
 
             is PulseScreenResult.FeedError ->
                 previousState.copy(
@@ -214,6 +225,12 @@ class PulseScreenViewModel @Inject constructor(
                 emitEffect(PulseScreenEffect.ShowSnackbar(result.message))
                 previousState.copy(isSubmittingComment = false)
             }
+
+            is PulseScreenResult.CurrentUserReady ->
+                previousState.copy(currentUid = result.uid)
+
+            is PulseScreenResult.FollowingSetSynced ->
+                previousState.copy(followingUserIds = result.followingUserIds)
         }
     }
 
@@ -240,6 +257,8 @@ data class PulseScreenState(
     val commentInput: String = "",
     val isSubmittingComment: Boolean = false,
     val commentsSheetBaseCount: Long = 0L,
+    val followingUserIds: Set<String> = emptySet(),
+    val currentUid: String = "",
 )
 
 sealed interface PulseScreenAction {
@@ -261,6 +280,12 @@ sealed interface PulseScreenAction {
         PulseScreenAction
 
     data class PrecacheShort(val videoUrl: String) : PulseScreenAction
+    data class ShortViewed(val shortVideo: ShortVideo, val watchedMs: Long) : PulseScreenAction
+
+    data class ToggleFollowAuthorClick(
+        val authorUid: String,
+        val currentlyFollowing: Boolean
+    ) : PulseScreenAction
 }
 
 sealed interface PulseScreenEffect {
@@ -274,7 +299,8 @@ sealed interface PulseScreenResult {
     data object FeedRefreshing : PulseScreenResult
     data class FeedLoaded(
         val shorts: List<ShortVideo>,
-        val likedShortIds: Set<String>
+        val likedShortIds: Set<String>,
+        val followingUserIds: Set<String> = emptySet()
     ) : PulseScreenResult
 
     data class FeedError(val message: String) : PulseScreenResult
@@ -301,4 +327,13 @@ sealed interface PulseScreenResult {
     data object CommentSubmitting : PulseScreenResult
     data class CommentSubmitted(val shortId: String) : PulseScreenResult
     data class CommentSubmitError(val message: String) : PulseScreenResult
+
+    data class FollowUpdated(
+        val targetUid: String,
+        val isFollowing: Boolean
+    ) : PulseScreenResult
+
+    data class CurrentUserReady(val uid: String) : PulseScreenResult
+
+    data class FollowingSetSynced(val followingUserIds: Set<String>) : PulseScreenResult
 }

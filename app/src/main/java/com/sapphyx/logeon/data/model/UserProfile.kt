@@ -12,7 +12,9 @@ data class UserProfile(
     val dateOfBirthMillis: Long = 0L,
     val country: String = "",
     val onboardingCompleted: Boolean = false,
-    val photoUrl: String? = null
+    val photoUrl: String? = null,
+    val followerCount: Long = 0L,
+    val followingCount: Long = 0L
 ) {
 
     fun calculateAge(nowMillis: Long = System.currentTimeMillis()): Int? {

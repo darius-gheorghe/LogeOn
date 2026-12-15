@@ -106,6 +106,13 @@
     <string name="profile_photo_cd">Profile photo</string>
     <string name="profile_select_photo_cd">Select profile photo</string>
 
+    <string name="profile_stat_following">Following</string>
+    <string name="profile_stat_followers">Followers</string>
+    <string name="profile_stat_views">Views</string>
+    <string name="user_profile_follow_button">Follow</string>
+    <string name="user_profile_following_button">Following</string>
+    <string name="user_profile_follow_error">Unable to update follow status</string>
+
     <!-- Settings Screen -->
     <string name="settings_screen_title">Settings</string>
     <string name="settings_back_content_description">Back</string>

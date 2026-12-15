@@ -4,6 +4,7 @@ import android.app.Activity
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -77,6 +78,7 @@ import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.sapphyx.logeon.R
 import com.sapphyx.logeon.data.model.ShortVideo
+import com.sapphyx.logeon.data.repository.VideoRepository
 import com.sapphyx.logeon.ui.composable.baseScreen.BaseScreen
 import com.sapphyx.logeon.ui.composable.components.LogeOnBottomVideoScrim
 import com.sapphyx.logeon.ui.composable.components.LogeOnCommentsBottomSheet
@@ -88,6 +90,10 @@ import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenEffect
 import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenState
 import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenViewModel
 import kotlinx.coroutines.flow.SharedFlow
+import kotlin.time.Duration.Companion.milliseconds
+
+private const val ACCUMULATED_TIME = 0L
+private const val DELAY_TIME = 200L
 
 object PulseScreen :
     BaseScreen<PulseScreenState, PulseScreenAction, PulseScreenEffect, PulseScreenViewModel>() {
@@ -369,6 +375,21 @@ object PulseScreen :
             }
         }
 
+        LaunchedEffect(activeShort?.shortId) {
+            val short = activeShort ?: return@LaunchedEffect
+            var accumulatedActiveMs = ACCUMULATED_TIME
+            var lastTickMs = System.currentTimeMillis()
+            while (accumulatedActiveMs < VideoRepository.SHORT_VIEW_THRESHOLD_MS) {
+                kotlinx.coroutines.delay(DELAY_TIME.milliseconds)
+                val nowMs = System.currentTimeMillis()
+                if (exoPlayer.isPlaying) {
+                    accumulatedActiveMs += (nowMs - lastTickMs).coerceAtLeast(ACCUMULATED_TIME)
+                }
+                lastTickMs = nowMs
+            }
+            processUiAction(PulseScreenAction.ShortViewed(short, accumulatedActiveMs))
+        }
+
         // Pre-cache first 512 KB of next Short for instant swipe playback
         val nextShort = state.shorts.getOrNull(settledIndex + 1)
         LaunchedEffect(nextShort?.shortId) {
@@ -387,12 +408,17 @@ object PulseScreen :
             val short = state.shorts.getOrNull(page) ?: return@VerticalPager
             val isCurrentPage = page == settledIndex
             val isLiked = short.shortId in state.likedShortIds
+            val isFollowingAuthor = short.authorUid in state.followingUserIds
+            val showFollowButton =
+                short.authorUid.isNotBlank() && short.authorUid != state.currentUid
             PulseShortPage(
                 shortVideo = short,
                 isCurrentPage = isCurrentPage,
                 exoPlayer = exoPlayer,
                 isUserPaused = isUserPaused,
                 isLiked = isLiked,
+                isFollowingAuthor = isFollowingAuthor,
+                showFollowButton = showFollowButton,
                 isMuted = state.isMuted,
                 onTogglePlayPause = {
                     if (isCurrentPage) {
@@ -406,6 +432,14 @@ object PulseScreen :
                     }
                 },
                 onAuthorClick = { processUiAction(PulseScreenAction.AuthorClick(short.authorUid)) },
+                onFollowClick = {
+                    processUiAction(
+                        PulseScreenAction.ToggleFollowAuthorClick(
+                            authorUid = short.authorUid,
+                            currentlyFollowing = isFollowingAuthor
+                        )
+                    )
+                },
                 onLikeClick = {
                     processUiAction(PulseScreenAction.ToggleLikeClick(short, isLiked))
                 },
@@ -426,9 +460,12 @@ object PulseScreen :
         exoPlayer: ExoPlayer,
         isUserPaused: Boolean,
         isLiked: Boolean,
+        isFollowingAuthor: Boolean,
+        showFollowButton: Boolean,
         isMuted: Boolean,
         onTogglePlayPause: () -> Unit,
         onAuthorClick: () -> Unit,
+        onFollowClick: () -> Unit,
         onLikeClick: () -> Unit,
         onCommentClick: () -> Unit,
         onMuteClick: () -> Unit,
@@ -522,7 +559,7 @@ object PulseScreen :
                 endAlpha = 0.85f,
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
-            // Bottom-left author info + caption
+            // Bottom-left author info + follow pill + caption
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -532,39 +569,85 @@ object PulseScreen :
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.clickable(
-                        role = Role.Button,
-                        onClickLabel = stringResource(R.string.pulse_open_author_cd),
-                        onClick = onAuthorClick
-                    )
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    LogeOnUserAvatar(
-                        photoModel = shortVideo.authorPhotoUrl,
-                        username = shortVideo.authorUsername,
-                        displayName = shortVideo.authorDisplayName,
-                        size = 40.dp,
-                        borderColor = Color.White.copy(alpha = 0.5f),
-                        initialStyle = MaterialTheme.typography.labelLarge
-                    )
-                    Column {
-                        if (!shortVideo.authorDisplayName.isNullOrBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = stringResource(R.string.pulse_open_author_cd),
+                                onClick = onAuthorClick
+                            )
+                    ) {
+                        LogeOnUserAvatar(
+                            photoModel = shortVideo.authorPhotoUrl,
+                            username = shortVideo.authorUsername,
+                            displayName = shortVideo.authorDisplayName,
+                            size = 40.dp,
+                            borderColor = Color.White.copy(alpha = 0.5f),
+                            initialStyle = MaterialTheme.typography.labelLarge
+                        )
+                        Column {
+                            if (!shortVideo.authorDisplayName.isNullOrBlank()) {
+                                Text(
+                                    text = shortVideo.authorDisplayName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             Text(
-                                text = shortVideo.authorDisplayName,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                text = stringResource(
+                                    R.string.username_handle,
+                                    shortVideo.authorUsername
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White.copy(alpha = 0.9f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Text(
-                            text = stringResource(
-                                R.string.username_handle,
-                                shortVideo.authorUsername
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White.copy(alpha = 0.9f)
-                        )
+                    }
+
+                    if (showFollowButton) {
+                        Surface(
+                            onClick = onFollowClick,
+                            shape = CircleShape,
+                            color = if (isFollowingAuthor) {
+                                Color.Black.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                            border = if (isFollowingAuthor) {
+                                BorderStroke(1.dp, Color.White.copy(alpha = 0.6f))
+                            } else {
+                                null
+                            }
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    if (isFollowingAuthor) {
+                                        R.string.user_profile_following_button
+                                    } else {
+                                        R.string.user_profile_follow_button
+                                    }
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isFollowingAuthor) {
+                                    Color.White
+                                } else {
+                                    MaterialTheme.colorScheme.onPrimary
+                                },
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
                     }
                 }
                 if (shortVideo.caption.isNotBlank()) {

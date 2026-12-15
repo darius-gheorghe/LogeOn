@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
 import javax.inject.Inject
+import kotlin.coroutines.cancellation.CancellationException
 
 @OptIn(UnstableApi::class)
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
@@ -35,9 +36,13 @@ class PulseScreenInteractor @Inject constructor(
     private val activeCommentsShortId = MutableSharedFlow<String?>(extraBufferCapacity = 1)
 
     override fun initResults(): Flow<PulseScreenResult> = merge(
-        flowOf(PulseScreenResult.CacheFactoryReady(videoRepository.cacheDataSourceFactory)),
+        flowOf(
+            PulseScreenResult.CacheFactoryReady(videoRepository.cacheDataSourceFactory),
+            PulseScreenResult.CurrentUserReady(authRepository.currentUser?.uid.orEmpty()),
+        ),
         observeRecommendedFeed(),
-        observeActiveShortComments()
+        observeActiveShortComments(),
+        observeFollowingUids()
     )
 
     override fun actionToResult(action: PulseScreenAction): Flow<PulseScreenResult> =
@@ -96,6 +101,18 @@ class PulseScreenInteractor @Inject constructor(
 
             is PulseScreenAction.LoadMoreComments ->
                 loadMoreComments(action.shortId, action.afterCreatedAt)
+
+            is PulseScreenAction.ShortViewed -> flow {
+                val uid = authRepository.currentUser?.uid ?: return@flow
+                videoRepository.recordShortView(
+                    uid = uid,
+                    short = action.shortVideo,
+                    watchedMs = action.watchedMs
+                )
+            }
+
+            is PulseScreenAction.ToggleFollowAuthorClick ->
+                toggleFollowAuthor(action.authorUid, action.currentlyFollowing)
         }
 
     private fun observeRecommendedFeed(): Flow<PulseScreenResult> =
@@ -116,10 +133,15 @@ class PulseScreenInteractor @Inject constructor(
                     uid = uid,
                     shortIds = shorts.map { it.shortId }
                 )
+                val followingIds = userRepository.getFollowingUserIds(
+                    currentUid = uid,
+                    targetUids = shorts.map { it.authorUid }.distinct()
+                )
                 emit(
                     PulseScreenResult.FeedLoaded(
                         shorts = shorts,
-                        likedShortIds = likedIds
+                        likedShortIds = likedIds,
+                        followingUserIds = followingIds
                     )
                 )
             }.catch { throwable ->
@@ -235,6 +257,42 @@ class PulseScreenInteractor @Inject constructor(
             watchedMs = watchedMs
         )
     }
+
+    private fun toggleFollowAuthor(
+        authorUid: String,
+        currentlyFollowing: Boolean
+    ): Flow<PulseScreenResult> = flow {
+        val currentUid = authRepository.currentUser?.uid ?: return@flow
+        if (currentUid == authorUid || authorUid.isBlank()) return@flow
+        val optimisticFollowing = !currentlyFollowing
+        emit(
+            PulseScreenResult.FollowUpdated(
+                targetUid = authorUid,
+                isFollowing = optimisticFollowing
+            )
+        )
+        try {
+            userRepository.toggleFollow(
+                currentUid = currentUid,
+                targetUid = authorUid,
+                currentlyFollowing = currentlyFollowing
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emit(
+                PulseScreenResult.FollowUpdated(
+                    targetUid = authorUid,
+                    isFollowing = currentlyFollowing
+                )
+            )
+        }
+    }
+
+    private fun observeFollowingUids(): Flow<PulseScreenResult> =
+        userRepository.followingUidsFlow.map { followingIds ->
+            PulseScreenResult.FollowingSetSynced(followingIds)
+        }
 
     private companion object {
         const val DEFAULT_FEED_ERROR = "Unable to load Pulse feed."

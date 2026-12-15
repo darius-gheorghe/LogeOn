@@ -193,6 +193,50 @@ class UserProfileScreenViewModel @Inject constructor(
                 navigationManager.navigateBack()
                 previousState
             }
+
+            is UserProfileScreenResult.FollowStatusUpdated ->
+                previousState.copy(isFollowing = result.isFollowing)
+
+            is UserProfileScreenResult.FollowUpdating ->
+                previousState.copy(isFollowUpdating = true)
+
+            is UserProfileScreenResult.FollowToggleCompleted ->
+                previousState.copy(
+                    isFollowing = result.isFollowing,
+                    isFollowUpdating = false,
+                    profile = previousState.profile?.let { profile ->
+                        profile.copy(
+                            followerCount = (profile.followerCount + result.deltaFollowers)
+                                .coerceAtLeast(0L)
+                        )
+                    }
+                )
+
+            is UserProfileScreenResult.FollowToggleError -> {
+                emitEffect(UserProfileScreenEffect.ShowSnackbar(result.message))
+                previousState.copy(isFollowUpdating = false)
+            }
+
+            is UserProfileScreenResult.ShortViewRecorded -> previousState.copy(
+                userShorts = previousState.userShorts.map { item ->
+                    if (item.shortVideo.shortId == result.shortId) {
+                        item.copy(
+                            shortVideo = item.shortVideo.copy(
+                                viewCount = item.shortVideo.viewCount + 1L
+                            )
+                        )
+                    } else {
+                        item
+                    }
+                },
+                activeShort = previousState.activeShort?.let { active ->
+                    if (active.shortId == result.shortId) {
+                        active.copy(viewCount = active.viewCount + 1L)
+                    } else {
+                        active
+                    }
+                }
+            )
         }
     }
 
@@ -219,7 +263,9 @@ data class UserProfileScreenState(
     val isLoadingMoreComments: Boolean = false,
     val commentInput: String = "",
     val isSubmittingComment: Boolean = false,
-    val cacheDataSourceFactory: CacheDataSource.Factory? = null
+    val cacheDataSourceFactory: CacheDataSource.Factory? = null,
+    val isFollowing: Boolean = false,
+    val isFollowUpdating: Boolean = false,
 )
 
 sealed interface UserProfileScreenAction {
@@ -239,6 +285,10 @@ sealed interface UserProfileScreenAction {
         UserProfileScreenAction
 
     data class LoadMoreComments(val shortId: String, val afterCreatedAt: Long) :
+        UserProfileScreenAction
+
+    data object ToggleFollowClick : UserProfileScreenAction
+    data class ShortViewed(val shortVideo: ShortVideo, val watchedMs: Long) :
         UserProfileScreenAction
 }
 
@@ -279,6 +329,14 @@ sealed interface UserProfileScreenResult {
         val newComments: List<ShortComment>,
         val hasMore: Boolean
     ) : UserProfileScreenResult
+
+    data class FollowStatusUpdated(val isFollowing: Boolean) : UserProfileScreenResult
+    data object FollowUpdating : UserProfileScreenResult
+    data class FollowToggleCompleted(val isFollowing: Boolean, val deltaFollowers: Long) :
+        UserProfileScreenResult
+
+    data class FollowToggleError(val message: String) : UserProfileScreenResult
+    data class ShortViewRecorded(val shortId: String) : UserProfileScreenResult
 
     data object NavigateBack : UserProfileScreenResult
 }

@@ -3,14 +3,17 @@ package com.sapphyx.logeon.ui.composable.screens.userProfile
 import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -110,12 +113,18 @@ object UserProfileScreen :
 
                     state.profile != null -> {
                         val profile = state.profile
+                        val totalViews = remember(state.userShorts) {
+                            state.userShorts.sumOf { it.shortVideo.viewCount }
+                        }
                         LogeOnProfileDetailsSection(
                             username = profile.username,
                             displayName = profile.displayName,
                             bio = profile.bio,
                             country = profile.country,
                             age = state.age,
+                            followingCount = profile.followingCount,
+                            followerCount = profile.followerCount,
+                            totalViews = totalViews,
                             userShorts = state.userShorts,
                             isShortsLoading = state.isShortsLoading,
                             shortsLoadError = state.shortsLoadError,
@@ -123,14 +132,37 @@ object UserProfileScreen :
                             onShortClick = { shortVideo ->
                                 processUiAction(UserProfileScreenAction.ShortClicked(shortVideo))
                             },
+                            actionContent = {
+                                if (state.isFollowing) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            processUiAction(UserProfileScreenAction.ToggleFollowClick)
+                                        },
+                                        enabled = !state.isFollowUpdating,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(stringResource(R.string.user_profile_following_button))
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = {
+                                            processUiAction(UserProfileScreenAction.ToggleFollowClick)
+                                        },
+                                        enabled = !state.isFollowUpdating,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(stringResource(R.string.user_profile_follow_button))
+                                    }
+                                }
+                            },
                             avatarContent = {
                                 LogeOnUserAvatar(
                                     photoModel = profile.photoUrl,
                                     username = profile.username,
                                     displayName = profile.displayName,
-                                    size = 104.dp,
+                                    size = 84.dp,
                                     borderWidth = 2.dp,
-                                    initialStyle = MaterialTheme.typography.headlineLarge,
+                                    initialStyle = MaterialTheme.typography.headlineMedium,
                                     initialFontWeight = FontWeight.Normal
                                 )
                             }
@@ -184,7 +216,10 @@ object UserProfileScreen :
                 onDismissComments = {
                     processUiAction(UserProfileScreenAction.DismissCommentsClick)
                 },
-                onDismiss = { processUiAction(UserProfileScreenAction.CloseShortPlayerClick) }
+                onDismiss = { processUiAction(UserProfileScreenAction.CloseShortPlayerClick) },
+                onShortViewed = { short, watchedMs ->
+                    processUiAction(UserProfileScreenAction.ShortViewed(short, watchedMs))
+                },
             )
         }
     }
