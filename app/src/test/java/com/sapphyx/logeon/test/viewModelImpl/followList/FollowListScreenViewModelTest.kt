@@ -64,7 +64,18 @@ class FollowListScreenViewModelTest {
         )
         assertEquals("viewer-1", initialized.currentUid)
         assertEquals("target-1", initialized.targetUid)
+        assertFalse(initialized.isOwnList)
         assertEquals(ParameterizedDestination.FollowList.TAB_FOLLOWERS, initialized.selectedTab)
+
+        val ownInitialized = viewModel.handleResult(
+            FollowListScreenState(),
+            FollowListScreenResult.ContextInitialized(
+                currentUid = "viewer-1",
+                targetUid = "viewer-1",
+                initialTab = ParameterizedDestination.FollowList.TAB_FOLLOWING
+            )
+        )
+        assertTrue(ownInitialized.isOwnList)
 
         val withUsername = viewModel.handleResult(
             initialized,
@@ -105,6 +116,7 @@ class FollowListScreenViewModelTest {
             )
             assertFalse(followingLoaded.isFollowingLoading)
             assertEquals(listOf(u1), followingLoaded.followingUsers)
+            assertEquals(listOf(u1), followingLoaded.filteredFollowingUsers)
 
             val followersError = viewModel.handleResult(
                 followingLoaded,
@@ -126,13 +138,27 @@ class FollowListScreenViewModelTest {
             )
             assertFalse(followersLoaded.isFollowersLoading)
             assertEquals(listOf(u2), followersLoaded.followerUsers)
+            assertEquals(listOf(u2), followersLoaded.filteredFollowerUsers)
         }
 
     @Test
-    fun `handleResult syncs following and follower sets and applies optimistic FollowUpdated`() =
+    fun `handleResult syncs following and follower sets and updates own followingUsers on FollowUpdated`() =
         runTest {
+            val u1 = UserProfile(uid = "u1", username = "sam")
+            val u2 = UserProfile(uid = "u2", username = "jordan")
+            val u3 = UserProfile(uid = "u3", username = "taylor")
+
+            val baseOwnState = FollowListScreenState(
+                currentUid = "viewer-1",
+                targetUid = "viewer-1",
+                followingUsers = listOf(u1, u2),
+                filteredFollowingUsers = listOf(u1, u2),
+                followerUsers = listOf(u2, u3),
+                filteredFollowerUsers = listOf(u2, u3)
+            )
+
             val syncedFollowing = viewModel.handleResult(
-                FollowListScreenState(),
+                baseOwnState,
                 FollowListScreenResult.FollowingSetSynced(setOf("u1", "u2"))
             )
             assertEquals(setOf("u1", "u2"), syncedFollowing.followingUserIds)
@@ -143,34 +169,119 @@ class FollowListScreenViewModelTest {
             )
             assertEquals(setOf("u2", "u3"), syncedFollowers.followerUserIds)
 
+            // Following back u3 from Followers tab immediately appends u3 to own followingUsers
             val followedU3 = viewModel.handleResult(
                 syncedFollowers,
                 FollowListScreenResult.FollowUpdated(targetUid = "u3", isFollowing = true)
             )
             assertEquals(setOf("u1", "u2", "u3"), followedU3.followingUserIds)
+            assertEquals(listOf(u1, u2, u3), followedU3.followingUsers)
+            assertEquals(listOf(u1, u2, u3), followedU3.filteredFollowingUsers)
 
+            // Unfollowing u1 immediately removes u1 from own followingUsers
             val unfollowedU1 = viewModel.handleResult(
                 followedU3,
                 FollowListScreenResult.FollowUpdated(targetUid = "u1", isFollowing = false)
             )
             assertEquals(setOf("u2", "u3"), unfollowedU1.followingUserIds)
+            assertEquals(listOf(u2, u3), unfollowedU1.followingUsers)
+            assertEquals(listOf(u2, u3), unfollowedU1.filteredFollowingUsers)
+
+            // Viewing another user's list does NOT alter target's followingUsers
+            val otherListState = FollowListScreenState(
+                currentUid = "viewer-1",
+                targetUid = "target-9",
+                followingUsers = listOf(u1),
+                filteredFollowingUsers = listOf(u1),
+                followerUsers = listOf(u3),
+                filteredFollowerUsers = listOf(u3)
+            )
+            val otherUpdated = viewModel.handleResult(
+                otherListState,
+                FollowListScreenResult.FollowUpdated(targetUid = "u3", isFollowing = true)
+            )
+            assertEquals(setOf("u3"), otherUpdated.followingUserIds)
+            assertEquals(listOf(u1), otherUpdated.followingUsers)
+        }
+
+    @Test
+    fun `handleResult filters followingUsers and followerUsers by searchQuery`() = runTest {
+        val u1 = UserProfile(uid = "u1", username = "sam_dev", displayName = "Samuel Lee")
+        val u2 = UserProfile(uid = "u2", username = "jordan", displayName = "Jordan Taylor")
+        val initial = FollowListScreenState(
+            followingUsers = listOf(u1, u2),
+            filteredFollowingUsers = listOf(u1, u2),
+            followerUsers = listOf(u2),
+            filteredFollowerUsers = listOf(u2)
+        )
+
+        val byDisplayName = viewModel.handleResult(
+            initial,
+            FollowListScreenResult.SearchQueryUpdated("SAMUEL")
+        )
+        assertEquals("SAMUEL", byDisplayName.searchQuery)
+        assertEquals(listOf(u1), byDisplayName.filteredFollowingUsers)
+        assertTrue(byDisplayName.filteredFollowerUsers.isEmpty())
+
+        val cleared = viewModel.handleResult(
+            byDisplayName,
+            FollowListScreenResult.SearchQueryUpdated("   ")
+        )
+        assertEquals(listOf(u1, u2), cleared.filteredFollowingUsers)
+        assertEquals(listOf(u2), cleared.filteredFollowerUsers)
+    }
+
+    @Test
+    fun `handleResult handles remove follower prompt, optimistic removal, and rollback on failure`() =
+        runTest {
+            val u1 = UserProfile(uid = "u1", username = "sam")
+            val u2 = UserProfile(uid = "u2", username = "jordan")
+            val initial = FollowListScreenState(
+                currentUid = "viewer-1",
+                targetUid = "viewer-1",
+                followerUsers = listOf(u1, u2),
+                filteredFollowerUsers = listOf(u1, u2),
+                followerUserIds = setOf("u1", "u2")
+            )
+            val prompted = viewModel.handleResult(
+                initial,
+                FollowListScreenResult.RemoveFollowerPromptOpened(u1)
+            )
+            assertEquals(u1, prompted.followerPendingRemoval)
+            val dismissed = viewModel.handleResult(
+                prompted,
+                FollowListScreenResult.RemoveFollowerPromptDismissed
+            )
+            assertNull(dismissed.followerPendingRemoval)
+            val removed = viewModel.handleResult(
+                prompted,
+                FollowListScreenResult.FollowerRemoved("u1")
+            )
+            assertNull(removed.followerPendingRemoval)
+            assertEquals(listOf(u2), removed.followerUsers)
+            assertEquals(listOf(u2), removed.filteredFollowerUsers)
+            assertEquals(setOf("u2"), removed.followerUserIds)
+            val rolledBack = viewModel.handleResult(
+                removed,
+                FollowListScreenResult.FollowerRemoveFailed(u1, "Network error")
+            )
+            assertEquals(listOf(u2, u1), rolledBack.followerUsers)
+            assertEquals(listOf(u2, u1), rolledBack.filteredFollowerUsers)
+            assertEquals(setOf("u2", "u1"), rolledBack.followerUserIds)
         }
 
     @Test
     fun `handleResult navigates back, to own Profile tab, or to UserProfile`() = runTest {
         val initial = FollowListScreenState()
-
         val afterBack = viewModel.handleResult(initial, FollowListScreenResult.NavigateBack)
         assertEquals(initial, afterBack)
         verify(exactly = 1) { navigationManager.navigateBack() }
-
         val afterSelf = viewModel.handleResult(
             initial,
             FollowListScreenResult.NavigateToUser(targetUid = "viewer-1", isCurrentUser = true)
         )
         assertEquals(initial, afterSelf)
         verify(exactly = 1) { navigationManager.navigateTab(LogeOnDestinations.Profile) }
-
         val afterOther = viewModel.handleResult(
             initial,
             FollowListScreenResult.NavigateToUser(targetUid = "other-2", isCurrentUser = false)

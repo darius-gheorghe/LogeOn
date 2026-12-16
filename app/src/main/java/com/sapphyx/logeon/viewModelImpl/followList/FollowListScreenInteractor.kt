@@ -50,7 +50,7 @@ class FollowListScreenInteractor @Inject constructor(
             return flowOf(
                 FollowListScreenResult.ContextInitialized(
                     currentUid = currentUid,
-                    targetUid = "",
+                    targetUid = EMPTY_STRING,
                     initialTab = initialTab
                 ),
                 FollowListScreenResult.FollowingError(DEFAULT_LOAD_ERROR),
@@ -258,5 +258,6 @@ class FollowListScreenInteractor @Inject constructor(
     private companion object {
         const val DEFAULT_LOAD_ERROR = "Unable to load users."
         const val DEFAULT_REMOVE_FOLLOWER_ERROR = "Unable to remove follower."
+        const val EMPTY_STRING = ""
     }
 }
