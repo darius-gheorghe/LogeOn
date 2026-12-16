@@ -101,6 +101,14 @@ class UserRepository @Inject constructor(
         kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
     val followingUidsFlow: kotlinx.coroutines.flow.StateFlow<Set<String>> = _followingUidsFlow
 
+    private val followerHydratedUids = ConcurrentHashMap.newKeySet<String>()
+    private val _followerUidsFlow =
+        kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
+    val followerUidsFlow: kotlinx.coroutines.flow.StateFlow<Set<String>> = _followerUidsFlow
+
+    private val followingListCache = ConcurrentHashMap<String, List<UserProfile>>()
+    private val followersListCache = ConcurrentHashMap<String, List<UserProfile>>()
+
     fun isOnboardingCompletedLocally(uid: String): Boolean =
         onboardingPrefs.getBoolean("$ONBOARDED_KEY_PREFIX$uid", false)
 
@@ -119,6 +127,10 @@ class UserRepository @Inject constructor(
         followingFlowCache.clear()
         followingHydratedUids.clear()
         _followingUidsFlow.value = emptySet()
+        followerHydratedUids.clear()
+        _followerUidsFlow.value = emptySet()
+        followingListCache.clear()
+        followersListCache.clear()
     }
 
     fun observeUserProfile(uid: String): Flow<UserProfileState> {
@@ -568,6 +580,9 @@ class UserRepository @Inject constructor(
             }.await()
             followingCache["${currentUid}_$targetUid"] = shouldFollow
             publishFollowingUids(currentUid)
+            followingListCache.remove(currentUid)
+            followersListCache.remove(targetUid)
+
             val delta = if (shouldFollow) 1L else -1L
             profileSnapshotCache[targetUid]?.let { target ->
                 profileSnapshotCache[targetUid] = target.copy(
@@ -586,6 +601,174 @@ class UserRepository @Inject constructor(
             Log.e(LOG_TAG, LOG_TOGGLE_FOLLOW_ERROR, e)
             throw e
         }
+    }
+
+    suspend fun ensureFollowerIdsLoaded(currentUid: String): Set<String> {
+        if (currentUid.isBlank()) return emptySet()
+        if (followerHydratedUids.add(currentUid)) {
+            try {
+                val snap = firestore.collection(USERS_COLLECTION)
+                    .document(currentUid)
+                    .collection(FOLLOWERS_SUBCOLLECTION)
+                    .get()
+                    .await()
+                val ids = snap.documents.mapNotNull { it.id.takeIf { id -> id.isNotBlank() } }.toSet()
+                _followerUidsFlow.value = ids
+            } catch (e: CancellationException) {
+                followerHydratedUids.remove(currentUid)
+                throw e
+            } catch (e: Exception) {
+                followerHydratedUids.remove(currentUid)
+                Log.e(LOG_TAG, LOG_OBSERVE_FOLLOW_ERROR, e)
+            }
+        }
+        return _followerUidsFlow.value
+    }
+
+    suspend fun getFollowingUsers(
+        uid: String,
+        forceRefresh: Boolean = false
+    ): List<UserProfile> {
+        if (uid.isBlank()) return emptyList()
+        if (!forceRefresh) {
+            followingListCache[uid]?.let { cached ->
+                return cached.map { profileSnapshotCache[it.uid] ?: it }
+            }
+        }
+        return try {
+            val snap = firestore.collection(USERS_COLLECTION)
+                .document(uid)
+                .collection(FOLLOWING_SUBCOLLECTION)
+                .orderBy(FIELD_CREATED_AT, com.google.firebase.firestore.Query.Direction.DESCENDING)
+                .get()
+                .await()
+            val orderedIds = snap.documents.mapNotNull { it.id.takeIf { id -> id.isNotBlank() } }
+            val resolved = fetchProfilesBatched(orderedIds, forceRefresh)
+            followingListCache[uid] = resolved
+            resolved
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_FETCH_FOLLOW_LIST_ERROR, e)
+            throw e
+        }
+    }
+
+    suspend fun getFollowerUsers(
+        uid: String,
+        forceRefresh: Boolean = false
+    ): List<UserProfile> {
+        if (uid.isBlank()) return emptyList()
+        if (!forceRefresh) {
+            followersListCache[uid]?.let { cached ->
+                return cached.map { profileSnapshotCache[it.uid] ?: it }
+            }
+        }
+        return try {
+            val snap = firestore.collection(USERS_COLLECTION)
+                .document(uid)
+                .collection(FOLLOWERS_SUBCOLLECTION)
+                .orderBy(FIELD_CREATED_AT, com.google.firebase.firestore.Query.Direction.DESCENDING)
+                .get()
+                .await()
+            val orderedIds = snap.documents.mapNotNull { it.id.takeIf { id -> id.isNotBlank() } }
+            val resolved = fetchProfilesBatched(orderedIds, forceRefresh)
+            followersListCache[uid] = resolved
+            resolved
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_FETCH_FOLLOW_LIST_ERROR, e)
+            throw e
+        }
+    }
+
+    suspend fun removeFollower(currentUid: String, followerUid: String) {
+        if (currentUid.isBlank() || followerUid.isBlank() || currentUid == followerUid) return
+        val currentUserRef = firestore.collection(USERS_COLLECTION).document(currentUid)
+        val followerUserRef = firestore.collection(USERS_COLLECTION).document(followerUid)
+        val followerDocRef = currentUserRef
+            .collection(FOLLOWERS_SUBCOLLECTION)
+            .document(followerUid)
+        val followingDocRef = followerUserRef
+            .collection(FOLLOWING_SUBCOLLECTION)
+            .document(currentUid)
+
+        try {
+            firestore.runTransaction { transaction ->
+                val existingSnap = transaction.get(followerDocRef)
+                if (existingSnap.exists()) {
+                    transaction.delete(followerDocRef)
+                    transaction.delete(followingDocRef)
+                    transaction.set(
+                        currentUserRef,
+                        mapOf(FIELD_FOLLOWER_COUNT to FieldValue.increment(-1L)),
+                        SetOptions.merge()
+                    )
+                    transaction.set(
+                        followerUserRef,
+                        mapOf(FIELD_FOLLOWING_COUNT to FieldValue.increment(-1L)),
+                        SetOptions.merge()
+                    )
+                }
+            }.await()
+
+            _followerUidsFlow.value -= followerUid
+            followersListCache[currentUid]?.let { cached ->
+                followersListCache[currentUid] = cached.filterNot { it.uid == followerUid }
+            }
+            followingListCache.remove(followerUid)
+            profileSnapshotCache[currentUid]?.let { current ->
+                profileSnapshotCache[currentUid] = current.copy(
+                    followerCount = (current.followerCount - 1L).coerceAtLeast(0L)
+                )
+            }
+            profileSnapshotCache[followerUid]?.let { follower ->
+                profileSnapshotCache[followerUid] = follower.copy(
+                    followingCount = (follower.followingCount - 1L).coerceAtLeast(0L)
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_REMOVE_FOLLOWER_ERROR, e)
+            throw e
+        }
+    }
+
+    private suspend fun fetchProfilesBatched(
+        orderedIds: List<String>,
+        forceRefresh: Boolean
+    ): List<UserProfile> {
+        if (orderedIds.isEmpty()) return emptyList()
+        val resolvedById = HashMap<String, UserProfile>(orderedIds.size)
+        val missingIds = ArrayList<String>()
+
+        for (id in orderedIds) {
+            val cached = if (!forceRefresh) profileSnapshotCache[id] else null
+            if (cached != null && cached.onboardingCompleted) {
+                resolvedById[id] = cached
+            } else {
+                missingIds.add(id)
+            }
+        }
+
+        for (chunk in missingIds.chunked(FIRESTORE_WHERE_IN_LIMIT)) {
+            val querySnap = firestore.collection(USERS_COLLECTION)
+                .whereIn(com.google.firebase.firestore.FieldPath.documentId(), chunk)
+                .get()
+                .await()
+            for (doc in querySnap.documents) {
+                val profile = doc.toObject(UserProfile::class.java)
+                if (profile != null && profile.onboardingCompleted) {
+                    val normalizedProfile = if (profile.uid.isBlank()) profile.copy(uid = doc.id) else profile
+                    profileSnapshotCache[normalizedProfile.uid] = normalizedProfile
+                    resolvedById[normalizedProfile.uid] = normalizedProfile
+                }
+            }
+        }
+
+        return orderedIds.mapNotNull { resolvedById[it] }
     }
 
     private fun publishFollowingUids(currentUid: String) {
@@ -725,6 +908,9 @@ class UserRepository @Inject constructor(
         const val FIELD_CREATED_AT = "createdAt"
         const val LOG_OBSERVE_FOLLOW_ERROR = "Error observing follow state"
         const val LOG_TOGGLE_FOLLOW_ERROR = "Error toggling follow state"
+        const val FIRESTORE_WHERE_IN_LIMIT = 30
+        const val LOG_FETCH_FOLLOW_LIST_ERROR = "Error fetching follow list"
+        const val LOG_REMOVE_FOLLOWER_ERROR = "Error removing follower"
     }
 }
 

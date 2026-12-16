@@ -1391,4 +1391,169 @@ class UserRepositoryTest {
             repository.getFollowingUserIds("uid-current", listOf("uid-a"))
             verify(exactly = 2) { followingCollection.get() }
         }
+
+    // -------------------------------------------------------------------------
+    // ensureFollowerIdsLoaded, getFollowingUsers, getFollowerUsers, removeFollower
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `ensureFollowerIdsLoaded hydrates followerUidsFlow once per session and resets on clearUserCaches`() =
+        runTest {
+            val currentUserDoc: DocumentReference = mockk()
+            val followersCol: CollectionReference = mockk()
+            val docA: DocumentSnapshot = mockk { every { id } returns "follower-1" }
+            val docB: DocumentSnapshot = mockk { every { id } returns "follower-2" }
+            val snap: QuerySnapshot = mockk { every { documents } returns listOf(docA, docB) }
+
+            every { usersCollection.document("uid-1") } returns currentUserDoc
+            every { currentUserDoc.collection("followers") } returns followersCol
+            every { followersCol.get() } returns Tasks.forResult(snap)
+
+            val firstResult = repository.ensureFollowerIdsLoaded("uid-1")
+            assertEquals(setOf("follower-1", "follower-2"), firstResult)
+            assertEquals(setOf("follower-1", "follower-2"), repository.followerUidsFlow.value)
+
+            // Second call uses session hydration guard -> zero extra Firestore reads
+            val secondResult = repository.ensureFollowerIdsLoaded("uid-1")
+            assertEquals(setOf("follower-1", "follower-2"), secondResult)
+            verify(exactly = 1) { followersCol.get() }
+
+            // Clearing caches resets flow and allows re-hydration
+            repository.clearUserCaches()
+            assertEquals(emptySet<String>(), repository.followerUidsFlow.value)
+            repository.ensureFollowerIdsLoaded("uid-1")
+            verify(exactly = 2) { followersCol.get() }
+        }
+
+    @Test
+    fun `getFollowingUsers batches profile lookups, preserves order, and caches results`() =
+        runTest {
+            val userDoc: DocumentReference = mockk()
+            val followingCol: CollectionReference = mockk()
+            val orderedQuery: Query = mockk()
+            val edge1: DocumentSnapshot = mockk { every { id } returns "u-2" }
+            val edge2: DocumentSnapshot = mockk { every { id } returns "u-1" }
+            val edgeSnap: QuerySnapshot = mockk { every { documents } returns listOf(edge1, edge2) }
+
+            val profile1 = UserProfile(uid = "u-1", username = "one", onboardingCompleted = true)
+            val profile2 = UserProfile(uid = "u-2", username = "two", onboardingCompleted = true)
+
+            val batchQuery: Query = mockk()
+            val profileDoc1: DocumentSnapshot = mockk {
+                every { id } returns "u-1"
+                every { toObject(UserProfile::class.java) } returns profile1
+            }
+            val profileDoc2: DocumentSnapshot = mockk {
+                every { id } returns "u-2"
+                every { toObject(UserProfile::class.java) } returns profile2
+            }
+            val batchSnap: QuerySnapshot = mockk {
+                every { documents } returns listOf(profileDoc1, profileDoc2)
+            }
+
+            every { usersCollection.document("uid-1") } returns userDoc
+            every { userDoc.collection("following") } returns followingCol
+            every {
+                followingCol.orderBy("createdAt", Query.Direction.DESCENDING)
+            } returns orderedQuery
+            every { orderedQuery.get() } returns Tasks.forResult(edgeSnap)
+            every {
+                usersCollection.whereIn(
+                    com.google.firebase.firestore.FieldPath.documentId(),
+                    listOf("u-2", "u-1")
+                )
+            } returns batchQuery
+            every { batchQuery.get() } returns Tasks.forResult(batchSnap)
+
+            // First call fetches edge IDs + 1 batched whereIn query and preserves edge order [u-2, u-1]
+            val result = repository.getFollowingUsers("uid-1")
+            assertEquals(listOf(profile2, profile1), result)
+
+            // Second call without forceRefresh hits memory cache -> zero extra queries
+            val cachedResult = repository.getFollowingUsers("uid-1", forceRefresh = false)
+            assertEquals(listOf(profile2, profile1), cachedResult)
+            verify(exactly = 1) { orderedQuery.get() }
+            verify(exactly = 1) { batchQuery.get() }
+
+            // forceRefresh = true re-queries Firestore
+            repository.getFollowingUsers("uid-1", forceRefresh = true)
+            verify(exactly = 2) { orderedQuery.get() }
+            verify(exactly = 2) { batchQuery.get() }
+        }
+
+    @Test
+    fun `getFollowerUsers fetches follower profiles in descending order`() = runTest {
+        val userDoc: DocumentReference = mockk()
+        val followersCol: CollectionReference = mockk()
+        val orderedQuery: Query = mockk()
+        val edge1: DocumentSnapshot = mockk { every { id } returns "f-1" }
+        val edgeSnap: QuerySnapshot = mockk { every { documents } returns listOf(edge1) }
+
+        val followerProfile =
+            UserProfile(uid = "f-1", username = "follower1", onboardingCompleted = true)
+        val batchQuery: Query = mockk()
+        val profileDoc: DocumentSnapshot = mockk {
+            every { id } returns "f-1"
+            every { toObject(UserProfile::class.java) } returns followerProfile
+        }
+        val batchSnap: QuerySnapshot = mockk { every { documents } returns listOf(profileDoc) }
+
+        every { usersCollection.document("uid-1") } returns userDoc
+        every { userDoc.collection("followers") } returns followersCol
+        every {
+            followersCol.orderBy("createdAt", Query.Direction.DESCENDING)
+        } returns orderedQuery
+        every { orderedQuery.get() } returns Tasks.forResult(edgeSnap)
+        every {
+            usersCollection.whereIn(
+                com.google.firebase.firestore.FieldPath.documentId(),
+                listOf("f-1")
+            )
+        } returns batchQuery
+        every { batchQuery.get() } returns Tasks.forResult(batchSnap)
+
+        val result = repository.getFollowerUsers("uid-1")
+        assertEquals(listOf(followerProfile), result)
+    }
+
+    @Test
+    fun `removeFollower deletes reciprocal edge docs, decrements counts, and updates followerUidsFlow`() =
+        runTest {
+            val currentUserRef: DocumentReference = mockk()
+            val followerUserRef: DocumentReference = mockk()
+            val currentFollowersCol: CollectionReference = mockk()
+            val followerFollowingCol: CollectionReference = mockk()
+            val followerDocRef: DocumentReference = mockk()
+            val followingDocRef: DocumentReference = mockk()
+
+            // Seed followerUidsFlow with "f-1"
+            val initialSnap: QuerySnapshot = mockk {
+                every { documents } returns listOf(mockk { every { id } returns "f-1" })
+            }
+            every { usersCollection.document("uid-1") } returns currentUserRef
+            every { usersCollection.document("f-1") } returns followerUserRef
+            every { currentUserRef.collection("followers") } returns currentFollowersCol
+            every { followerUserRef.collection("following") } returns followerFollowingCol
+            every { currentFollowersCol.get() } returns Tasks.forResult(initialSnap)
+            every { currentFollowersCol.document("f-1") } returns followerDocRef
+            every { followerFollowingCol.document("uid-1") } returns followingDocRef
+
+            repository.ensureFollowerIdsLoaded("uid-1")
+            assertEquals(setOf("f-1"), repository.followerUidsFlow.value)
+
+            val transaction: Transaction = mockk(relaxed = true)
+            val existingEdgeSnap: DocumentSnapshot = mockk { every { exists() } returns true }
+            val functionSlot = slot<Transaction.Function<Any?>>()
+            every { transaction.get(followerDocRef) } returns existingEdgeSnap
+            every { firestore.runTransaction(capture(functionSlot)) } answers {
+                functionSlot.captured.apply(transaction)
+                Tasks.forResult(null)
+            }
+
+            repository.removeFollower(currentUid = "uid-1", followerUid = "f-1")
+
+            verify(exactly = 1) { transaction.delete(followerDocRef) }
+            verify(exactly = 1) { transaction.delete(followingDocRef) }
+            assertEquals(emptySet<String>(), repository.followerUidsFlow.value)
+        }
 }
