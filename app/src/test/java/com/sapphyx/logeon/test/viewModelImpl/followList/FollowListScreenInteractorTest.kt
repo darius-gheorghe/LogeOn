@@ -308,4 +308,146 @@ class FollowListScreenInteractorTest {
         coVerify(exactly = 2) { userRepository.getFollowerUsers("target-1", false) }
         job.cancel()
     }
+
+    @Test
+    fun `actionToResult maps navigation, tab, search, and remove-dialog actions`() = runTest {
+        val interactor = createInteractor(targetUid = "target-1")
+        val follower = UserProfile(uid = "u2", username = "jordan")
+
+        assertEquals(
+            listOf(FollowListScreenResult.NavigateBack),
+            interactor.actionToResult(FollowListScreenAction.BackClick).toList()
+        )
+
+        assertEquals(
+            listOf(FollowListScreenResult.TabSelected(ParameterizedDestination.FollowList.TAB_FOLLOWERS)),
+            interactor.actionToResult(
+                FollowListScreenAction.TabSelected(ParameterizedDestination.FollowList.TAB_FOLLOWERS)
+            ).toList()
+        )
+
+        // Clamps out-of-bounds tab indices
+        assertEquals(
+            listOf(FollowListScreenResult.TabSelected(ParameterizedDestination.FollowList.TAB_FOLLOWING)),
+            interactor.actionToResult(FollowListScreenAction.TabSelected(-5)).toList()
+        )
+        assertEquals(
+            listOf(FollowListScreenResult.TabSelected(ParameterizedDestination.FollowList.TAB_FOLLOWERS)),
+            interactor.actionToResult(FollowListScreenAction.TabSelected(99)).toList()
+        )
+
+        assertEquals(
+            listOf(FollowListScreenResult.SearchQueryUpdated("alex")),
+            interactor.actionToResult(FollowListScreenAction.SearchQueryChanged("alex")).toList()
+        )
+
+        assertEquals(
+            listOf(
+                FollowListScreenResult.NavigateToUser(
+                    targetUid = "viewer-1",
+                    isCurrentUser = true
+                )
+            ),
+            interactor.actionToResult(FollowListScreenAction.UserClick("viewer-1")).toList()
+        )
+
+        assertEquals(
+            listOf(
+                FollowListScreenResult.NavigateToUser(
+                    targetUid = "u2",
+                    isCurrentUser = false
+                )
+            ),
+            interactor.actionToResult(FollowListScreenAction.UserClick("u2")).toList()
+        )
+
+        assertEquals(
+            listOf(FollowListScreenResult.RemoveFollowerPromptOpened(follower)),
+            interactor.actionToResult(
+                FollowListScreenAction.RequestRemoveFollowerClick(follower)
+            ).toList()
+        )
+
+        assertEquals(
+            listOf(FollowListScreenResult.RemoveFollowerPromptDismissed),
+            interactor.actionToResult(FollowListScreenAction.DismissRemoveFollowerDialog).toList()
+        )
+    }
+
+    @Test
+    fun `initResults loads target username from observeUserProfile when cache misses and handles list errors`() =
+        runTest {
+            every { userRepository.getCachedUserProfile("target-1") } returns null
+            every { userRepository.observeUserProfile("target-1") } returns flowOf(
+                UserProfileState.Loading,
+                UserProfileState.Success(UserProfile(uid = "target-1", username = "observed_alex"))
+            )
+            coEvery { userRepository.getFollowingUsers("target-1", false) } throws
+                    RuntimeException("Following failed")
+            coEvery { userRepository.getFollowerUsers("target-1", false) } throws
+                    RuntimeException()
+
+            // Also cover logged-out viewer branch (blank currentUid)
+            every { authRepository.currentUser } returns null
+
+            val interactor = createInteractor(targetUid = "target-1")
+            val results = mutableListOf<FollowListScreenResult>()
+            val job = backgroundScope.launch {
+                interactor.initResults().collect { results.add(it) }
+            }
+            testScheduler.runCurrent()
+
+            assertTrue(results.contains(FollowListScreenResult.TargetUserLoaded("observed_alex")))
+            assertTrue(results.contains(FollowListScreenResult.FollowingError("Following failed")))
+            assertTrue(results.contains(FollowListScreenResult.FollowersError("Unable to load users.")))
+            assertTrue(results.contains(FollowListScreenResult.FollowingSetSynced(emptySet())))
+            assertTrue(results.contains(FollowListScreenResult.FollowerSetSynced(emptySet())))
+
+            job.cancel()
+        }
+
+    @Test
+    fun `toggleFollow and removeFollower ignore invalid or unauthorized targets and use default error message`() =
+        runTest {
+            val otherListInteractor = createInteractor(targetUid = "target-1")
+
+            // Self-follow and blank UID emit nothing
+            assertTrue(
+                otherListInteractor.actionToResult(
+                    FollowListScreenAction.ToggleFollowClick("viewer-1", currentlyFollowing = false)
+                ).toList().isEmpty()
+            )
+            assertTrue(
+                otherListInteractor.actionToResult(
+                    FollowListScreenAction.ToggleFollowClick("", currentlyFollowing = false)
+                ).toList().isEmpty()
+            )
+
+            // Cannot remove follower when viewing someone else's list
+            val follower = UserProfile(uid = "u2", username = "jordan")
+            assertTrue(
+                otherListInteractor.actionToResult(
+                    FollowListScreenAction.ConfirmRemoveFollowerClick(follower)
+                ).toList().isEmpty()
+            )
+
+            // Default fallback message when removeFollower throws exception with null message
+            val ownInteractor = createInteractor(targetUid = "viewer-1")
+            coEvery { userRepository.removeFollower("viewer-1", "u2") } throws RuntimeException()
+
+            val failedResults = ownInteractor.actionToResult(
+                FollowListScreenAction.ConfirmRemoveFollowerClick(follower)
+            ).toList()
+
+            assertEquals(
+                listOf(
+                    FollowListScreenResult.FollowerRemoved("u2"),
+                    FollowListScreenResult.FollowerRemoveFailed(
+                        user = follower,
+                        message = "Unable to remove follower."
+                    )
+                ),
+                failedResults
+            )
+        }
 }

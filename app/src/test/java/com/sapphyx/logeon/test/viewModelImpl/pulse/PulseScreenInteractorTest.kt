@@ -17,6 +17,8 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
@@ -33,6 +35,8 @@ class PulseScreenInteractorTest {
     private lateinit var cacheDataSourceFactory: CacheDataSource.Factory
     private lateinit var firebaseUser: FirebaseUser
     private lateinit var interactor: PulseScreenInteractor
+    private lateinit var followingUidsFlow: MutableStateFlow<Set<String>>
+    private lateinit var followerUidsFlow: MutableStateFlow<Set<String>>
 
     @Before
     fun setUp() {
@@ -42,20 +46,22 @@ class PulseScreenInteractorTest {
         cacheDataSourceFactory = mockk(relaxed = true)
         firebaseUser = mockk(relaxed = true)
 
+        followingUidsFlow = MutableStateFlow(emptySet())
+        followerUidsFlow = MutableStateFlow(emptySet())
+
+        every { userRepository.followingUidsFlow } returns followingUidsFlow
+        every { userRepository.followerUidsFlow } returns followerUidsFlow
+        every { userRepository.observeFollowingUids(any()) } returns followingUidsFlow
+        every { userRepository.observeFollowerUids(any()) } returns followerUidsFlow
+
         every { videoRepository.cacheDataSourceFactory } returns cacheDataSourceFactory
         every { authRepository.currentUser } returns firebaseUser
         every { firebaseUser.uid } returns "uid-1"
         every { userRepository.getCachedUserProfile(any()) } returns null
-        every { userRepository.followingUidsFlow } returns kotlinx.coroutines.flow.MutableStateFlow(
-            emptySet()
-        )
+        every { userRepository.followingUidsFlow } returns MutableStateFlow(emptySet())
 
-        every { userRepository.followingUidsFlow } returns kotlinx.coroutines.flow.MutableStateFlow(
-            emptySet()
-        )
-        every { userRepository.followerUidsFlow } returns kotlinx.coroutines.flow.MutableStateFlow(
-            emptySet()
-        )
+        every { userRepository.followingUidsFlow } returns MutableStateFlow(emptySet())
+        every { userRepository.followerUidsFlow } returns MutableStateFlow(emptySet())
         coEvery { userRepository.ensureFollowerIdsLoaded(any()) } returns emptySet()
 
         interactor = PulseScreenInteractor(
@@ -670,12 +676,8 @@ class PulseScreenInteractorTest {
 
     @Test
     fun `initResults loads and syncs followerUidsFlow into FollowerSetSynced`() = runTest {
-        every { userRepository.followerUidsFlow } returns kotlinx.coroutines.flow.MutableStateFlow(
+        every { userRepository.observeFollowerUids("uid-1") } returns MutableStateFlow(
             setOf("follower-1", "follower-2")
-        )
-        coEvery { userRepository.ensureFollowerIdsLoaded("uid-1") } returns setOf(
-            "follower-1",
-            "follower-2"
         )
 
         interactor.initResults().test {
@@ -688,6 +690,36 @@ class PulseScreenInteractorTest {
             cancelAndIgnoreRemainingEvents()
         }
 
-        coVerify(exactly = 1) { userRepository.ensureFollowerIdsLoaded("uid-1") }
+        verify(exactly = 1) { userRepository.observeFollowerUids("uid-1") }
     }
+
+    @Test
+    fun `initResults streams real-time FollowingSetSynced and FollowerSetSynced updates`() =
+        runTest {
+            interactor.initResults().test {
+                // Drain initial 6 startup emissions
+                List(6) { awaitItem() }
+
+                followerUidsFlow.value = setOf("a1")
+                assertEquals(
+                    PulseScreenResult.FollowerSetSynced(setOf("a1")),
+                    awaitItem()
+                )
+
+                followingUidsFlow.value = setOf("a2")
+                assertEquals(
+                    PulseScreenResult.FollowingSetSynced(setOf("a2")),
+                    awaitItem()
+                )
+
+                // When removed as a follower by a2, followingUidsFlow drops a2 in real time
+                followingUidsFlow.value = emptySet()
+                assertEquals(
+                    PulseScreenResult.FollowingSetSynced(emptySet()),
+                    awaitItem()
+                )
+
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
 }

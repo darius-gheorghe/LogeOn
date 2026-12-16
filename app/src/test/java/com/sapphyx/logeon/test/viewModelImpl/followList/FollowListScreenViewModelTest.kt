@@ -291,4 +291,56 @@ class FollowListScreenViewModelTest {
             navigationManager.navigate(ParameterizedDestination.UserProfile("other-2"))
         }
     }
+
+    @Test
+    fun `handleResult covers edge branches in FollowUpdated, FollowerRemoveFailed, filterUsers, and isOwnList`() =
+        runTest {
+            // Blank currentUid == blank targetUid -> isOwnList must be false
+            assertFalse(FollowListScreenState(currentUid = "", targetUid = "").isOwnList)
+
+            val u1 = UserProfile(uid = "u1", username = "sam_dev", displayName = null)
+            val u2 = UserProfile(uid = "u2", username = "jordan", displayName = "Jordan")
+
+            val ownState = FollowListScreenState(
+                currentUid = "viewer-1",
+                targetUid = "viewer-1",
+                followingUsers = listOf(u1),
+                filteredFollowingUsers = listOf(u1),
+                followerUsers = listOf(u1),
+                filteredFollowerUsers = listOf(u1)
+            )
+
+            // FollowUpdated(isFollowing = true) when u1 is ALREADY in followingUsers -> no duplicate added
+            val alreadyFollowing = viewModel.handleResult(
+                ownState,
+                FollowListScreenResult.FollowUpdated(targetUid = "u1", isFollowing = true)
+            )
+            assertEquals(listOf(u1), alreadyFollowing.followingUsers)
+
+            // FollowUpdated(isFollowing = true) when targetUid is NOT in followerUsers -> list unchanged
+            val unknownProfile = viewModel.handleResult(
+                ownState,
+                FollowListScreenResult.FollowUpdated(targetUid = "unknown-uid", isFollowing = true)
+            )
+            assertEquals(listOf(u1), unknownProfile.followingUsers)
+            assertEquals(setOf("unknown-uid"), unknownProfile.followingUserIds)
+
+            // FollowerRemoveFailed when user is ALREADY in followerUsers -> no duplicate added
+            val failedWhilePresent = viewModel.handleResult(
+                ownState,
+                FollowListScreenResult.FollowerRemoveFailed(u1, "Already present error")
+            )
+            assertEquals(listOf(u1), failedWhilePresent.followerUsers)
+
+            // filterUsers matching by username when displayName is null
+            val filteredByUsername = viewModel.handleResult(
+                FollowListScreenState(
+                    followingUsers = listOf(u1, u2),
+                    followerUsers = listOf(u1, u2)
+                ),
+                FollowListScreenResult.SearchQueryUpdated("SAM_DEV")
+            )
+            assertEquals(listOf(u1), filteredByUsername.filteredFollowingUsers)
+            assertEquals(listOf(u1), filteredByUsername.filteredFollowerUsers)
+        }
 }

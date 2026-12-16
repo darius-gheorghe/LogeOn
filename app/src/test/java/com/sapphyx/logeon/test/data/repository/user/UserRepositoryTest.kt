@@ -33,6 +33,8 @@ import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -1555,5 +1557,107 @@ class UserRepositoryTest {
             verify(exactly = 1) { transaction.delete(followerDocRef) }
             verify(exactly = 1) { transaction.delete(followingDocRef) }
             assertEquals(emptySet<String>(), repository.followerUidsFlow.value)
+        }
+
+    // -------------------------------------------------------------------------
+    // observeFollowingUids & observeFollowerUids (real-time snapshot listeners)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `observeFollowingUids streams real-time following snapshot updates and cleans up listener`() =
+        runTest(testDispatcher) {
+            val currentDocRef: DocumentReference = mockk()
+            val followingCol: CollectionReference = mockk()
+            val registration: ListenerRegistration = mockk(relaxed = true)
+            val listenerSlot = slot<EventListener<QuerySnapshot>>()
+
+            every { usersCollection.document("uid-1") } returns currentDocRef
+            every { currentDocRef.collection("following") } returns followingCol
+            every { followingCol.addSnapshotListener(capture(listenerSlot)) } returns registration
+
+            val emissions = mutableListOf<Set<String>>()
+            val job = backgroundScope.launch {
+                repository.observeFollowingUids("uid-1").collect { emissions.add(it) }
+            }
+            testDispatcher.scheduler.runCurrent()
+
+            val snap1: QuerySnapshot = mockk {
+                every { documents } returns listOf(
+                    mockk { every { id } returns "u-1" },
+                    mockk { every { id } returns "u-2" }
+                )
+            }
+            listenerSlot.captured.onEvent(snap1, null)
+            testDispatcher.scheduler.runCurrent()
+
+            assertEquals(listOf(setOf("u-1", "u-2")), emissions)
+            assertEquals(setOf("u-1", "u-2"), repository.followingUidsFlow.value)
+
+            val snap2: QuerySnapshot = mockk {
+                every { documents } returns listOf(
+                    mockk { every { id } returns "u-1" }
+                )
+            }
+            listenerSlot.captured.onEvent(snap2, null)
+            testDispatcher.scheduler.runCurrent()
+
+            assertEquals(listOf(setOf("u-1", "u-2"), setOf("u-1")), emissions)
+            assertEquals(setOf("u-1"), repository.followingUidsFlow.value)
+
+            job.cancel()
+            testDispatcher.scheduler.runCurrent()
+            verify(exactly = 1) { registration.remove() }
+        }
+
+    @Test
+    fun `observeFollowerUids streams real-time follower snapshot updates and cleans up listener`() =
+        runTest(testDispatcher) {
+            val currentDocRef: DocumentReference = mockk()
+            val followersCol: CollectionReference = mockk()
+            val registration: ListenerRegistration = mockk(relaxed = true)
+            val listenerSlot = slot<EventListener<QuerySnapshot>>()
+
+            every { usersCollection.document("uid-1") } returns currentDocRef
+            every { currentDocRef.collection("followers") } returns followersCol
+            every { followersCol.addSnapshotListener(capture(listenerSlot)) } returns registration
+
+            val emissions = mutableListOf<Set<String>>()
+            val job = backgroundScope.launch {
+                repository.observeFollowerUids("uid-1").collect { emissions.add(it) }
+            }
+            testDispatcher.scheduler.runCurrent()
+
+            val emptySnap: QuerySnapshot = mockk { every { documents } returns emptyList() }
+            listenerSlot.captured.onEvent(emptySnap, null)
+            testDispatcher.scheduler.runCurrent()
+
+            assertEquals(listOf(emptySet<String>()), emissions)
+            assertTrue(repository.followerUidsFlow.value.isEmpty())
+
+            val followSnap: QuerySnapshot = mockk {
+                every { documents } returns listOf(
+                    mockk { every { id } returns "f-1" }
+                )
+            }
+            listenerSlot.captured.onEvent(followSnap, null)
+            testDispatcher.scheduler.runCurrent()
+
+            assertEquals(listOf(emptySet(), setOf("f-1")), emissions)
+            assertEquals(setOf("f-1"), repository.followerUidsFlow.value)
+
+            job.cancel()
+            testDispatcher.scheduler.runCurrent()
+            verify(exactly = 1) { registration.remove() }
+        }
+
+
+    @Test
+    fun `observeFollowingUids and observeFollowerUids emit emptySet immediately when currentUid is blank`() =
+        runTest {
+            val followingResult = repository.observeFollowingUids("").first()
+            val followerResult = repository.observeFollowerUids("").first()
+
+            assertTrue(followingResult.isEmpty())
+            assertTrue(followerResult.isEmpty())
         }
 }
