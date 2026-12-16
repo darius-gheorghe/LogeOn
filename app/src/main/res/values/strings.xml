@@ -186,7 +186,7 @@
     <string name="pulse_count_millions" translatable="false">%.1fM</string>
     <string name="pulse_count_thousands" translatable="false">%.1fK</string>
 
-    <!-- User Search & Public Profile -->
+    <!-- User Search & User Profile Screens -->
     <string name="user_search_title">Find people</string>
     <string name="user_search_back_cd">Navigate back</string>
     <string name="user_search_placeholder">Search by @username…</string>
@@ -198,4 +198,14 @@
     <string name="user_profile_shorts_empty">No Shorts posted yet</string>
     <string name="username_prefix" translatable="false">\@</string>
     <string name="username_handle" translatable="false">\@%1$s</string>
+
+    <!-- Follow List Screen -->
+    <string name="follow_list_default_title">Connections</string>
+    <string name="follow_list_following_tab">Following</string>
+    <string name="follow_list_followers_tab">Followers</string>
+    <string name="follow_list_empty_following">Not following anyone yet.</string>
+    <string name="follow_list_empty_followers">No followers yet.</string>
+    <string name="follow_list_load_error">Unable to load users.</string>
+    <string name="follow_list_retry">Retry</string>
+    <string name="follow_list_navigate_back_cd">Navigate back</string>
 </resources>

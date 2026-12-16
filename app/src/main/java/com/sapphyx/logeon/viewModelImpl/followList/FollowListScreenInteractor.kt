@@ -1,14 +1,213 @@
 package com.sapphyx.logeon.viewModelImpl.followList
 
+import androidx.lifecycle.SavedStateHandle
+import com.sapphyx.logeon.data.repository.AuthenticationRepository
+import com.sapphyx.logeon.data.repository.UserProfileState
+import com.sapphyx.logeon.data.repository.UserRepository
+import com.sapphyx.logeon.navigation.ParameterizedDestination
 import com.sapphyx.logeon.viewModel.BaseInteractor
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onStart
+import javax.inject.Inject
+import kotlin.coroutines.cancellation.CancellationException
 
-object FollowListScreenInteractor : BaseInteractor<FollowListScreenAction, FollowListScreenResult> {
-    override fun actionToResult(action: FollowListScreenAction): Flow<FollowListScreenResult> {
-        TODO("Not yet implemented")
-    }
+@OptIn(ExperimentalCoroutinesApi::class)
+class FollowListScreenInteractor @Inject constructor(
+    savedStateHandle: SavedStateHandle,
+    private val authRepository: AuthenticationRepository,
+    private val userRepository: UserRepository
+) : BaseInteractor<FollowListScreenAction, FollowListScreenResult> {
+
+    private val targetUid: String =
+        savedStateHandle.get<String>(ParameterizedDestination.FollowList.ARG_UID).orEmpty()
+
+    private val initialTab: Int =
+        (savedStateHandle.get<Int>(ParameterizedDestination.FollowList.ARG_INITIAL_TAB)
+            ?: ParameterizedDestination.FollowList.TAB_FOLLOWING)
+            .coerceIn(
+                ParameterizedDestination.FollowList.TAB_FOLLOWING,
+                ParameterizedDestination.FollowList.TAB_FOLLOWERS
+            )
+
+    private val retryFollowingTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val retryFollowersTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     override fun initResults(): Flow<FollowListScreenResult> {
-        TODO("Not yet implemented")
+        val currentUid = authRepository.currentUser?.uid.orEmpty()
+        if (targetUid.isBlank()) {
+            return flowOf(
+                FollowListScreenResult.ContextInitialized(
+                    currentUid = currentUid,
+                    targetUid = "",
+                    initialTab = initialTab
+                ),
+                FollowListScreenResult.FollowingError(DEFAULT_LOAD_ERROR),
+                FollowListScreenResult.FollowersError(DEFAULT_LOAD_ERROR)
+            )
+        }
+
+        return merge(
+            flowOf(
+                FollowListScreenResult.ContextInitialized(
+                    currentUid = currentUid,
+                    targetUid = targetUid,
+                    initialTab = initialTab
+                )
+            ),
+            observeTargetUsername(),
+            observeFollowingList(),
+            observeFollowersList(),
+            observeViewerFollowingIds(currentUid),
+            observeViewerFollowerIds(currentUid),
+        )
+    }
+
+    override fun actionToResult(action: FollowListScreenAction): Flow<FollowListScreenResult> =
+        when (action) {
+            is FollowListScreenAction.BackClick ->
+                flowOf(FollowListScreenResult.NavigateBack)
+
+            is FollowListScreenAction.TabSelected ->
+                flowOf(
+                    FollowListScreenResult.TabSelected(
+                        action.tabIndex.coerceIn(
+                            ParameterizedDestination.FollowList.TAB_FOLLOWING,
+                            ParameterizedDestination.FollowList.TAB_FOLLOWERS
+                        )
+                    )
+                )
+
+            is FollowListScreenAction.RetryFollowingClick -> {
+                retryFollowingTrigger.tryEmit(Unit)
+                flowOf(FollowListScreenResult.FollowingLoading)
+            }
+
+            is FollowListScreenAction.RetryFollowersClick -> {
+                retryFollowersTrigger.tryEmit(Unit)
+                flowOf(FollowListScreenResult.FollowersLoading)
+            }
+
+            is FollowListScreenAction.UserClick ->
+                flowOf(
+                    FollowListScreenResult.NavigateToUser(
+                        targetUid = action.userUid,
+                        isCurrentUser = action.userUid == authRepository.currentUser?.uid
+                    )
+                )
+
+            is FollowListScreenAction.ToggleFollowClick ->
+                toggleFollow(action.userUid, action.currentlyFollowing)
+        }
+
+    private fun observeTargetUsername(): Flow<FollowListScreenResult> = flow {
+        val cached = userRepository.getCachedUserProfile(targetUid)
+        if (cached != null && cached.username.isNotBlank()) {
+            emit(FollowListScreenResult.TargetUserLoaded(cached.username))
+            return@flow
+        }
+        val state = userRepository.observeUserProfile(targetUid)
+            .firstOrNull { it !is UserProfileState.Loading }
+        val username = (state as? UserProfileState.Success)?.profile?.username.orEmpty()
+        if (username.isNotBlank()) {
+            emit(FollowListScreenResult.TargetUserLoaded(username))
+        }
+    }
+
+    private fun observeFollowingList(): Flow<FollowListScreenResult> =
+        retryFollowingTrigger.onStart { emit(Unit) }.flatMapLatest {
+            flow {
+                emit(FollowListScreenResult.FollowingLoading)
+                val users = userRepository.getFollowingUsers(targetUid)
+                emit(FollowListScreenResult.FollowingLoaded(users))
+            }.catch { throwable ->
+                emit(
+                    FollowListScreenResult.FollowingError(
+                        throwable.message ?: DEFAULT_LOAD_ERROR
+                    )
+                )
+            }
+        }
+
+    private fun observeFollowersList(): Flow<FollowListScreenResult> =
+        retryFollowersTrigger.onStart { emit(Unit) }.flatMapLatest {
+            flow {
+                emit(FollowListScreenResult.FollowersLoading)
+                val users = userRepository.getFollowerUsers(targetUid)
+                emit(FollowListScreenResult.FollowersLoaded(users))
+            }.catch { throwable ->
+                emit(
+                    FollowListScreenResult.FollowersError(
+                        throwable.message ?: DEFAULT_LOAD_ERROR
+                    )
+                )
+            }
+        }
+
+    private fun observeViewerFollowingIds(currentUid: String): Flow<FollowListScreenResult> {
+        if (currentUid.isBlank()) {
+            return flowOf(FollowListScreenResult.FollowingSetSynced(emptySet()))
+        }
+        return userRepository.followingUidsFlow.map { ids ->
+            FollowListScreenResult.FollowingSetSynced(ids)
+        }
+    }
+
+    private fun observeViewerFollowerIds(currentUid: String): Flow<FollowListScreenResult> {
+        if (currentUid.isBlank()) {
+            return flowOf(FollowListScreenResult.FollowerSetSynced(emptySet()))
+        }
+        return flow {
+            userRepository.ensureFollowerIdsLoaded(currentUid)
+            emitAll(
+                userRepository.followerUidsFlow.map { ids ->
+                    FollowListScreenResult.FollowerSetSynced(ids)
+                }
+            )
+        }
+    }
+
+    private fun toggleFollow(
+        userUid: String,
+        currentlyFollowing: Boolean
+    ): Flow<FollowListScreenResult> = flow {
+        val currentUid = authRepository.currentUser?.uid ?: return@flow
+        if (currentUid == userUid || userUid.isBlank()) return@flow
+        val optimisticFollowing = !currentlyFollowing
+        emit(
+            FollowListScreenResult.FollowUpdated(
+                targetUid = userUid,
+                isFollowing = optimisticFollowing
+            )
+        )
+        try {
+            userRepository.toggleFollow(
+                currentUid = currentUid,
+                targetUid = userUid,
+                currentlyFollowing = currentlyFollowing
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emit(
+                FollowListScreenResult.FollowUpdated(
+                    targetUid = userUid,
+                    isFollowing = currentlyFollowing
+                )
+            )
+        }
+    }
+
+    private companion object {
+        const val DEFAULT_LOAD_ERROR = "Unable to load users."
     }
 }
