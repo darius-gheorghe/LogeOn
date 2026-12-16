@@ -305,4 +305,46 @@ class PulseScreenViewModelTest {
             )
             assertEquals(setOf("a3", "a4"), synced.followingUserIds)
         }
+
+    @Test
+    fun `handleResult updates currentUid, followingUserIds, and followerUserIds from follow actions and live sync`() =
+        runTest {
+            val initial = PulseScreenState()
+
+            val withUser = viewModel.handleResult(
+                initial,
+                PulseScreenResult.CurrentUserReady(uid = "uid-1")
+            )
+            assertEquals("uid-1", withUser.currentUid)
+
+            val followedA1 = viewModel.handleResult(
+                withUser,
+                PulseScreenResult.FollowUpdated(targetUid = "a1", isFollowing = true)
+            )
+            assertEquals(setOf("a1"), followedA1.followingUserIds)
+
+            val followedA2 = viewModel.handleResult(
+                followedA1,
+                PulseScreenResult.FollowUpdated(targetUid = "a2", isFollowing = true)
+            )
+            assertEquals(setOf("a1", "a2"), followedA2.followingUserIds)
+
+            val unfollowedA1 = viewModel.handleResult(
+                followedA2,
+                PulseScreenResult.FollowUpdated(targetUid = "a1", isFollowing = false)
+            )
+            assertEquals(setOf("a2"), unfollowedA1.followingUserIds)
+
+            val synced = viewModel.handleResult(
+                unfollowedA1,
+                PulseScreenResult.FollowingSetSynced(followingUserIds = setOf("a3", "a4"))
+            )
+            assertEquals(setOf("a3", "a4"), synced.followingUserIds)
+
+            val followerSynced = viewModel.handleResult(
+                synced,
+                PulseScreenResult.FollowerSetSynced(followerUserIds = setOf("f1", "f2"))
+            )
+            assertEquals(setOf("f1", "f2"), followerSynced.followerUserIds)
+        }
 }

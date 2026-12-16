@@ -14,6 +14,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
@@ -42,7 +43,8 @@ class PulseScreenInteractor @Inject constructor(
         ),
         observeRecommendedFeed(),
         observeActiveShortComments(),
-        observeFollowingUids()
+        observeFollowingUids(),
+        observeFollowerUids(),
     )
 
     override fun actionToResult(action: PulseScreenAction): Flow<PulseScreenResult> =
@@ -293,6 +295,21 @@ class PulseScreenInteractor @Inject constructor(
         userRepository.followingUidsFlow.map { followingIds ->
             PulseScreenResult.FollowingSetSynced(followingIds)
         }
+
+    private fun observeFollowerUids(): Flow<PulseScreenResult> {
+        val currentUid = authRepository.currentUser?.uid.orEmpty()
+        if (currentUid.isBlank()) {
+            return flowOf(PulseScreenResult.FollowerSetSynced(emptySet()))
+        }
+        return flow {
+            userRepository.ensureFollowerIdsLoaded(currentUid)
+            emitAll(
+                userRepository.followerUidsFlow.map { followerIds ->
+                    PulseScreenResult.FollowerSetSynced(followerIds)
+                }
+            )
+        }
+    }
 
     private companion object {
         const val DEFAULT_FEED_ERROR = "Unable to load Pulse feed."

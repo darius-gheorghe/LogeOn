@@ -231,6 +231,9 @@ class PulseScreenViewModel @Inject constructor(
 
             is PulseScreenResult.FollowingSetSynced ->
                 previousState.copy(followingUserIds = result.followingUserIds)
+
+            is PulseScreenResult.FollowerSetSynced ->
+                previousState.copy(followerUserIds = result.followerUserIds)
         }
     }
 
@@ -258,6 +261,7 @@ data class PulseScreenState(
     val isSubmittingComment: Boolean = false,
     val commentsSheetBaseCount: Long = 0L,
     val followingUserIds: Set<String> = emptySet(),
+    val followerUserIds: Set<String> = emptySet(),
     val currentUid: String = "",
 )
 
@@ -336,4 +340,5 @@ sealed interface PulseScreenResult {
     data class CurrentUserReady(val uid: String) : PulseScreenResult
 
     data class FollowingSetSynced(val followingUserIds: Set<String>) : PulseScreenResult
+    data class FollowerSetSynced(val followerUserIds: Set<String>) : PulseScreenResult
 }

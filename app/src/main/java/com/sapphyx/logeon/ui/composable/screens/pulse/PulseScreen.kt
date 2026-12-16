@@ -409,6 +409,7 @@ object PulseScreen :
             val isCurrentPage = page == settledIndex
             val isLiked = short.shortId in state.likedShortIds
             val isFollowingAuthor = short.authorUid in state.followingUserIds
+            val isFollowerAuthor = short.authorUid in state.followerUserIds
             val showFollowButton =
                 short.authorUid.isNotBlank() && short.authorUid != state.currentUid
             PulseShortPage(
@@ -418,6 +419,7 @@ object PulseScreen :
                 isUserPaused = isUserPaused,
                 isLiked = isLiked,
                 isFollowingAuthor = isFollowingAuthor,
+                isFollowerAuthor = isFollowerAuthor,
                 showFollowButton = showFollowButton,
                 isMuted = state.isMuted,
                 onTogglePlayPause = {
@@ -461,6 +463,7 @@ object PulseScreen :
         isUserPaused: Boolean,
         isLiked: Boolean,
         isFollowingAuthor: Boolean,
+        isFollowerAuthor: Boolean,
         showFollowButton: Boolean,
         isMuted: Boolean,
         onTogglePlayPause: () -> Unit,
@@ -632,10 +635,10 @@ object PulseScreen :
                         ) {
                             Text(
                                 text = stringResource(
-                                    if (isFollowingAuthor) {
-                                        R.string.user_profile_following_button
-                                    } else {
-                                        R.string.user_profile_follow_button
+                                    when {
+                                        isFollowingAuthor -> R.string.user_profile_following_button
+                                        isFollowerAuthor -> R.string.follow_back_action
+                                        else -> R.string.user_profile_follow_button
                                     }
                                 ),
                                 style = MaterialTheme.typography.labelMedium,

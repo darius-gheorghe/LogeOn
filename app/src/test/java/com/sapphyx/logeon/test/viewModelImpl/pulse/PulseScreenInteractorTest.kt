@@ -50,6 +50,14 @@ class PulseScreenInteractorTest {
             emptySet()
         )
 
+        every { userRepository.followingUidsFlow } returns kotlinx.coroutines.flow.MutableStateFlow(
+            emptySet()
+        )
+        every { userRepository.followerUidsFlow } returns kotlinx.coroutines.flow.MutableStateFlow(
+            emptySet()
+        )
+        coEvery { userRepository.ensureFollowerIdsLoaded(any()) } returns emptySet()
+
         interactor = PulseScreenInteractor(
             authRepository = authRepository,
             userRepository = userRepository,
@@ -80,7 +88,7 @@ class PulseScreenInteractorTest {
             coEvery { videoRepository.getLikedShortIds("uid-1", listOf("s2")) } returns emptySet()
 
             interactor.initResults().test {
-                val initialItems = List(5) { awaitItem() }
+                val initialItems = List(6) { awaitItem() }
                 assertTrue(
                     initialItems.contains(
                         PulseScreenResult.CacheFactoryReady(cacheDataSourceFactory)
@@ -142,7 +150,7 @@ class PulseScreenInteractorTest {
             } returns listOf(s1)
 
             interactor.initResults().test {
-                val initialItems = List(5) { awaitItem() }
+                val initialItems = List(6) { awaitItem() }
                 assertTrue(
                     initialItems.contains(
                         PulseScreenResult.CacheFactoryReady(cacheDataSourceFactory)
@@ -207,8 +215,8 @@ class PulseScreenInteractorTest {
         every { videoRepository.observeShortComments("s1") } returns flowOf(listOf(comment))
 
         interactor.initResults().test {
-            // Drain initial 5 startup emissions
-            val initialItems = List(5) { awaitItem() }
+            // Drain initial 6 startup emissions
+            val initialItems = List(6) { awaitItem() }
             assertTrue(
                 initialItems.contains(
                     PulseScreenResult.CacheFactoryReady(cacheDataSourceFactory)
@@ -659,4 +667,27 @@ class PulseScreenInteractorTest {
 
             coVerify(exactly = 1) { videoRepository.recordShortView("uid-1", short, 2_500L) }
         }
+
+    @Test
+    fun `initResults loads and syncs followerUidsFlow into FollowerSetSynced`() = runTest {
+        every { userRepository.followerUidsFlow } returns kotlinx.coroutines.flow.MutableStateFlow(
+            setOf("follower-1", "follower-2")
+        )
+        coEvery { userRepository.ensureFollowerIdsLoaded("uid-1") } returns setOf(
+            "follower-1",
+            "follower-2"
+        )
+
+        interactor.initResults().test {
+            val initialItems = List(6) { awaitItem() }
+            assertTrue(
+                initialItems.contains(
+                    PulseScreenResult.FollowerSetSynced(setOf("follower-1", "follower-2"))
+                )
+            )
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        coVerify(exactly = 1) { userRepository.ensureFollowerIdsLoaded("uid-1") }
+    }
 }
