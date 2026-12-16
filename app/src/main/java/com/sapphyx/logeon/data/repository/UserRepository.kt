@@ -612,7 +612,8 @@ class UserRepository @Inject constructor(
                     .collection(FOLLOWERS_SUBCOLLECTION)
                     .get()
                     .await()
-                val ids = snap.documents.mapNotNull { it.id.takeIf { id -> id.isNotBlank() } }.toSet()
+                val ids =
+                    snap.documents.mapNotNull { it.id.takeIf { id -> id.isNotBlank() } }.toSet()
                 _followerUidsFlow.value = ids
             } catch (e: CancellationException) {
                 followerHydratedUids.remove(currentUid)
@@ -761,7 +762,8 @@ class UserRepository @Inject constructor(
             for (doc in querySnap.documents) {
                 val profile = doc.toObject(UserProfile::class.java)
                 if (profile != null && profile.onboardingCompleted) {
-                    val normalizedProfile = if (profile.uid.isBlank()) profile.copy(uid = doc.id) else profile
+                    val normalizedProfile =
+                        if (profile.uid.isBlank()) profile.copy(uid = doc.id) else profile
                     profileSnapshotCache[normalizedProfile.uid] = normalizedProfile
                     resolvedById[normalizedProfile.uid] = normalizedProfile
                 }
