@@ -1,6 +1,7 @@
 package com.sapphyx.logeon.viewModelImpl.followList
 
 import androidx.lifecycle.SavedStateHandle
+import com.sapphyx.logeon.data.model.UserProfile
 import com.sapphyx.logeon.data.repository.AuthenticationRepository
 import com.sapphyx.logeon.data.repository.UserProfileState
 import com.sapphyx.logeon.data.repository.UserRepository
@@ -10,7 +11,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
@@ -68,7 +70,7 @@ class FollowListScreenInteractor @Inject constructor(
             observeFollowingList(),
             observeFollowersList(),
             observeViewerFollowingIds(currentUid),
-            observeViewerFollowerIds(currentUid),
+            observeViewerFollowerIds(currentUid)
         )
     }
 
@@ -86,6 +88,9 @@ class FollowListScreenInteractor @Inject constructor(
                         )
                     )
                 )
+
+            is FollowListScreenAction.SearchQueryChanged ->
+                flowOf(FollowListScreenResult.SearchQueryUpdated(action.query))
 
             is FollowListScreenAction.RetryFollowingClick -> {
                 retryFollowingTrigger.tryEmit(Unit)
@@ -107,6 +112,15 @@ class FollowListScreenInteractor @Inject constructor(
 
             is FollowListScreenAction.ToggleFollowClick ->
                 toggleFollow(action.userUid, action.currentlyFollowing)
+
+            is FollowListScreenAction.RequestRemoveFollowerClick ->
+                flowOf(FollowListScreenResult.RemoveFollowerPromptOpened(action.user))
+
+            is FollowListScreenAction.DismissRemoveFollowerDialog ->
+                flowOf(FollowListScreenResult.RemoveFollowerPromptDismissed)
+
+            is FollowListScreenAction.ConfirmRemoveFollowerClick ->
+                removeFollower(action.user)
         }
 
     private fun observeTargetUsername(): Flow<FollowListScreenResult> = flow {
@@ -123,8 +137,16 @@ class FollowListScreenInteractor @Inject constructor(
         }
     }
 
-    private fun observeFollowingList(): Flow<FollowListScreenResult> =
-        retryFollowingTrigger.onStart { emit(Unit) }.flatMapLatest {
+    private fun observeFollowingList(): Flow<FollowListScreenResult> {
+        val followingCountChanges = userRepository.observeUserProfile(targetUid)
+            .map { state -> (state as? UserProfileState.Success)?.profile?.followingCount }
+            .distinctUntilChanged()
+            .drop(1)
+
+        return merge(
+            retryFollowingTrigger.onStart { emit(Unit) },
+            followingCountChanges
+        ).flatMapLatest {
             flow {
                 emit(FollowListScreenResult.FollowingLoading)
                 val users = userRepository.getFollowingUsers(targetUid)
@@ -137,9 +159,18 @@ class FollowListScreenInteractor @Inject constructor(
                 )
             }
         }
+    }
 
-    private fun observeFollowersList(): Flow<FollowListScreenResult> =
-        retryFollowersTrigger.onStart { emit(Unit) }.flatMapLatest {
+    private fun observeFollowersList(): Flow<FollowListScreenResult> {
+        val followerCountChanges = userRepository.observeUserProfile(targetUid)
+            .map { state -> (state as? UserProfileState.Success)?.profile?.followerCount }
+            .distinctUntilChanged()
+            .drop(1)
+
+        return merge(
+            retryFollowersTrigger.onStart { emit(Unit) },
+            followerCountChanges
+        ).flatMapLatest {
             flow {
                 emit(FollowListScreenResult.FollowersLoading)
                 val users = userRepository.getFollowerUsers(targetUid)
@@ -152,6 +183,7 @@ class FollowListScreenInteractor @Inject constructor(
                 )
             }
         }
+    }
 
     private fun observeViewerFollowingIds(currentUid: String): Flow<FollowListScreenResult> {
         if (currentUid.isBlank()) {
@@ -166,13 +198,8 @@ class FollowListScreenInteractor @Inject constructor(
         if (currentUid.isBlank()) {
             return flowOf(FollowListScreenResult.FollowerSetSynced(emptySet()))
         }
-        return flow {
-            userRepository.ensureFollowerIdsLoaded(currentUid)
-            emitAll(
-                userRepository.followerUidsFlow.map { ids ->
-                    FollowListScreenResult.FollowerSetSynced(ids)
-                }
-            )
+        return userRepository.observeFollowerUids(currentUid).map { ids ->
+            FollowListScreenResult.FollowerSetSynced(ids)
         }
     }
 
@@ -207,7 +234,29 @@ class FollowListScreenInteractor @Inject constructor(
         }
     }
 
+    private fun removeFollower(user: UserProfile): Flow<FollowListScreenResult> = flow {
+        val currentUid = authRepository.currentUser?.uid ?: return@flow
+        if (currentUid != targetUid || user.uid.isBlank() || user.uid == currentUid) return@flow
+        emit(FollowListScreenResult.FollowerRemoved(followerUid = user.uid))
+        try {
+            userRepository.removeFollower(
+                currentUid = currentUid,
+                followerUid = user.uid
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emit(
+                FollowListScreenResult.FollowerRemoveFailed(
+                    user = user,
+                    message = e.message ?: DEFAULT_REMOVE_FOLLOWER_ERROR
+                )
+            )
+        }
+    }
+
     private companion object {
         const val DEFAULT_LOAD_ERROR = "Unable to load users."
+        const val DEFAULT_REMOVE_FOLLOWER_ERROR = "Unable to remove follower."
     }
 }

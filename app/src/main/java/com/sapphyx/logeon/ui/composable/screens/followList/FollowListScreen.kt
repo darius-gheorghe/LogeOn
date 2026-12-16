@@ -11,13 +11,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -25,13 +30,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -54,6 +64,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
+private const val EMPTY_STRING = ""
+
 object FollowListScreen :
     BaseScreen<FollowListScreenState, FollowListScreenAction, FollowListScreenEffect, FollowListScreenViewModel>() {
 
@@ -64,11 +76,21 @@ object FollowListScreen :
         effect: SharedFlow<FollowListScreenEffect>,
         processUiAction: (action: FollowListScreenAction) -> Unit
     ) {
+        val snackbarHostState = remember { SnackbarHostState() }
         val pagerState = rememberPagerState(
             initialPage = state.selectedTab,
             pageCount = { 2 }
         )
         val coroutineScope = rememberCoroutineScope()
+
+        LaunchedEffect(Unit) {
+            effect.collect { currentEffect ->
+                when (currentEffect) {
+                    is FollowListScreenEffect.ShowSnackbar ->
+                        snackbarHostState.showSnackbar(currentEffect.message)
+                }
+            }
+        }
 
         // Sync pager page when state.selectedTab initializes or updates externally
         LaunchedEffect(state.selectedTab) {
@@ -93,7 +115,10 @@ object FollowListScreen :
             stringResource(R.string.follow_list_followers_tab)
         )
 
+        val trimmedQuery = state.searchQuery.trim()
+
         Scaffold(
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             topBar = {
                 Column {
                     TopAppBar(
@@ -140,6 +165,15 @@ object FollowListScreen :
                             )
                         }
                     }
+                    FollowListSearchBar(
+                        query = state.searchQuery,
+                        onQueryChange = {
+                            processUiAction(FollowListScreenAction.SearchQueryChanged(it))
+                        },
+                        onClearClick = {
+                            processUiAction(FollowListScreenAction.SearchQueryChanged(EMPTY_STRING))
+                        }
+                    )
                 }
             }
         ) { innerPadding ->
@@ -152,13 +186,16 @@ object FollowListScreen :
                 when (page) {
                     ParameterizedDestination.FollowList.TAB_FOLLOWING -> {
                         FollowUsersPage(
-                            users = state.followingUsers,
+                            allUsersCount = state.followingUsers.size,
+                            users = state.filteredFollowingUsers,
+                            searchQuery = trimmedQuery,
                             isLoading = state.isFollowingLoading,
                             error = state.followingError,
                             emptyMessage = stringResource(R.string.follow_list_empty_following),
                             currentUid = state.currentUid,
                             followingUserIds = state.followingUserIds,
                             followerUserIds = state.followerUserIds,
+                            canRemoveFollowers = false,
                             onRetryClick = {
                                 processUiAction(FollowListScreenAction.RetryFollowingClick)
                             },
@@ -172,19 +209,23 @@ object FollowListScreen :
                                         currentlyFollowing = currentlyFollowing
                                     )
                                 )
-                            }
+                            },
+                            onRemoveFollowerClick = {}
                         )
                     }
 
                     else -> {
                         FollowUsersPage(
-                            users = state.followerUsers,
+                            allUsersCount = state.followerUsers.size,
+                            users = state.filteredFollowerUsers,
+                            searchQuery = trimmedQuery,
                             isLoading = state.isFollowersLoading,
                             error = state.followersError,
                             emptyMessage = stringResource(R.string.follow_list_empty_followers),
                             currentUid = state.currentUid,
                             followingUserIds = state.followingUserIds,
                             followerUserIds = state.followerUserIds,
+                            canRemoveFollowers = state.isOwnList,
                             onRetryClick = {
                                 processUiAction(FollowListScreenAction.RetryFollowersClick)
                             },
@@ -198,34 +239,121 @@ object FollowListScreen :
                                         currentlyFollowing = currentlyFollowing
                                     )
                                 )
+                            },
+                            onRemoveFollowerClick = { user ->
+                                processUiAction(
+                                    FollowListScreenAction.RequestRemoveFollowerClick(user)
+                                )
                             }
                         )
                     }
                 }
             }
         }
+        state.followerPendingRemoval?.let { pendingUser ->
+            AlertDialog(
+                onDismissRequest = {
+                    processUiAction(FollowListScreenAction.DismissRemoveFollowerDialog)
+                },
+                title = {
+                    Text(text = stringResource(R.string.follow_list_remove_follower_title))
+                },
+                text = {
+                    Text(
+                        text = stringResource(
+                            R.string.follow_list_remove_follower_message,
+                            pendingUser.username.ifBlank { pendingUser.displayName.orEmpty() }
+                        )
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            processUiAction(
+                                FollowListScreenAction.ConfirmRemoveFollowerClick(pendingUser)
+                            )
+                        }
+                    ) {
+                        Text(
+                            text = stringResource(R.string.follow_list_remove_follower_confirm),
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            processUiAction(FollowListScreenAction.DismissRemoveFollowerDialog)
+                        }
+                    ) {
+                        Text(text = stringResource(R.string.follow_list_remove_follower_cancel))
+                    }
+                }
+            )
+        }
+    }
+
+    @Composable
+    private fun FollowListSearchBar(
+        query: String,
+        onQueryChange: (String) -> Unit,
+        onClearClick: () -> Unit,
+        modifier: Modifier = Modifier
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            placeholder = {
+                Text(text = stringResource(R.string.follow_list_search_placeholder))
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Filled.Search,
+                    contentDescription = null
+                )
+            },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = onClearClick) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.follow_list_clear_search_cd)
+                        )
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(24.dp),
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+        )
     }
 
     @Composable
     private fun FollowUsersPage(
+        allUsersCount: Int,
         users: List<UserProfile>,
+        searchQuery: String,
         isLoading: Boolean,
         error: String?,
         emptyMessage: String,
         currentUid: String,
         followingUserIds: Set<String>,
         followerUserIds: Set<String>,
+        canRemoveFollowers: Boolean,
         onRetryClick: () -> Unit,
         onUserClick: (String) -> Unit,
-        onToggleFollowClick: (String, Boolean) -> Unit
+        onToggleFollowClick: (String, Boolean) -> Unit,
+        onRemoveFollowerClick: (UserProfile) -> Unit
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             when {
-                isLoading && users.isEmpty() -> {
+                isLoading && allUsersCount == 0 -> {
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 }
 
-                error != null && users.isEmpty() -> {
+                error != null && allUsersCount == 0 -> {
                     Column(
                         modifier = Modifier
                             .align(Alignment.Center)
@@ -244,9 +372,21 @@ object FollowListScreen :
                     }
                 }
 
-                users.isEmpty() -> {
+                allUsersCount == 0 -> {
                     Text(
                         text = emptyMessage,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(24.dp)
+                    )
+                }
+
+                users.isEmpty() && searchQuery.isNotBlank() -> {
+                    Text(
+                        text = stringResource(R.string.follow_list_no_search_results, searchQuery),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -273,8 +413,10 @@ object FollowListScreen :
                                 showFollowButton = currentUid.isNotBlank() && !isSelf,
                                 isFollowing = isFollowing,
                                 isFollower = isFollower,
+                                showRemoveButton = canRemoveFollowers && !isSelf,
                                 onRowClick = { onUserClick(user.uid) },
-                                onFollowClick = { onToggleFollowClick(user.uid, isFollowing) }
+                                onFollowClick = { onToggleFollowClick(user.uid, isFollowing) },
+                                onRemoveClick = { onRemoveFollowerClick(user) }
                             )
                         }
                     }
@@ -289,8 +431,10 @@ object FollowListScreen :
         showFollowButton: Boolean,
         isFollowing: Boolean,
         isFollower: Boolean,
+        showRemoveButton: Boolean,
         onRowClick: () -> Unit,
-        onFollowClick: () -> Unit
+        onFollowClick: () -> Unit,
+        onRemoveClick: () -> Unit
     ) {
         Row(
             modifier = Modifier
@@ -354,6 +498,20 @@ object FollowListScreen :
                             style = MaterialTheme.typography.labelMedium
                         )
                     }
+                }
+            }
+            if (showRemoveButton) {
+                Spacer(modifier = Modifier.width(4.dp))
+                IconButton(
+                    onClick = onRemoveClick,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = stringResource(R.string.follow_list_remove_follower_cd),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
         }

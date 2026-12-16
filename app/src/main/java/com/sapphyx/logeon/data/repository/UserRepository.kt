@@ -6,9 +6,14 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
 import android.util.Log
+import androidx.core.content.edit
 import androidx.core.graphics.scale
 import androidx.exifinterface.media.ExifInterface
+import com.google.firebase.firestore.FieldPath
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageException
 import com.google.firebase.storage.storageMetadata
@@ -20,23 +25,27 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
-import androidx.core.content.edit
-import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.SetOptions
-import kotlinx.coroutines.flow.flowOf
-import java.util.concurrent.ConcurrentHashMap
 
 @Singleton
 class UserRepository @Inject constructor(
@@ -97,14 +106,12 @@ class UserRepository @Inject constructor(
     private val followingCache = ConcurrentHashMap<String, Boolean>()
     private val followingFlowCache = ConcurrentHashMap<String, SharedFlow<Boolean>>()
     private val followingHydratedUids = ConcurrentHashMap.newKeySet<String>()
-    private val _followingUidsFlow =
-        kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
-    val followingUidsFlow: kotlinx.coroutines.flow.StateFlow<Set<String>> = _followingUidsFlow
+    private val _followingUidsFlow = MutableStateFlow<Set<String>>(emptySet())
+    val followingUidsFlow: StateFlow<Set<String>> = _followingUidsFlow
 
     private val followerHydratedUids = ConcurrentHashMap.newKeySet<String>()
-    private val _followerUidsFlow =
-        kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
-    val followerUidsFlow: kotlinx.coroutines.flow.StateFlow<Set<String>> = _followerUidsFlow
+    private val _followerUidsFlow = MutableStateFlow<Set<String>>(emptySet())
+    val followerUidsFlow: StateFlow<Set<String>> = _followerUidsFlow
 
     private val followingListCache = ConcurrentHashMap<String, List<UserProfile>>()
     private val followersListCache = ConcurrentHashMap<String, List<UserProfile>>()
@@ -162,11 +169,22 @@ class UserRepository @Inject constructor(
 
                         val profile = snapshot?.toObject(UserProfile::class.java)
                         if (profile != null && profile.onboardingCompleted) {
+                            val previous = profileSnapshotCache[uid]
+                            if (previous != null && previous.followerCount != profile.followerCount) {
+                                followersListCache.remove(uid)
+                                followerHydratedUids.remove(uid)
+                            }
+                            if (previous != null && previous.followingCount != profile.followingCount) {
+                                followingListCache.remove(uid)
+                                followingHydratedUids.remove(uid)
+                            }
                             profileSnapshotCache[uid] = profile
                             setOnboardingCompletedLocally(uid, true)
                             trySend(UserProfileState.Success(profile))
                         } else {
                             profileSnapshotCache.remove(uid)
+                            followersListCache.remove(uid)
+                            followingListCache.remove(uid)
                             setOnboardingCompletedLocally(uid, false)
                             trySend(UserProfileState.NotFound)
                         }
@@ -231,18 +249,14 @@ class UserRepository @Inject constructor(
             emit(OnboardingResponse.DateOfBirthRequired)
             return@flow
         }
-
         if (trimmedCountry.isEmpty()) {
             emit(OnboardingResponse.CountryRequired)
             return@flow
         }
-
         emit(OnboardingResponse.Loading)
-
         val normalizedUsername = trimmedUsername.lowercase()
         val usernameDocRef = firestore.collection(USERNAMES_COLLECTION).document(normalizedUsername)
         val userDocRef = firestore.collection(USERS_COLLECTION).document(uid)
-
         val response = try {
             val userProfile = UserProfile(
                 uid = uid,
@@ -409,6 +423,8 @@ class UserRepository @Inject constructor(
             searchCache.clear()
             profileSnapshotCache.remove(uid)
             profileFlowCache.remove(uid)
+            followingListCache.remove(uid)
+            followersListCache.remove(uid)
             setOnboardingCompletedLocally(uid, false)
         } catch (e: CancellationException) {
             throw e
@@ -533,7 +549,6 @@ class UserRepository @Inject constructor(
         val followingDocRef = currentUserRef
             .collection(FOLLOWING_SUBCOLLECTION)
             .document(targetUid)
-
         return try {
             firestore.runTransaction { transaction ->
                 val existingFollowerSnap = transaction.get(followerDocRef)
@@ -582,7 +597,6 @@ class UserRepository @Inject constructor(
             publishFollowingUids(currentUid)
             followingListCache.remove(currentUid)
             followersListCache.remove(targetUid)
-
             val delta = if (shouldFollow) 1L else -1L
             profileSnapshotCache[targetUid]?.let { target ->
                 profileSnapshotCache[targetUid] = target.copy(
@@ -603,8 +617,14 @@ class UserRepository @Inject constructor(
         }
     }
 
-    suspend fun ensureFollowerIdsLoaded(currentUid: String): Set<String> {
+    internal suspend fun ensureFollowerIdsLoaded(
+        currentUid: String,
+        forceRefresh: Boolean = false
+    ): Set<String> {
         if (currentUid.isBlank()) return emptySet()
+        if (forceRefresh) {
+            followerHydratedUids.remove(currentUid)
+        }
         if (followerHydratedUids.add(currentUid)) {
             try {
                 val snap = firestore.collection(USERS_COLLECTION)
@@ -626,6 +646,25 @@ class UserRepository @Inject constructor(
         return _followerUidsFlow.value
     }
 
+    fun observeFollowerUids(currentUid: String): Flow<Set<String>> {
+        if (currentUid.isBlank()) return flowOf(emptySet())
+        return flow {
+            ensureFollowerIdsLoaded(currentUid)
+            coroutineScope {
+                launch {
+                    observeUserProfile(currentUid)
+                        .map { state -> (state as? UserProfileState.Success)?.profile?.followerCount }
+                        .distinctUntilChanged()
+                        .drop(1)
+                        .collect {
+                            ensureFollowerIdsLoaded(currentUid, forceRefresh = true)
+                        }
+                }
+                followerUidsFlow.collect { emit(it) }
+            }
+        }
+    }
+
     suspend fun getFollowingUsers(
         uid: String,
         forceRefresh: Boolean = false
@@ -640,7 +679,7 @@ class UserRepository @Inject constructor(
             val snap = firestore.collection(USERS_COLLECTION)
                 .document(uid)
                 .collection(FOLLOWING_SUBCOLLECTION)
-                .orderBy(FIELD_CREATED_AT, com.google.firebase.firestore.Query.Direction.DESCENDING)
+                .orderBy(FIELD_CREATED_AT, Query.Direction.DESCENDING)
                 .get()
                 .await()
             val orderedIds = snap.documents.mapNotNull { it.id.takeIf { id -> id.isNotBlank() } }
@@ -669,7 +708,7 @@ class UserRepository @Inject constructor(
             val snap = firestore.collection(USERS_COLLECTION)
                 .document(uid)
                 .collection(FOLLOWERS_SUBCOLLECTION)
-                .orderBy(FIELD_CREATED_AT, com.google.firebase.firestore.Query.Direction.DESCENDING)
+                .orderBy(FIELD_CREATED_AT, Query.Direction.DESCENDING)
                 .get()
                 .await()
             val orderedIds = snap.documents.mapNotNull { it.id.takeIf { id -> id.isNotBlank() } }
@@ -694,7 +733,6 @@ class UserRepository @Inject constructor(
         val followingDocRef = followerUserRef
             .collection(FOLLOWING_SUBCOLLECTION)
             .document(currentUid)
-
         try {
             firestore.runTransaction { transaction ->
                 val existingSnap = transaction.get(followerDocRef)
@@ -713,7 +751,6 @@ class UserRepository @Inject constructor(
                     )
                 }
             }.await()
-
             _followerUidsFlow.value -= followerUid
             followersListCache[currentUid]?.let { cached ->
                 followersListCache[currentUid] = cached.filterNot { it.uid == followerUid }
@@ -744,7 +781,6 @@ class UserRepository @Inject constructor(
         if (orderedIds.isEmpty()) return emptyList()
         val resolvedById = HashMap<String, UserProfile>(orderedIds.size)
         val missingIds = ArrayList<String>()
-
         for (id in orderedIds) {
             val cached = if (!forceRefresh) profileSnapshotCache[id] else null
             if (cached != null && cached.onboardingCompleted) {
@@ -753,10 +789,9 @@ class UserRepository @Inject constructor(
                 missingIds.add(id)
             }
         }
-
         for (chunk in missingIds.chunked(FIRESTORE_WHERE_IN_LIMIT)) {
             val querySnap = firestore.collection(USERS_COLLECTION)
-                .whereIn(com.google.firebase.firestore.FieldPath.documentId(), chunk)
+                .whereIn(FieldPath.documentId(), chunk)
                 .get()
                 .await()
             for (doc in querySnap.documents) {
@@ -769,7 +804,6 @@ class UserRepository @Inject constructor(
                 }
             }
         }
-
         return orderedIds.mapNotNull { resolvedById[it] }
     }
 

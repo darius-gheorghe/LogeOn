@@ -208,4 +208,13 @@
     <string name="follow_list_load_error">Unable to load users.</string>
     <string name="follow_list_retry">Retry</string>
     <string name="follow_list_navigate_back_cd">Navigate back</string>
+    <string name="follow_list_search_placeholder">Search users</string>
+    <string name="follow_list_clear_search_cd">Clear search</string>
+    <string name="follow_list_no_search_results">No users match \"%1$s\".</string>
+    <string name="follow_list_remove_follower_cd">Remove follower</string>
+    <string name="follow_list_remove_follower_title">Remove follower?</string>
+    <string name="follow_list_remove_follower_message">Remove @%1$s from your followers? They won\'t be notified.</string>
+    <string name="follow_list_remove_follower_confirm">Remove</string>
+    <string name="follow_list_remove_follower_cancel">Cancel</string>
+    <string name="follow_list_remove_follower_error">Unable to remove follower.</string>
 </resources>

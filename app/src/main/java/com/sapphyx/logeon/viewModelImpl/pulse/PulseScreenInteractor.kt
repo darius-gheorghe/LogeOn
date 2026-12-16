@@ -14,7 +14,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
@@ -236,7 +235,6 @@ class PulseScreenInteractor @Inject constructor(
                         .ifBlank { DEFAULT_USERNAME }
                 )
 
-
             videoRepository.addComment(
                 short = shortVideo,
                 authorProfile = profile,
@@ -301,13 +299,8 @@ class PulseScreenInteractor @Inject constructor(
         if (currentUid.isBlank()) {
             return flowOf(PulseScreenResult.FollowerSetSynced(emptySet()))
         }
-        return flow {
-            userRepository.ensureFollowerIdsLoaded(currentUid)
-            emitAll(
-                userRepository.followerUidsFlow.map { followerIds ->
-                    PulseScreenResult.FollowerSetSynced(followerIds)
-                }
-            )
+        return userRepository.observeFollowerUids(currentUid).map { followerIds ->
+            PulseScreenResult.FollowerSetSynced(followerIds)
         }
     }
 
