@@ -25,7 +25,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -33,12 +32,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -648,21 +644,70 @@ class UserRepository @Inject constructor(
 
     fun observeFollowerUids(currentUid: String): Flow<Set<String>> {
         if (currentUid.isBlank()) return flowOf(emptySet())
-        return flow {
-            ensureFollowerIdsLoaded(currentUid)
-            coroutineScope {
-                launch {
-                    observeUserProfile(currentUid)
-                        .map { state -> (state as? UserProfileState.Success)?.profile?.followerCount }
-                        .distinctUntilChanged()
-                        .drop(1)
-                        .collect {
-                            ensureFollowerIdsLoaded(currentUid, forceRefresh = true)
-                        }
-                }
-                followerUidsFlow.collect { emit(it) }
+        return callbackFlow {
+            val initial = _followerUidsFlow.value
+            if (initial.isNotEmpty()) {
+                trySend(initial)
             }
-        }
+
+            val registration = firestore.collection(USERS_COLLECTION)
+                .document(currentUid)
+                .collection(FOLLOWERS_SUBCOLLECTION)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        Log.e(LOG_TAG, LOG_OBSERVE_FOLLOW_ERROR, error)
+                        return@addSnapshotListener
+                    }
+                    val ids = snapshot?.documents
+                        ?.mapNotNull { it.id.takeIf { id -> id.isNotBlank() } }
+                        ?.toSet()
+                        ?: emptySet()
+
+                    followerHydratedUids.add(currentUid)
+                    _followerUidsFlow.value = ids
+                    trySend(ids)
+                }
+
+            awaitClose { registration.remove() }
+        }.distinctUntilChanged()
+    }
+
+    fun observeFollowingUids(currentUid: String): Flow<Set<String>> {
+        if (currentUid.isBlank()) return flowOf(emptySet())
+        return callbackFlow {
+            val prefix = "${currentUid}_"
+            val initial = followingCache.entries
+                .filter { (key, isFollowing) -> key.startsWith(prefix) && isFollowing }
+                .map { (key, _) -> key.removePrefix(prefix) }
+                .toSet()
+            if (initial.isNotEmpty()) {
+                trySend(initial)
+            }
+
+            val registration = firestore.collection(USERS_COLLECTION)
+                .document(currentUid)
+                .collection(FOLLOWING_SUBCOLLECTION)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        Log.e(LOG_TAG, LOG_OBSERVE_FOLLOW_ERROR, error)
+                        return@addSnapshotListener
+                    }
+                    val ids = snapshot?.documents
+                        ?.mapNotNull { it.id.takeIf { id -> id.isNotBlank() } }
+                        ?.toSet()
+                        ?: emptySet()
+
+                    followingCache.keys.removeIf { it.startsWith(prefix) }
+                    for (id in ids) {
+                        followingCache["$prefix$id"] = true
+                    }
+                    followingHydratedUids.add(currentUid)
+                    _followingUidsFlow.value = ids
+                    trySend(ids)
+                }
+
+            awaitClose { registration.remove() }
+        }.distinctUntilChanged()
     }
 
     suspend fun getFollowingUsers(

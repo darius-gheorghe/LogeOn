@@ -289,10 +289,15 @@ class PulseScreenInteractor @Inject constructor(
         }
     }
 
-    private fun observeFollowingUids(): Flow<PulseScreenResult> =
-        userRepository.followingUidsFlow.map { followingIds ->
+    private fun observeFollowingUids(): Flow<PulseScreenResult> {
+        val currentUid = authRepository.currentUser?.uid.orEmpty()
+        if (currentUid.isBlank()) {
+            return flowOf(PulseScreenResult.FollowingSetSynced(emptySet()))
+        }
+        return userRepository.observeFollowingUids(currentUid).map { followingIds ->
             PulseScreenResult.FollowingSetSynced(followingIds)
         }
+    }
 
     private fun observeFollowerUids(): Flow<PulseScreenResult> {
         val currentUid = authRepository.currentUser?.uid.orEmpty()

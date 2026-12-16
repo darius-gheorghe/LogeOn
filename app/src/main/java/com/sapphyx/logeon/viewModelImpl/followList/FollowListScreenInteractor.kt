@@ -189,7 +189,7 @@ class FollowListScreenInteractor @Inject constructor(
         if (currentUid.isBlank()) {
             return flowOf(FollowListScreenResult.FollowingSetSynced(emptySet()))
         }
-        return userRepository.followingUidsFlow.map { ids ->
+        return userRepository.observeFollowingUids(currentUid).map { ids ->
             FollowListScreenResult.FollowingSetSynced(ids)
         }
     }
