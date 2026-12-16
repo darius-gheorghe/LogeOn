@@ -1,5 +1,6 @@
 package com.sapphyx.logeon.ui.composable.components
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Cake
@@ -25,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -50,6 +53,8 @@ fun LogeOnProfileDetailsSection(
     emptyShortsText: String,
     onShortClick: (ShortVideo) -> Unit,
     modifier: Modifier = Modifier,
+    onFollowingClick: (() -> Unit)? = null,
+    onFollowersClick: (() -> Unit)? = null,
     actionContent: (@Composable () -> Unit)? = null,
     avatarContent: @Composable () -> Unit
 ) {
@@ -96,11 +101,13 @@ fun LogeOnProfileDetailsSection(
                 ) {
                     ProfileStatItem(
                         count = followingCount,
-                        label = stringResource(R.string.profile_stat_following)
+                        label = stringResource(R.string.profile_stat_following),
+                        onClick = onFollowingClick
                     )
                     ProfileStatItem(
                         count = followerCount,
-                        label = stringResource(R.string.profile_stat_followers)
+                        label = stringResource(R.string.profile_stat_followers),
+                        onClick = onFollowersClick
                     )
                     ProfileStatItem(
                         count = totalViews,
@@ -241,10 +248,20 @@ fun LogeOnProfileDetailsSection(
 private fun ProfileStatItem(
     count: Long,
     label: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
 ) {
     Column(
-        modifier = modifier,
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(onClick = onClick)
+                } else {
+                    Modifier
+                }
+            )
+            .padding(vertical = 2.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.Start
     ) {
         Text(

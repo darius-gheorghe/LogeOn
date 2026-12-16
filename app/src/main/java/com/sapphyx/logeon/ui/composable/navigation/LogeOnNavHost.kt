@@ -25,6 +25,7 @@ import androidx.navigation.navArgument
 import com.sapphyx.logeon.navigation.LogeOnDestinations
 import com.sapphyx.logeon.navigation.ParameterizedDestination
 import com.sapphyx.logeon.navigation.bottomNavigation.BottomNavItem
+import com.sapphyx.logeon.ui.composable.screens.followList.FollowListScreen
 import com.sapphyx.logeon.ui.composable.screens.userProfile.UserProfileScreen
 
 private const val TRANSITION_DURATION_MS = 300
@@ -76,6 +77,7 @@ fun LogeOnNavHost(
             }
 
             //Parameterised destinations
+            //UserProfileScreen
             composable(
                 route = ParameterizedDestination.UserProfile.PATTERN,
                 arguments = listOf(
@@ -85,6 +87,22 @@ fun LogeOnNavHost(
                 )
             ) {
                 UserProfileScreen.Content(hiltViewModel())
+            }
+
+            //FollowListScreen
+            composable(
+                route = ParameterizedDestination.FollowList.PATTERN,
+                arguments = listOf(
+                    navArgument(ParameterizedDestination.FollowList.ARG_UID) {
+                        type = NavType.StringType
+                    },
+                    navArgument(ParameterizedDestination.FollowList.ARG_INITIAL_TAB) {
+                        type = NavType.IntType
+                        defaultValue = ParameterizedDestination.FollowList.TAB_FOLLOWING
+                    }
+                )
+            ) {
+                FollowListScreen.Content(hiltViewModel())
             }
         }
     }

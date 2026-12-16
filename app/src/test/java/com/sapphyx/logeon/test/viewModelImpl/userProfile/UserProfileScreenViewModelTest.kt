@@ -427,4 +427,42 @@ class UserProfileScreenViewModelTest {
             assertEquals(3L, updated.userShorts[1].shortVideo.viewCount)
             assertEquals(13L, updated.activeShort?.viewCount)
         }
+
+    @Test
+    fun `handleResult updates isFollower and navigates to Following and Followers tabs`() =
+        runTest {
+            val followerUpdated = viewModel.handleResult(
+                UserProfileScreenState(),
+                UserProfileScreenResult.FollowerStatusUpdated(isFollower = true)
+            )
+            assertTrue(followerUpdated.isFollower)
+
+            val afterFollowingNav = viewModel.handleResult(
+                followerUpdated,
+                UserProfileScreenResult.NavigateToFollowingList(uid = "uid-2")
+            )
+            assertEquals(followerUpdated, afterFollowingNav)
+            verify(exactly = 1) {
+                navigationManager.navigate(
+                    com.sapphyx.logeon.navigation.ParameterizedDestination.FollowList(
+                        uid = "uid-2",
+                        initialTab = com.sapphyx.logeon.navigation.ParameterizedDestination.FollowList.TAB_FOLLOWING
+                    )
+                )
+            }
+
+            val afterFollowersNav = viewModel.handleResult(
+                followerUpdated,
+                UserProfileScreenResult.NavigateToFollowerList(uid = "uid-2")
+            )
+            assertEquals(followerUpdated, afterFollowersNav)
+            verify(exactly = 1) {
+                navigationManager.navigate(
+                    com.sapphyx.logeon.navigation.ParameterizedDestination.FollowList(
+                        uid = "uid-2",
+                        initialTab = com.sapphyx.logeon.navigation.ParameterizedDestination.FollowList.TAB_FOLLOWERS
+                    )
+                )
+            }
+        }
 }

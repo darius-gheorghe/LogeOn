@@ -162,6 +162,16 @@ class ProfileScreenInteractor @Inject constructor(
 
             is ProfileScreenAction.ShortViewed ->
                 handleShortViewed(action.shortVideo, action.watchedMs)
+
+            is ProfileScreenAction.FollowingClick ->
+                authRepository.currentUser?.uid?.let { uid ->
+                    flowOf(ProfileScreenResult.NavigateToFollowingList(uid = uid))
+                } ?: emptyFlow()
+
+            is ProfileScreenAction.FollowersClick ->
+                authRepository.currentUser?.uid?.let { uid ->
+                    flowOf(ProfileScreenResult.NavigateToFollowerList(uid = uid))
+                } ?: emptyFlow()
         }
 
     private fun observeActiveShortComments(): Flow<ProfileScreenResult> =

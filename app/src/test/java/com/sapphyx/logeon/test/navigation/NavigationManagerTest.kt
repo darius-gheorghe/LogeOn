@@ -75,4 +75,34 @@ class NavigationManagerTest {
             cancelAndIgnoreRemainingEvents()
         }
     }
+
+    @Test
+    fun `navigate emits NavigateRouteCommand for ParameterizedDestination FollowList`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val manager = NavigationManager()
+
+            val defaultTabDestination = ParameterizedDestination.FollowList(uid = "uid-42")
+            assertEquals("follow-list/uid-42/0", defaultTabDestination.buildRoute())
+
+            val followersTabDestination = ParameterizedDestination.FollowList(
+                uid = "uid-42",
+                initialTab = ParameterizedDestination.FollowList.TAB_FOLLOWERS
+            )
+            assertEquals("follow-list/uid-42/1", followersTabDestination.buildRoute())
+
+            manager.navigateCommands.test {
+                manager.navigate(defaultTabDestination)
+                assertEquals(
+                    NavigationCommands.NavigateRouteCommand("follow-list/uid-42/0"),
+                    awaitItem()
+                )
+
+                manager.navigate(followersTabDestination)
+                assertEquals(
+                    NavigationCommands.NavigateRouteCommand("follow-list/uid-42/1"),
+                    awaitItem()
+                )
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
 }

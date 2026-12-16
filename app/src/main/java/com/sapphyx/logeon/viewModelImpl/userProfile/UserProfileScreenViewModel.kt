@@ -8,6 +8,7 @@ import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
 import com.sapphyx.logeon.data.repository.VideoRepository
 import com.sapphyx.logeon.navigation.NavigationManager
+import com.sapphyx.logeon.navigation.ParameterizedDestination
 import com.sapphyx.logeon.viewModel.BaseViewModel
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileShortItem
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -237,6 +238,29 @@ class UserProfileScreenViewModel @Inject constructor(
                     }
                 }
             )
+
+            is UserProfileScreenResult.FollowerStatusUpdated ->
+                previousState.copy(isFollower = result.isFollower)
+
+            is UserProfileScreenResult.NavigateToFollowingList -> {
+                navigationManager.navigate(
+                    ParameterizedDestination.FollowList(
+                        uid = result.uid,
+                        initialTab = ParameterizedDestination.FollowList.TAB_FOLLOWING
+                    )
+                )
+                previousState
+            }
+
+            is UserProfileScreenResult.NavigateToFollowerList -> {
+                navigationManager.navigate(
+                    ParameterizedDestination.FollowList(
+                        uid = result.uid,
+                        initialTab = ParameterizedDestination.FollowList.TAB_FOLLOWERS
+                    )
+                )
+                previousState
+            }
         }
     }
 
@@ -266,6 +290,7 @@ data class UserProfileScreenState(
     val cacheDataSourceFactory: CacheDataSource.Factory? = null,
     val isFollowing: Boolean = false,
     val isFollowUpdating: Boolean = false,
+    val isFollower: Boolean = false,
 )
 
 sealed interface UserProfileScreenAction {
@@ -290,6 +315,9 @@ sealed interface UserProfileScreenAction {
     data object ToggleFollowClick : UserProfileScreenAction
     data class ShortViewed(val shortVideo: ShortVideo, val watchedMs: Long) :
         UserProfileScreenAction
+
+    data object FollowingClick : UserProfileScreenAction
+    data object FollowersClick : UserProfileScreenAction
 }
 
 sealed interface UserProfileScreenEffect {
@@ -339,4 +367,8 @@ sealed interface UserProfileScreenResult {
     data class ShortViewRecorded(val shortId: String) : UserProfileScreenResult
 
     data object NavigateBack : UserProfileScreenResult
+
+    data class NavigateToFollowingList(val uid: String) : UserProfileScreenResult
+    data class NavigateToFollowerList(val uid: String) : UserProfileScreenResult
+    data class FollowerStatusUpdated(val isFollower: Boolean) : UserProfileScreenResult
 }

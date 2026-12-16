@@ -10,6 +10,7 @@ import com.sapphyx.logeon.data.repository.VideoRepository
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
 import com.sapphyx.logeon.navigation.LogeOnDestinations
 import com.sapphyx.logeon.navigation.NavigationManager
+import com.sapphyx.logeon.navigation.ParameterizedDestination
 import com.sapphyx.logeon.viewModel.BaseViewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -351,6 +352,26 @@ class ProfileScreenViewModel @Inject constructor(
                     }
                 }
             )
+
+            is ProfileScreenResult.NavigateToFollowingList -> {
+                navigationManager.navigate(
+                    ParameterizedDestination.FollowList(
+                        uid = result.uid,
+                        initialTab = ParameterizedDestination.FollowList.TAB_FOLLOWING
+                    )
+                )
+                previousState
+            }
+
+            is ProfileScreenResult.NavigateToFollowerList -> {
+                navigationManager.navigate(
+                    ParameterizedDestination.FollowList(
+                        uid = result.uid,
+                        initialTab = ParameterizedDestination.FollowList.TAB_FOLLOWERS
+                    )
+                )
+                previousState
+            }
         }
     }
 
@@ -440,6 +461,9 @@ sealed interface ProfileScreenAction {
         ProfileScreenAction
 
     data class ShortViewed(val shortVideo: ShortVideo, val watchedMs: Long) : ProfileScreenAction
+
+    data object FollowingClick : ProfileScreenAction
+    data object FollowersClick : ProfileScreenAction
 }
 
 sealed interface ProfileScreenEffect {
@@ -508,4 +532,6 @@ sealed interface ProfileScreenResult {
     data object SaveCountryError : ProfileScreenResult
     data class SaveError(val message: String) : ProfileScreenResult
     data class ShortViewRecorded(val shortId: String) : ProfileScreenResult
+    data class NavigateToFollowerList(val uid: String) : ProfileScreenResult
+    data class NavigateToFollowingList(val uid: String) : ProfileScreenResult
 }

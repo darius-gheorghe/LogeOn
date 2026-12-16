@@ -957,6 +957,29 @@ class ProfileScreenInteractorTest {
         }
     }
 
+    @Test
+    fun `FollowingClick and FollowersClick emit navigation results with currentUser uid`() =
+        runTest {
+            val mockUser: FirebaseUser = mockk { every { uid } returns "uid-1" }
+            every { authRepository.currentUser } returns mockUser
+
+            interactor.actionToResult(ProfileScreenAction.FollowingClick).test {
+                assertEquals(
+                    ProfileScreenResult.NavigateToFollowingList(uid = "uid-1"),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+
+            interactor.actionToResult(ProfileScreenAction.FollowersClick).test {
+                assertEquals(
+                    ProfileScreenResult.NavigateToFollowerList(uid = "uid-1"),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+        }
+
     private fun utcMillis(year: Int, month: Int, day: Int): Long =
         Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
             clear()

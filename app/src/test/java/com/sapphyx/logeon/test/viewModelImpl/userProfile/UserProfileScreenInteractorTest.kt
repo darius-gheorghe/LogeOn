@@ -21,6 +21,8 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.take
@@ -30,6 +32,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import kotlin.collections.emptySet
 
 class UserProfileScreenInteractorTest {
 
@@ -49,6 +52,9 @@ class UserProfileScreenInteractorTest {
         every { firebaseUser.uid } returns "viewer-1"
         every { authRepository.currentUser } returns firebaseUser
         every { videoRepository.cacheDataSourceFactory } returns cacheDataSourceFactory
+        every { userRepository.observeIsFollowing(any(), any()) } returns flowOf(false)
+        every { userRepository.followerUidsFlow } returns MutableStateFlow(emptySet())
+        coEvery { userRepository.ensureFollowerIdsLoaded(any()) } returns emptySet()
     }
 
     private fun createInteractor(uid: String? = "uid-2"): UserProfileScreenInteractor {
@@ -106,8 +112,8 @@ class UserProfileScreenInteractorTest {
 
             val interactor = createInteractor("uid-2")
 
-            // 9 emissions from finite flows + 1 initial CommentsUpdated(emptyList()) from commentsShortIdFlow
-            val results = interactor.initResults().take(10).toList()
+            // 9 emissions from finite flows + CommentsUpdated + FollowStatusUpdated + FollowerStatusUpdated = 12
+            val results = interactor.initResults().take(12).toList()
             assertTrue(
                 results.contains(
                     UserProfileScreenResult.CacheFactoryReady(
@@ -143,6 +149,8 @@ class UserProfileScreenInteractorTest {
             )
             assertTrue(results.contains(UserProfileScreenResult.ShortsError("Shorts error")))
             assertTrue(results.contains(UserProfileScreenResult.CommentsUpdated(emptyList())))
+            assertTrue(results.contains(UserProfileScreenResult.FollowStatusUpdated(false)))
+            assertTrue(results.contains(UserProfileScreenResult.FollowerStatusUpdated(false)))
         }
 
     @Test
@@ -195,8 +203,8 @@ class UserProfileScreenInteractorTest {
             awaitComplete()
         }
 
-        // CacheFactoryReady + CommentsUpdated(listOf(comment)) = 2 emissions
-        val activeCommentsResults = interactor.initResults().take(2).toList()
+        // CacheFactoryReady + CommentsUpdated(listOf(comment)) + FollowStatusUpdated + FollowerStatusUpdated = 4 emissions
+        val activeCommentsResults = interactor.initResults().take(4).toList()
         assertTrue(
             activeCommentsResults.contains(
                 UserProfileScreenResult.CommentsUpdated(listOf(comment))
@@ -207,7 +215,7 @@ class UserProfileScreenInteractorTest {
         every { videoRepository.observeShortComments("s1") } returns flow {
             throw RuntimeException("Stream failed")
         }
-        val errorCommentsResults = interactor.initResults().take(2).toList()
+        val errorCommentsResults = interactor.initResults().take(4).toList()
         assertTrue(
             errorCommentsResults.contains(
                 UserProfileScreenResult.CommentsUpdated(emptyList())
@@ -513,7 +521,7 @@ class UserProfileScreenInteractorTest {
     @Test
     fun `ToggleFollowClick emits FollowUpdating, FollowToggleCompleted, and handles errors`() =
         runTest {
-            val followingFlow = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
+            val followingFlow = MutableStateFlow<Set<String>>(emptySet())
             every { userRepository.followingUidsFlow } returns followingFlow
             val interactor = createInteractor("uid-2")
 
@@ -583,4 +591,43 @@ class UserProfileScreenInteractorTest {
             awaitComplete()
         }
     }
+
+    @Test
+    fun `initResults emits FollowerStatusUpdated true when targetUid is in followerUidsFlow`() =
+        runTest {
+            every { userRepository.observeUserProfile("uid-2") } returns emptyFlow()
+            every { videoRepository.observeUserShorts("uid-2") } returns emptyFlow()
+            every { userRepository.observeIsFollowing("viewer-1", "uid-2") } returns emptyFlow()
+            every { userRepository.followerUidsFlow } returns
+                    MutableStateFlow(setOf("uid-2"))
+            coEvery { userRepository.ensureFollowerIdsLoaded("viewer-1") } returns setOf("uid-2")
+
+            // CacheFactoryReady + CommentsUpdated(emptyList()) + FollowerStatusUpdated(true) = 3
+            val results = createInteractor("uid-2").initResults().take(3).toList()
+
+            assertTrue(results.contains(UserProfileScreenResult.FollowerStatusUpdated(true)))
+            coVerify(exactly = 1) { userRepository.ensureFollowerIdsLoaded("viewer-1") }
+        }
+
+    @Test
+    fun `FollowingClick and FollowersClick emit navigation results with targetUid`() =
+        runTest {
+            val interactor = createInteractor("uid-2")
+
+            interactor.actionToResult(UserProfileScreenAction.FollowingClick).test {
+                assertEquals(
+                    UserProfileScreenResult.NavigateToFollowingList(uid = "uid-2"),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+
+            interactor.actionToResult(UserProfileScreenAction.FollowersClick).test {
+                assertEquals(
+                    UserProfileScreenResult.NavigateToFollowerList(uid = "uid-2"),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+        }
 }

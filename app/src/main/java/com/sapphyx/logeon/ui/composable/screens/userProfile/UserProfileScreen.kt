@@ -151,7 +151,13 @@ object UserProfileScreen :
                                         enabled = !state.isFollowUpdating,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text(stringResource(R.string.user_profile_follow_button))
+                                        Text(
+                                            text = if (state.isFollower) {
+                                                stringResource(R.string.follow_back_action)
+                                            } else {
+                                                stringResource(R.string.user_profile_follow_button)
+                                            }
+                                        )
                                     }
                                 }
                             },
@@ -165,7 +171,9 @@ object UserProfileScreen :
                                     initialStyle = MaterialTheme.typography.headlineMedium,
                                     initialFontWeight = FontWeight.Normal
                                 )
-                            }
+                            },
+                            onFollowingClick = { processUiAction(UserProfileScreenAction.FollowingClick) },
+                            onFollowersClick = { processUiAction(UserProfileScreenAction.FollowersClick) },
                         )
                     }
                 }

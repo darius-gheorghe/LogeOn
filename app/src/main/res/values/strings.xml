@@ -112,6 +112,7 @@
     <string name="user_profile_follow_button">Follow</string>
     <string name="user_profile_following_button">Following</string>
     <string name="user_profile_follow_error">Unable to update follow status</string>
+    <string name="follow_back_action">Follow back</string>
 
     <!-- Settings Screen -->
     <string name="settings_screen_title">Settings</string>

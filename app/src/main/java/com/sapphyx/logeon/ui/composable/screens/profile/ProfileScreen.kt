@@ -81,7 +81,7 @@ import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenEffect
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenState
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenViewModel
 import kotlinx.coroutines.flow.SharedFlow
-import java.util.Locale
+import androidx.compose.ui.platform.LocalLocale
 
 object ProfileScreen :
     BaseScreen<ProfileScreenState, ProfileScreenAction, ProfileScreenEffect, ProfileScreenViewModel>() {
@@ -203,7 +203,9 @@ object ProfileScreen :
                                     initialStyle = MaterialTheme.typography.headlineMedium,
                                     initialFontWeight = FontWeight.Normal
                                 )
-                            }
+                            },
+                            onFollowingClick = { processUiAction(ProfileScreenAction.FollowingClick) },
+                            onFollowersClick = { processUiAction(ProfileScreenAction.FollowersClick) },
                         )
                     }
                 }
@@ -346,10 +348,10 @@ object ProfileScreen :
                         Modifier
                             .clip(CircleShape)
                             .clickable(
-                            role = Role.Button,
-                            onClickLabel = changePhotoActionLabel,
-                            onClick = onPickPhotoClick
-                        )
+                                role = Role.Button,
+                                onClickLabel = changePhotoActionLabel,
+                                onClick = onPickPhotoClick
+                            )
                     } else {
                         Modifier
                     }
@@ -430,7 +432,8 @@ object ProfileScreen :
             else -> currentProfile.photoUrl
         }
         val effectiveUsername = state.editUsername.trim().ifBlank { currentProfile.username }
-        val currentLocale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+        val currentLocale =
+            LocalConfiguration.current.locales[0] ?: LocalLocale.current.platformLocale
         val countries by produceState(
             initialValue = CountryProvider.getCachedCountries(currentLocale).orEmpty(),
             key1 = currentLocale

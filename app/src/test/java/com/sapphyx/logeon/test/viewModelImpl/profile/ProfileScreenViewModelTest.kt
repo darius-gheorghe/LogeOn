@@ -750,4 +750,37 @@ class ProfileScreenViewModelTest {
         )
         assertEquals(5L, state.activeShort?.viewCount)
     }
+
+    @Test
+    fun `FollowingClick and FollowersClick navigate to FollowList with expected tab`() = runTest {
+        val viewModel = ProfileScreenViewModel(navigationManager, interactor)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        every { interactor.actionToResult(ProfileScreenAction.FollowingClick) } returns
+                flowOf(ProfileScreenResult.NavigateToFollowingList(uid = "uid-1"))
+        every { interactor.actionToResult(ProfileScreenAction.FollowersClick) } returns
+                flowOf(ProfileScreenResult.NavigateToFollowerList(uid = "uid-1"))
+
+        viewModel.processUiAction(ProfileScreenAction.FollowingClick)
+        testDispatcher.scheduler.advanceUntilIdle()
+        verify(exactly = 1) {
+            navigationManager.navigate(
+                com.sapphyx.logeon.navigation.ParameterizedDestination.FollowList(
+                    uid = "uid-1",
+                    initialTab = com.sapphyx.logeon.navigation.ParameterizedDestination.FollowList.TAB_FOLLOWING
+                )
+            )
+        }
+
+        viewModel.processUiAction(ProfileScreenAction.FollowersClick)
+        testDispatcher.scheduler.advanceUntilIdle()
+        verify(exactly = 1) {
+            navigationManager.navigate(
+                com.sapphyx.logeon.navigation.ParameterizedDestination.FollowList(
+                    uid = "uid-1",
+                    initialTab = com.sapphyx.logeon.navigation.ParameterizedDestination.FollowList.TAB_FOLLOWERS
+                )
+            )
+        }
+    }
 }

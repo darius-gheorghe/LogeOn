@@ -17,6 +17,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
@@ -53,6 +54,7 @@ class UserProfileScreenInteractor @Inject constructor(
             observeTargetShorts(),
             observeActiveShortComments(),
             observeTargetFollowStatus(),
+            observeTargetFollowerStatus(),
         )
     }
 
@@ -97,8 +99,16 @@ class UserProfileScreenInteractor @Inject constructor(
                 handleLoadMoreComments(action.shortId, action.afterCreatedAt)
 
             is UserProfileScreenAction.ToggleFollowClick -> handleToggleFollow()
+
             is UserProfileScreenAction.ShortViewed ->
                 handleShortViewed(action.shortVideo, action.watchedMs)
+
+            is UserProfileScreenAction.FollowingClick ->
+                flowOf(UserProfileScreenResult.NavigateToFollowingList(uid = targetUid))
+
+            is UserProfileScreenAction.FollowersClick ->
+                flowOf(UserProfileScreenResult.NavigateToFollowerList(uid = targetUid))
+
         }
 
     private fun observeTargetProfile(): Flow<UserProfileScreenResult> =
@@ -308,6 +318,21 @@ class UserProfileScreenInteractor @Inject constructor(
         val counted = videoRepository.recordShortView(uid, shortVideo, watchedMs)
         if (counted) {
             emit(UserProfileScreenResult.ShortViewRecorded(shortVideo.shortId))
+        }
+    }
+
+    private fun observeTargetFollowerStatus(): Flow<UserProfileScreenResult> {
+        val currentUid = authRepository.currentUser?.uid.orEmpty()
+        if (currentUid.isBlank() || currentUid == targetUid) {
+            return flowOf(UserProfileScreenResult.FollowerStatusUpdated(false))
+        }
+        return flow {
+            userRepository.ensureFollowerIdsLoaded(currentUid)
+            emitAll(
+                userRepository.followerUidsFlow.map { followerIds ->
+                    UserProfileScreenResult.FollowerStatusUpdated(targetUid in followerIds)
+                }
+            )
         }
     }
 
