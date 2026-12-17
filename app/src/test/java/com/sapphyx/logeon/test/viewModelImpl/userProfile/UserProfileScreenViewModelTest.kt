@@ -2,11 +2,13 @@ package com.sapphyx.logeon.test.viewModelImpl.userProfile
 
 import androidx.media3.datasource.cache.CacheDataSource
 import app.cash.turbine.test
+import com.sapphyx.logeon.data.model.CommentSortOption
 import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
 import com.sapphyx.logeon.data.repository.VideoRepository
 import com.sapphyx.logeon.navigation.NavigationManager
+import com.sapphyx.logeon.navigation.ParameterizedDestination
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileShortItem
 import com.sapphyx.logeon.viewModelImpl.userProfile.UserProfileScreenEffect
 import com.sapphyx.logeon.viewModelImpl.userProfile.UserProfileScreenInteractor
@@ -61,7 +63,7 @@ class UserProfileScreenViewModelTest {
     }
 
     @Test
-    fun `handleResult updates cache factory, profile loading, loaded with age, and error states`() =
+    fun `handleResult updates cache factory, currentUid, profile loading, loaded with age, and error states`() =
         runTest {
             val factory: CacheDataSource.Factory = mockk()
             val dobMillis = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
@@ -80,8 +82,14 @@ class UserProfileScreenViewModelTest {
             )
             assertSame(factory, withFactory.cacheDataSourceFactory)
 
+            val withUid = viewModel.handleResult(
+                withFactory,
+                UserProfileScreenResult.CurrentUserReady("viewer-1")
+            )
+            assertEquals("viewer-1", withUid.currentUid)
+
             val profileLoading = viewModel.handleResult(
-                withFactory.copy(loadError = "old"),
+                withUid.copy(loadError = "old"),
                 UserProfileScreenResult.ProfileLoading
             )
             assertTrue(profileLoading.isLoading)
@@ -170,7 +178,7 @@ class UserProfileScreenViewModelTest {
         }
 
     @Test
-    fun `handleResult updates likes and comments state transitions and emits snackbar on comment error`() =
+    fun `handleResult updates likes, comments sheet, sort options, and emits snackbar on comment error`() =
         runTest {
             val short1 = ShortVideo(shortId = "s1", likeCount = 0L, commentCount = 2L)
             val short2 = ShortVideo(shortId = "s2", likeCount = 4L, commentCount = 1L)
@@ -192,7 +200,7 @@ class UserProfileScreenViewModelTest {
             assertEquals(4L, likedState.userShorts[1].shortVideo.likeCount)
             assertEquals(1L, likedState.activeShort?.likeCount)
 
-            // Unlike short1 twice -> removes from likedShortIds and clamps count at 0L
+            // Unlike short1 -> removes from likedShortIds and clamps count at 0L
             val unlikedState = viewModel.handleResult(
                 likedState,
                 UserProfileScreenResult.LikeUpdated(
@@ -212,55 +220,57 @@ class UserProfileScreenViewModelTest {
             )
             assertTrue(sheetOpened.isCommentsSheetOpen)
             assertTrue(sheetOpened.isCommentsLoading)
+            assertEquals(2L, sheetOpened.commentsSheetBaseCount)
+            assertEquals(CommentSortOption.MOST_POPULAR, sheetOpened.commentSortOption)
             assertEquals(emptyList<ShortComment>(), sheetOpened.comments)
             assertEquals("", sheetOpened.commentInput)
 
-            // Receive comments
+            // Receive comments with likedCommentIds
             val comment = ShortComment(commentId = "c1", shortId = "s1", text = "Hello")
             val commentsLoaded = viewModel.handleResult(
                 sheetOpened,
-                UserProfileScreenResult.CommentsUpdated(listOf(comment))
+                UserProfileScreenResult.CommentsUpdated(
+                    comments = listOf(comment),
+                    likedCommentIds = setOf("c1")
+                )
             )
             assertFalse(commentsLoaded.isCommentsLoading)
             assertEquals(listOf(comment), commentsLoaded.comments)
-
-            // Type input & submit
+            assertEquals(setOf("c1"), commentsLoaded.likedCommentIds)
+            // Change sort option resets comments and starts loading
+            val sortChanged = viewModel.handleResult(
+                commentsLoaded,
+                UserProfileScreenResult.CommentSortOptionChanged(CommentSortOption.NEWEST)
+            )
+            assertEquals(CommentSortOption.NEWEST, sortChanged.commentSortOption)
+            assertTrue(sortChanged.isCommentsLoading)
+            assertTrue(sortChanged.comments.isEmpty())
+            // Type input & submit top-level comment
             val inputUpdated = viewModel.handleResult(
                 commentsLoaded,
                 UserProfileScreenResult.CommentInputUpdated("Nice video!")
             )
             assertEquals("Nice video!", inputUpdated.commentInput)
-
             val submitting = viewModel.handleResult(
                 inputUpdated,
                 UserProfileScreenResult.CommentSubmitting
             )
             assertTrue(submitting.isSubmittingComment)
-
+            val createdTop = ShortComment(
+                commentId = "c2",
+                shortId = "s1",
+                text = "Nice video!"
+            )
             val submitted = viewModel.handleResult(
                 submitting,
-                UserProfileScreenResult.CommentSubmitted("s1")
+                UserProfileScreenResult.CommentSubmitted("s1", createdTop)
             )
             assertFalse(submitted.isSubmittingComment)
             assertEquals("", submitted.commentInput)
-            // CommentSubmitted does not double-increment; live ShortsLoaded snapshot delivers 3L
-            assertEquals(2L, submitted.userShorts[0].shortVideo.commentCount)
+            assertEquals(3L, submitted.commentsSheetBaseCount)
+            assertEquals(3L, submitted.userShorts[0].shortVideo.commentCount)
             assertEquals(1L, submitted.userShorts[1].shortVideo.commentCount)
-            assertEquals(2L, submitted.activeShort?.commentCount)
-
-            val syncedFromSnapshot = viewModel.handleResult(
-                submitted,
-                UserProfileScreenResult.ShortsLoaded(
-                    items = listOf(
-                        ProfileShortItem(short1.copy(commentCount = 3L), "0:10"),
-                        ProfileShortItem(short2, "0:20")
-                    ),
-                    likedShortIds = emptySet()
-                )
-            )
-            assertEquals(3L, syncedFromSnapshot.userShorts[0].shortVideo.commentCount)
-            assertEquals(3L, syncedFromSnapshot.activeShort?.commentCount)
-
+            assertEquals(3L, submitted.activeShort?.commentCount)
             // Submit error emits ShowSnackbar effect
             viewModel.uiEffect.test {
                 val errored = viewModel.handleResult(
@@ -273,7 +283,6 @@ class UserProfileScreenViewModelTest {
                     awaitItem()
                 )
             }
-
             // Dismiss comments sheet
             val dismissed = viewModel.handleResult(
                 submitted,
@@ -282,7 +291,128 @@ class UserProfileScreenViewModelTest {
             assertFalse(dismissed.isCommentsSheetOpen)
             assertFalse(dismissed.isCommentsLoading)
             assertEquals(emptyList<ShortComment>(), dismissed.comments)
+            assertEquals(emptySet<String>(), dismissed.likedCommentIds)
             assertEquals("", dismissed.commentInput)
+        }
+
+    @Test
+    fun `handleResult manages comment likes, replies expansion, reply submission, and comment deletion`() =
+        runTest {
+            val short1 = ShortVideo(shortId = "s1", commentCount = 5L)
+            val parentComment = ShortComment(
+                commentId = "c1",
+                shortId = "s1",
+                likeCount = 2L,
+                replyCount = 1L
+            )
+            val replyComment = ShortComment(
+                commentId = "r1",
+                shortId = "s1",
+                parentCommentId = "c1",
+                likeCount = 0L
+            )
+            val initialState = UserProfileScreenState(
+                userShorts = listOf(ProfileShortItem(short1, "0:10")),
+                activeShort = short1,
+                commentsSheetBaseCount = 5L,
+                comments = listOf(parentComment)
+            )
+            // 1. Like top-level comment
+            val likedTop = viewModel.handleResult(
+                initialState,
+                UserProfileScreenResult.CommentLikeUpdated(
+                    commentId = "c1",
+                    parentCommentId = null,
+                    isLiked = true,
+                    deltaCount = 1L
+                )
+            )
+            assertEquals(setOf("c1"), likedTop.likedCommentIds)
+            assertEquals(3L, likedTop.comments.first().likeCount)
+            // 2. Load replies for c1
+            val loadingReplies = viewModel.handleResult(
+                likedTop,
+                UserProfileScreenResult.CommentRepliesLoading("c1")
+            )
+            assertTrue("c1" in loadingReplies.loadingRepliesParentIds)
+            val loadedReplies = viewModel.handleResult(
+                loadingReplies,
+                UserProfileScreenResult.CommentRepliesLoaded(
+                    parentCommentId = "c1",
+                    replies = listOf(replyComment),
+                    likedCommentIds = setOf("r1")
+                )
+            )
+            assertFalse("c1" in loadedReplies.loadingRepliesParentIds)
+            assertTrue("c1" in loadedReplies.expandedReplyParentIds)
+            assertEquals(listOf(replyComment), loadedReplies.repliesByParentId["c1"])
+            assertEquals(setOf("c1", "r1"), loadedReplies.likedCommentIds)
+            // 3. Like reply r1
+            val likedReply = viewModel.handleResult(
+                loadedReplies,
+                UserProfileScreenResult.CommentLikeUpdated(
+                    commentId = "r1",
+                    parentCommentId = "c1",
+                    isLiked = true,
+                    deltaCount = 1L
+                )
+            )
+            assertEquals(1L, likedReply.repliesByParentId["c1"]?.first()?.likeCount)
+            // 4. Reply to c1 and submit -> appends reply and keeps c1 expanded
+            val replyingState = viewModel.handleResult(
+                likedReply,
+                UserProfileScreenResult.ReplyingToCommentChanged(parentComment)
+            )
+            assertEquals(parentComment, replyingState.replyingToComment)
+            val newReply = ShortComment(
+                commentId = "r2",
+                shortId = "s1",
+                parentCommentId = "c1",
+                text = "New reply"
+            )
+            val afterReplySubmit = viewModel.handleResult(
+                replyingState,
+                UserProfileScreenResult.CommentSubmitted("s1", newReply)
+            )
+            assertNull(afterReplySubmit.replyingToComment)
+            assertEquals(2, afterReplySubmit.repliesByParentId["c1"]?.size)
+            assertTrue("c1" in afterReplySubmit.expandedReplyParentIds)
+            // 5. Delete confirmation, deleting, and deleted (reply deletion decrements parent replyCount & total count)
+            val confirmDialog = viewModel.handleResult(
+                afterReplySubmit,
+                UserProfileScreenResult.DeleteCommentConfirmationRequested(newReply)
+            )
+            assertEquals(newReply, confirmDialog.commentPendingDeletion)
+            val deleting = viewModel.handleResult(
+                confirmDialog,
+                UserProfileScreenResult.CommentDeleting("r2")
+            )
+            assertNull(deleting.commentPendingDeletion)
+            assertTrue("r2" in deleting.deletingCommentIds)
+            val afterReplyDelete = viewModel.handleResult(
+                deleting,
+                UserProfileScreenResult.CommentDeleted(
+                    shortId = "s1",
+                    comment = newReply,
+                    deletedCount = 1
+                )
+            )
+            assertFalse("r2" in afterReplyDelete.deletingCommentIds)
+            assertEquals(1, afterReplyDelete.repliesByParentId["c1"]?.size)
+            assertEquals(0L, afterReplyDelete.comments.first().replyCount)
+            assertEquals(5L, afterReplyDelete.activeShort?.commentCount)
+            // 6. Delete error emits ShowSnackbar and clears deletingCommentIds
+            viewModel.uiEffect.test {
+                val deleteErrored = viewModel.handleResult(
+                    afterReplyDelete.copy(deletingCommentIds = setOf("c1")),
+                    UserProfileScreenResult.CommentDeleteError("c1", "Cannot delete")
+                )
+                assertFalse("c1" in deleteErrored.deletingCommentIds)
+                assertEquals(
+                    UserProfileScreenEffect.ShowSnackbar("Cannot delete"),
+                    awaitItem()
+                )
+            }
         }
 
     @Test
@@ -300,7 +430,6 @@ class UserProfileScreenViewModelTest {
                 ShortComment(commentId = "c19", text = "Duplicate overlap", createdAt = 1_019L),
                 ShortComment(commentId = "c20", text = "Page 2 comment", createdAt = 2_000L)
             )
-
             // 1. Open sheet -> resets pagination flags
             val opened = viewModel.handleResult(
                 UserProfileScreenState(hasMoreComments = true, isLoadingMoreComments = true),
@@ -308,33 +437,33 @@ class UserProfileScreenViewModelTest {
             )
             assertFalse(opened.hasMoreComments)
             assertFalse(opened.isLoadingMoreComments)
-
             // 2. Initial full page -> sets hasMoreComments = true
             val afterPage1 =
                 viewModel.handleResult(opened, UserProfileScreenResult.CommentsUpdated(page1))
             assertEquals(page1.size, afterPage1.comments.size)
             assertTrue(afterPage1.hasMoreComments)
-
             // 3. Loading more -> sets isLoadingMoreComments = true
             val loadingMore =
                 viewModel.handleResult(afterPage1, UserProfileScreenResult.CommentsLoadingMore)
             assertTrue(loadingMore.isLoadingMoreComments)
-
             // 4. Page 2 loaded -> deduplicates overlapping commentId and updates hasMoreComments = false
             val afterPage2 = viewModel.handleResult(
                 loadingMore,
-                UserProfileScreenResult.CommentsPageLoaded(newComments = page2, hasMore = false)
+                UserProfileScreenResult.CommentsPageLoaded(
+                    newComments = page2,
+                    likedCommentIds = setOf("c20"),
+                    hasMore = false
+                )
             )
             assertFalse(afterPage2.isLoadingMoreComments)
             assertFalse(afterPage2.hasMoreComments)
             assertEquals(page1.size + 1, afterPage2.comments.size)
             assertEquals("c20", afterPage2.comments.last().commentId)
-
+            assertTrue("c20" in afterPage2.likedCommentIds)
             // 5. Subsequent live CommentsUpdated preserves already-paginated items
             val afterLiveUpdate =
                 viewModel.handleResult(afterPage2, UserProfileScreenResult.CommentsUpdated(page1))
             assertEquals(page1.size + 1, afterLiveUpdate.comments.size)
-
             // 6. Dismiss resets pagination state
             val dismissed =
                 viewModel.handleResult(
@@ -355,19 +484,16 @@ class UserProfileScreenViewModelTest {
                 followerCount = 5L
             )
             val initialState = UserProfileScreenState(profile = profile)
-
             val statusLoaded = viewModel.handleResult(
                 initialState,
                 UserProfileScreenResult.FollowStatusUpdated(isFollowing = false)
             )
             assertFalse(statusLoaded.isFollowing)
-
             val updating = viewModel.handleResult(
                 statusLoaded,
                 UserProfileScreenResult.FollowUpdating
             )
             assertTrue(updating.isFollowUpdating)
-
             val followed = viewModel.handleResult(
                 updating,
                 UserProfileScreenResult.FollowToggleCompleted(
@@ -378,7 +504,6 @@ class UserProfileScreenViewModelTest {
             assertFalse(followed.isFollowUpdating)
             assertTrue(followed.isFollowing)
             assertEquals(6L, followed.profile?.followerCount)
-
             // Unfollowing clamps followerCount at 0L if delta exceeds count
             val unfollowed = viewModel.handleResult(
                 followed,
@@ -389,7 +514,6 @@ class UserProfileScreenViewModelTest {
             )
             assertFalse(unfollowed.isFollowing)
             assertEquals(0L, unfollowed.profile?.followerCount)
-
             // FollowToggleError resets isFollowLoading and emits ShowSnackbar
             viewModel.uiEffect.test {
                 val errored = viewModel.handleResult(
@@ -404,7 +528,6 @@ class UserProfileScreenViewModelTest {
             }
         }
 
-
     @Test
     fun `handleResult ShortViewRecorded increments viewCount on matching short and activeShort`() =
         runTest {
@@ -417,12 +540,10 @@ class UserProfileScreenViewModelTest {
                 ),
                 activeShort = short1
             )
-
             val updated = viewModel.handleResult(
                 initialState,
                 UserProfileScreenResult.ShortViewRecorded("s1")
             )
-
             assertEquals(13L, updated.userShorts[0].shortVideo.viewCount)
             assertEquals(3L, updated.userShorts[1].shortVideo.viewCount)
             assertEquals(13L, updated.activeShort?.viewCount)
@@ -436,7 +557,6 @@ class UserProfileScreenViewModelTest {
                 UserProfileScreenResult.FollowerStatusUpdated(isFollower = true)
             )
             assertTrue(followerUpdated.isFollower)
-
             val afterFollowingNav = viewModel.handleResult(
                 followerUpdated,
                 UserProfileScreenResult.NavigateToFollowingList(uid = "uid-2")
@@ -444,13 +564,12 @@ class UserProfileScreenViewModelTest {
             assertEquals(followerUpdated, afterFollowingNav)
             verify(exactly = 1) {
                 navigationManager.navigate(
-                    com.sapphyx.logeon.navigation.ParameterizedDestination.FollowList(
+                    ParameterizedDestination.FollowList(
                         uid = "uid-2",
-                        initialTab = com.sapphyx.logeon.navigation.ParameterizedDestination.FollowList.TAB_FOLLOWING
+                        initialTab = ParameterizedDestination.FollowList.TAB_FOLLOWING
                     )
                 )
             }
-
             val afterFollowersNav = viewModel.handleResult(
                 followerUpdated,
                 UserProfileScreenResult.NavigateToFollowerList(uid = "uid-2")
@@ -458,9 +577,9 @@ class UserProfileScreenViewModelTest {
             assertEquals(followerUpdated, afterFollowersNav)
             verify(exactly = 1) {
                 navigationManager.navigate(
-                    com.sapphyx.logeon.navigation.ParameterizedDestination.FollowList(
+                    ParameterizedDestination.FollowList(
                         uid = "uid-2",
-                        initialTab = com.sapphyx.logeon.navigation.ParameterizedDestination.FollowList.TAB_FOLLOWERS
+                        initialTab = ParameterizedDestination.FollowList.TAB_FOLLOWERS
                     )
                 )
             }

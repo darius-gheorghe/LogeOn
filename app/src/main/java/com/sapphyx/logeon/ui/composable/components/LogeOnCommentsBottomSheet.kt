@@ -2,6 +2,7 @@ package com.sapphyx.logeon.ui.composable.components
 
 import android.content.Context
 import android.view.inputmethod.InputMethodManager
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -24,8 +26,14 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,16 +53,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.sapphyx.logeon.R
+import com.sapphyx.logeon.data.model.CommentSortOption
 import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.repository.VideoRepository
@@ -77,16 +94,63 @@ fun LogeOnCommentsBottomSheet(
     isLoadingMore: Boolean = false,
     onLoadMore: () -> Unit = {},
     onAuthorClick: ((String) -> Unit)? = null,
+    currentUserUid: String = "",
+    sortOption: CommentSortOption = CommentSortOption.MOST_POPULAR,
+    onSortOptionChanged: (CommentSortOption) -> Unit = {},
+    likedCommentIds: Set<String> = emptySet(),
+    onToggleCommentLike: (ShortComment, Boolean) -> Unit = { _, _ -> },
+    repliesByParentId: Map<String, List<ShortComment>> = emptyMap(),
+    expandedReplyParentIds: Set<String> = emptySet(),
+    loadingRepliesParentIds: Set<String> = emptySet(),
+    onToggleRepliesExpanded: (String, Boolean) -> Unit = { _, _ -> },
+    replyingToComment: ShortComment? = null,
+    onReplyClick: (ShortComment) -> Unit = {},
+    onCancelReply: () -> Unit = {},
+    deletingCommentIds: Set<String> = emptySet(),
+    commentPendingDeletion: ShortComment? = null,
+    onRequestDeleteComment: (ShortComment) -> Unit = {},
+    onDismissDeleteDialog: () -> Unit = {},
+    onConfirmDeleteComment: (ShortComment) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
     var draftText by remember(shortVideo.shortId) { mutableStateOf(commentInput) }
+    val inputFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(commentInput) {
         if (commentInput.isEmpty() && draftText.isNotEmpty()) {
             draftText = EMPTY_STRING
         }
+    }
+
+    LaunchedEffect(replyingToComment?.commentId) {
+        if (replyingToComment != null) {
+            runCatching { inputFocusRequester.requestFocus() }
+        }
+    }
+
+    if (commentPendingDeletion != null) {
+        AlertDialog(
+            onDismissRequest = onDismissDeleteDialog,
+            title = { Text(stringResource(R.string.pulse_comment_delete_dialog_title)) },
+            text = { Text(stringResource(R.string.pulse_comment_delete_dialog_message)) },
+            confirmButton = {
+                TextButton(
+                    onClick = { onConfirmDeleteComment(commentPendingDeletion) }
+                ) {
+                    Text(
+                        text = stringResource(R.string.pulse_comment_delete_confirm),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissDeleteDialog) {
+                    Text(stringResource(R.string.pulse_comment_delete_cancel))
+                }
+            }
+        )
     }
 
     ModalBottomSheet(
@@ -124,13 +188,39 @@ fun LogeOnCommentsBottomSheet(
                 textAlign = TextAlign.Center,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 12.dp)
+                    .padding(bottom = 8.dp)
             )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = sortOption == CommentSortOption.MOST_POPULAR,
+                    onClick = {
+                        if (sortOption != CommentSortOption.MOST_POPULAR) {
+                            onSortOptionChanged(CommentSortOption.MOST_POPULAR)
+                        }
+                    },
+                    label = { Text(stringResource(R.string.pulse_comments_sort_top)) }
+                )
+                FilterChip(
+                    selected = sortOption == CommentSortOption.NEWEST,
+                    onClick = {
+                        if (sortOption != CommentSortOption.NEWEST) {
+                            onSortOptionChanged(CommentSortOption.NEWEST)
+                        }
+                    },
+                    label = { Text(stringResource(R.string.pulse_comments_sort_newest)) }
+                )
+            }
             HorizontalDivider()
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(260.dp)
+                    .height(320.dp)
             ) {
                 when {
                     isLoading && comments.isEmpty() -> {
@@ -158,7 +248,6 @@ fun LogeOnCommentsBottomSheet(
                                         lastVisibleIndex >= totalItems - LOAD_MORE_THRESHOLD_ITEMS
                             }
                         }
-
                         LaunchedEffect(
                             shouldLoadMore,
                             hasMoreComments,
@@ -169,7 +258,6 @@ fun LogeOnCommentsBottomSheet(
                                 onLoadMore()
                             }
                         }
-
                         LazyColumn(
                             state = listState,
                             contentPadding = PaddingValues(16.dp),
@@ -177,47 +265,94 @@ fun LogeOnCommentsBottomSheet(
                             modifier = Modifier.fillMaxSize()
                         ) {
                             items(comments, key = { it.commentId }) { comment ->
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.Top,
-                                    modifier = Modifier.fillMaxWidth()
+                                val isExpanded = comment.commentId in expandedReplyParentIds
+                                val isLoadingReplies = comment.commentId in loadingRepliesParentIds
+                                val replies = repliesByParentId[comment.commentId].orEmpty()
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    LogeOnUserAvatar(
-                                        photoModel = comment.authorPhotoUrl,
-                                        username = comment.authorUsername,
-                                        displayName = comment.authorDisplayName,
-                                        size = 34.dp,
-                                        initialStyle = MaterialTheme.typography.labelLarge,
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .then(
-                                                if (onAuthorClick != null) {
-                                                    Modifier.clickable { onAuthorClick(comment.authorUid) }
-                                                } else {
-                                                    Modifier
-                                                }
+                                    CommentItemRow(
+                                        comment = comment,
+                                        isReply = false,
+                                        isLiked = comment.commentId in likedCommentIds,
+                                        isAuthor = currentUserUid.isNotBlank() && comment.authorUid == currentUserUid,
+                                        isDeleting = comment.commentId in deletingCommentIds,
+                                        onAuthorClick = onAuthorClick,
+                                        onLikeClick = {
+                                            onToggleCommentLike(
+                                                comment,
+                                                comment.commentId in likedCommentIds
                                             )
+                                        },
+                                        onReplyClick = { onReplyClick(comment) },
+                                        onDeleteClick = { onRequestDeleteComment(comment) }
                                     )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = stringResource(
-                                                R.string.username_handle,
-                                                comment.authorUsername
-                                            ),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = if (onAuthorClick != null) {
-                                                Modifier.clickable { onAuthorClick(comment.authorUid) }
-                                            } else {
-                                                Modifier
+                                    if (comment.replyCount > 0L || replies.isNotEmpty()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .padding(start = 44.dp)
+                                                .clickable(enabled = !isLoadingReplies) {
+                                                    onToggleRepliesExpanded(
+                                                        comment.commentId,
+                                                        isExpanded
+                                                    )
+                                                },
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            val displayReplyCount = maxOf(
+                                                comment.replyCount,
+                                                replies.size.toLong()
+                                            ).toInt()
+                                            Text(
+                                                text = if (isExpanded) {
+                                                    stringResource(R.string.pulse_comment_hide_replies)
+                                                } else {
+                                                    pluralStringResource(
+                                                        R.plurals.pulse_comment_view_replies,
+                                                        displayReplyCount,
+                                                        displayReplyCount
+                                                    )
+                                                },
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                            if (isLoadingReplies) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(12.dp),
+                                                    strokeWidth = 1.5.dp
+                                                )
                                             }
-                                        )
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            text = comment.text,
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
+                                        }
+                                    }
+                                    if (isExpanded && replies.isNotEmpty()) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 44.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            replies.forEach { reply ->
+                                                CommentItemRow(
+                                                    comment = reply,
+                                                    isReply = true,
+                                                    isLiked = reply.commentId in likedCommentIds,
+                                                    isAuthor = currentUserUid.isNotBlank() && reply.authorUid == currentUserUid,
+                                                    isDeleting = reply.commentId in deletingCommentIds,
+                                                    onAuthorClick = onAuthorClick,
+                                                    onLikeClick = {
+                                                        onToggleCommentLike(
+                                                            reply,
+                                                            reply.commentId in likedCommentIds
+                                                        )
+                                                    },
+                                                    onReplyClick = { onReplyClick(reply) },
+                                                    onDeleteClick = { onRequestDeleteComment(reply) }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -241,6 +376,33 @@ fun LogeOnCommentsBottomSheet(
                 }
             }
             HorizontalDivider()
+            if (replyingToComment != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.pulse_comment_replying_to,
+                            replyingToComment.authorUsername
+                        ),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = stringResource(R.string.pulse_comment_cancel_reply_cd),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clickable(onClick = onCancelReply)
+                    )
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -255,12 +417,25 @@ fun LogeOnCommentsBottomSheet(
                         draftText = capped
                         onInputChanged(capped)
                     },
-                    placeholder = { Text(stringResource(R.string.pulse_comment_input_placeholder)) },
+                    placeholder = {
+                        Text(
+                            if (replyingToComment != null) {
+                                stringResource(
+                                    R.string.pulse_comment_reply_placeholder,
+                                    replyingToComment.authorUsername
+                                )
+                            } else {
+                                stringResource(R.string.pulse_comment_input_placeholder)
+                            }
+                        )
+                    },
                     singleLine = true,
                     shape = RoundedCornerShape(24.dp),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { submitAndHideKeyboard() }),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(inputFocusRequester)
                 )
                 IconButton(
                     onClick = submitAndHideKeyboard,
@@ -278,6 +453,148 @@ fun LogeOnCommentsBottomSheet(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommentItemRow(
+    comment: ShortComment,
+    isReply: Boolean,
+    isLiked: Boolean,
+    isAuthor: Boolean,
+    isDeleting: Boolean,
+    onAuthorClick: ((String) -> Unit)?,
+    onLikeClick: () -> Unit,
+    onReplyClick: () -> Unit,
+    onDeleteClick: () -> Unit
+) {
+    val avatarSize = if (isReply) 26.dp else 34.dp
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        LogeOnUserAvatar(
+            photoModel = comment.authorPhotoUrl,
+            username = comment.authorUsername,
+            displayName = comment.authorDisplayName,
+            size = avatarSize,
+            initialStyle = MaterialTheme.typography.labelMedium,
+            modifier = Modifier
+                .clip(CircleShape)
+                .then(
+                    if (onAuthorClick != null) {
+                        Modifier.clickable { onAuthorClick(comment.authorUid) }
+                    } else {
+                        Modifier
+                    }
+                )
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(
+                    R.string.username_handle,
+                    comment.authorUsername
+                ),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = if (onAuthorClick != null) {
+                    Modifier.clickable { onAuthorClick(comment.authorUid) }
+                } else {
+                    Modifier
+                }
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            val replyTarget = comment.replyToUsername
+            if (isReply && !replyTarget.isNullOrBlank()) {
+                val primaryColor = MaterialTheme.colorScheme.primary
+                val mentionPrefix =
+                    stringResource(R.string.pulse_comment_reply_mention, replyTarget)
+                val annotatedText = buildAnnotatedString {
+                    withStyle(
+                        SpanStyle(
+                            color = primaryColor,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    ) {
+                        append(mentionPrefix)
+                    }
+                    append(comment.text)
+                }
+                Text(
+                    text = annotatedText,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            } else {
+                Text(
+                    text = comment.text,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.pulse_comment_reply_action),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.clickable(onClick = onReplyClick)
+                )
+                if (isAuthor) {
+                    if (isDeleting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(12.dp),
+                            strokeWidth = 1.5.dp
+                        )
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.clickable(onClick = onDeleteClick)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Delete,
+                                contentDescription = stringResource(R.string.pulse_comment_delete_cd),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.pulse_comment_delete_action),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .width(36.dp)
+                .clickable(onClick = onLikeClick)
+                .padding(top = 2.dp)
+        ) {
+            Icon(
+                imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                contentDescription = stringResource(
+                    if (isLiked) R.string.pulse_comment_unlike_cd else R.string.pulse_comment_like_cd
+                ),
+                tint = if (isLiked) Color(0xFFFF3B5C) else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+            if (comment.likeCount > 0L) {
+                Text(
+                    text = formatCompactCount(comment.likeCount),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }

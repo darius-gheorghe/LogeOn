@@ -3,6 +3,7 @@ package com.sapphyx.logeon.viewModelImpl.userProfile
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.cache.CacheDataSource
+import com.sapphyx.logeon.data.model.CommentSortOption
 import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
@@ -31,6 +32,9 @@ class UserProfileScreenViewModel @Inject constructor(
         return when (result) {
             is UserProfileScreenResult.CacheFactoryReady ->
                 previousState.copy(cacheDataSourceFactory = result.factory)
+
+            is UserProfileScreenResult.CurrentUserReady ->
+                previousState.copy(currentUid = result.uid)
 
             is UserProfileScreenResult.ProfileLoading ->
                 previousState.copy(isLoading = true, loadError = null)
@@ -73,10 +77,18 @@ class UserProfileScreenViewModel @Inject constructor(
                 previousState.copy(
                     activeShort = result.shortVideo,
                     isCommentsSheetOpen = false,
+                    commentSortOption = CommentSortOption.MOST_POPULAR,
                     comments = emptyList(),
+                    likedCommentIds = emptySet(),
+                    repliesByParentId = emptyMap(),
+                    expandedReplyParentIds = emptySet(),
+                    loadingRepliesParentIds = emptySet(),
+                    replyingToComment = null,
+                    deletingCommentIds = emptySet(),
+                    commentPendingDeletion = null,
                     hasMoreComments = false,
                     isLoadingMoreComments = false,
-                    commentInput = "",
+                    commentInput = INPUT_COMMENT_EMPTY_STRING,
                     isSubmittingComment = false
                 )
 
@@ -85,9 +97,16 @@ class UserProfileScreenViewModel @Inject constructor(
                     activeShort = null,
                     isCommentsSheetOpen = false,
                     comments = emptyList(),
+                    likedCommentIds = emptySet(),
+                    repliesByParentId = emptyMap(),
+                    expandedReplyParentIds = emptySet(),
+                    loadingRepliesParentIds = emptySet(),
+                    replyingToComment = null,
+                    deletingCommentIds = emptySet(),
+                    commentPendingDeletion = null,
                     hasMoreComments = false,
                     isLoadingMoreComments = false,
-                    commentInput = "",
+                    commentInput = INPUT_COMMENT_EMPTY_STRING,
                     isSubmittingComment = false
                 )
 
@@ -128,30 +147,71 @@ class UserProfileScreenViewModel @Inject constructor(
             is UserProfileScreenResult.CommentsSheetOpened ->
                 previousState.copy(
                     isCommentsSheetOpen = true,
+                    commentsSheetBaseCount = result.shortVideo.commentCount,
+                    commentSortOption = result.sortOption,
                     comments = emptyList(),
+                    likedCommentIds = emptySet(),
+                    repliesByParentId = emptyMap(),
+                    expandedReplyParentIds = emptySet(),
+                    loadingRepliesParentIds = emptySet(),
+                    replyingToComment = null,
+                    deletingCommentIds = emptySet(),
+                    commentPendingDeletion = null,
                     isCommentsLoading = true,
                     hasMoreComments = false,
                     isLoadingMoreComments = false,
-                    commentInput = ""
+                    commentInput = INPUT_COMMENT_EMPTY_STRING,
+                    isSubmittingComment = false
                 )
 
             is UserProfileScreenResult.CommentsSheetDismissed ->
                 previousState.copy(
                     isCommentsSheetOpen = false,
                     comments = emptyList(),
+                    likedCommentIds = emptySet(),
+                    repliesByParentId = emptyMap(),
+                    expandedReplyParentIds = emptySet(),
+                    loadingRepliesParentIds = emptySet(),
+                    replyingToComment = null,
+                    deletingCommentIds = emptySet(),
+                    commentPendingDeletion = null,
                     isCommentsLoading = false,
                     hasMoreComments = false,
                     isLoadingMoreComments = false,
-                    commentInput = "",
+                    commentInput = INPUT_COMMENT_EMPTY_STRING,
                     isSubmittingComment = false
                 )
 
+            is UserProfileScreenResult.CommentSortOptionChanged ->
+                previousState.copy(
+                    commentSortOption = result.sortOption,
+                    comments = emptyList(),
+                    isCommentsLoading = true,
+                    hasMoreComments = false,
+                    isLoadingMoreComments = false
+                )
+
             is UserProfileScreenResult.CommentsUpdated -> {
+                val activeId = previousState.activeShort?.shortId
                 val mergedComments = if (previousState.comments.size > result.comments.size) {
                     (result.comments + previousState.comments).distinctBy { it.commentId }
                 } else {
                     result.comments
                 }
+                val liveCount = mergedComments.size.toLong()
+                val targetCount = maxOf(previousState.commentsSheetBaseCount, liveCount)
+                val updatedItems = if (activeId != null) {
+                    previousState.userShorts.map { item ->
+                        if (item.shortVideo.shortId == activeId) {
+                            item.copy(shortVideo = item.shortVideo.copy(commentCount = targetCount))
+                        } else {
+                            item
+                        }
+                    }
+                } else {
+                    previousState.userShorts
+                }
+                val updatedActive = previousState.activeShort?.copy(commentCount = targetCount)
                 val hasMore = if (previousState.comments.isEmpty()) {
                     result.comments.size >= VideoRepository.COMMENTS_PAGE_SIZE
                 } else {
@@ -159,8 +219,11 @@ class UserProfileScreenViewModel @Inject constructor(
                 }
                 previousState.copy(
                     comments = mergedComments,
+                    likedCommentIds = previousState.likedCommentIds + result.likedCommentIds,
                     isCommentsLoading = false,
-                    hasMoreComments = hasMore
+                    hasMoreComments = hasMore,
+                    userShorts = updatedItems,
+                    activeShort = updatedActive
                 )
             }
 
@@ -170,24 +233,206 @@ class UserProfileScreenViewModel @Inject constructor(
             is UserProfileScreenResult.CommentsPageLoaded ->
                 previousState.copy(
                     comments = (previousState.comments + result.newComments).distinctBy { it.commentId },
+                    likedCommentIds = previousState.likedCommentIds + result.likedCommentIds,
                     isLoadingMoreComments = false,
                     hasMoreComments = result.hasMore
                 )
 
             is UserProfileScreenResult.CommentInputUpdated ->
-                previousState.copy(commentInput = result.text)
+                previousState.copy(
+                    commentInput = result.text.take(VideoRepository.MAX_COMMENT_LENGTH)
+                )
+
+            is UserProfileScreenResult.ReplyingToCommentChanged ->
+                previousState.copy(replyingToComment = result.comment)
 
             is UserProfileScreenResult.CommentSubmitting ->
                 previousState.copy(isSubmittingComment = true)
 
-            is UserProfileScreenResult.CommentSubmitted -> previousState.copy(
-                commentInput = INPUT_COMMENT_EMPTY_STRING,
-                isSubmittingComment = false
-            )
+            is UserProfileScreenResult.CommentSubmitted -> {
+                val newBase = previousState.commentsSheetBaseCount + 1L
+                val liveCount = previousState.comments.size.toLong()
+                val targetCount = maxOf(newBase, liveCount)
+                val updatedItems = previousState.userShorts.map { item ->
+                    if (item.shortVideo.shortId == result.shortId) {
+                        item.copy(shortVideo = item.shortVideo.copy(commentCount = targetCount))
+                    } else {
+                        item
+                    }
+                }
+                val updatedActive = previousState.activeShort?.let { active ->
+                    if (active.shortId == result.shortId) {
+                        active.copy(commentCount = targetCount)
+                    } else {
+                        active
+                    }
+                }
+                val parentId = result.createdComment.parentCommentId
+                val updatedRepliesMap = if (parentId != null) {
+                    val existing = previousState.repliesByParentId[parentId].orEmpty()
+                    previousState.repliesByParentId + (
+                            parentId to (existing + result.createdComment).distinctBy { it.commentId }
+                            )
+                } else {
+                    previousState.repliesByParentId
+                }
+                val updatedExpandedParents = if (parentId != null) {
+                    previousState.expandedReplyParentIds + parentId
+                } else {
+                    previousState.expandedReplyParentIds
+                }
+                previousState.copy(
+                    commentInput = INPUT_COMMENT_EMPTY_STRING,
+                    replyingToComment = null,
+                    isSubmittingComment = false,
+                    commentsSheetBaseCount = newBase,
+                    repliesByParentId = updatedRepliesMap,
+                    expandedReplyParentIds = updatedExpandedParents,
+                    userShorts = updatedItems,
+                    activeShort = updatedActive
+                )
+            }
 
             is UserProfileScreenResult.CommentSubmitError -> {
                 emitEffect(UserProfileScreenEffect.ShowSnackbar(result.message))
                 previousState.copy(isSubmittingComment = false)
+            }
+
+            is UserProfileScreenResult.CommentLikeUpdated -> {
+                val updatedLikedCommentIds = if (result.isLiked) {
+                    previousState.likedCommentIds + result.commentId
+                } else {
+                    previousState.likedCommentIds - result.commentId
+                }
+                val parentId = result.parentCommentId
+                val updatedTopComments = if (parentId == null) {
+                    previousState.comments.map { item ->
+                        if (item.commentId == result.commentId) {
+                            item.copy(
+                                likeCount = (item.likeCount + result.deltaCount).coerceAtLeast(
+                                    0L
+                                )
+                            )
+                        } else {
+                            item
+                        }
+                    }
+                } else {
+                    previousState.comments
+                }
+                val updatedRepliesMap = if (parentId != null) {
+                    val currentReplies = previousState.repliesByParentId[parentId].orEmpty()
+                    val nextReplies = currentReplies.map { reply ->
+                        if (reply.commentId == result.commentId) {
+                            reply.copy(
+                                likeCount = (reply.likeCount + result.deltaCount).coerceAtLeast(
+                                    0L
+                                )
+                            )
+                        } else {
+                            reply
+                        }
+                    }
+                    previousState.repliesByParentId + (parentId to nextReplies)
+                } else {
+                    previousState.repliesByParentId
+                }
+                previousState.copy(
+                    likedCommentIds = updatedLikedCommentIds,
+                    comments = updatedTopComments,
+                    repliesByParentId = updatedRepliesMap
+                )
+            }
+
+            is UserProfileScreenResult.CommentRepliesLoading ->
+                previousState.copy(
+                    loadingRepliesParentIds = previousState.loadingRepliesParentIds + result.parentCommentId
+                )
+
+            is UserProfileScreenResult.CommentRepliesLoaded ->
+                previousState.copy(
+                    loadingRepliesParentIds = previousState.loadingRepliesParentIds - result.parentCommentId,
+                    expandedReplyParentIds = previousState.expandedReplyParentIds + result.parentCommentId,
+                    repliesByParentId = previousState.repliesByParentId + (result.parentCommentId to result.replies),
+                    likedCommentIds = previousState.likedCommentIds + result.likedCommentIds
+                )
+
+            is UserProfileScreenResult.CommentRepliesVisibilityChanged -> {
+                val updatedExpanded = if (result.isExpanded) {
+                    previousState.expandedReplyParentIds + result.parentCommentId
+                } else {
+                    previousState.expandedReplyParentIds - result.parentCommentId
+                }
+                previousState.copy(
+                    loadingRepliesParentIds = previousState.loadingRepliesParentIds - result.parentCommentId,
+                    expandedReplyParentIds = updatedExpanded
+                )
+            }
+
+            is UserProfileScreenResult.DeleteCommentConfirmationRequested ->
+                previousState.copy(commentPendingDeletion = result.comment)
+
+            is UserProfileScreenResult.CommentDeleting ->
+                previousState.copy(
+                    commentPendingDeletion = null,
+                    deletingCommentIds = previousState.deletingCommentIds + result.commentId
+                )
+
+            is UserProfileScreenResult.CommentDeleted -> {
+                val deletedComment = result.comment
+                val parentId = deletedComment.parentCommentId
+                val decrement = result.deletedCount.toLong().coerceAtLeast(1L)
+                val newBase = (previousState.commentsSheetBaseCount - decrement).coerceAtLeast(0L)
+                val updatedTopComments = if (parentId == null) {
+                    previousState.comments.filterNot { it.commentId == deletedComment.commentId }
+                } else {
+                    previousState.comments.map { item ->
+                        if (item.commentId == parentId) {
+                            item.copy(replyCount = (item.replyCount - 1L).coerceAtLeast(0L))
+                        } else {
+                            item
+                        }
+                    }
+                }
+                val updatedRepliesMap = if (parentId == null) {
+                    previousState.repliesByParentId - deletedComment.commentId
+                } else {
+                    val remainingReplies = previousState.repliesByParentId[parentId]
+                        .orEmpty()
+                        .filterNot { it.commentId == deletedComment.commentId }
+                    previousState.repliesByParentId + (parentId to remainingReplies)
+                }
+                val targetCount = maxOf(newBase, updatedTopComments.size.toLong())
+                val updatedItems = previousState.userShorts.map { item ->
+                    if (item.shortVideo.shortId == result.shortId) {
+                        item.copy(shortVideo = item.shortVideo.copy(commentCount = targetCount))
+                    } else {
+                        item
+                    }
+                }
+                val updatedActive = previousState.activeShort?.let { active ->
+                    if (active.shortId == result.shortId) {
+                        active.copy(commentCount = targetCount)
+                    } else {
+                        active
+                    }
+                }
+                previousState.copy(
+                    deletingCommentIds = previousState.deletingCommentIds - deletedComment.commentId,
+                    commentsSheetBaseCount = newBase,
+                    comments = updatedTopComments,
+                    repliesByParentId = updatedRepliesMap,
+                    likedCommentIds = previousState.likedCommentIds - deletedComment.commentId,
+                    userShorts = updatedItems,
+                    activeShort = updatedActive
+                )
+            }
+
+            is UserProfileScreenResult.CommentDeleteError -> {
+                emitEffect(UserProfileScreenEffect.ShowSnackbar(result.message))
+                previousState.copy(
+                    deletingCommentIds = previousState.deletingCommentIds - result.commentId
+                )
             }
 
             is UserProfileScreenResult.NavigateBack -> {
@@ -281,12 +526,22 @@ data class UserProfileScreenState(
     val shortsLoadError: String? = null,
     val activeShort: ShortVideo? = null,
     val isCommentsSheetOpen: Boolean = false,
+    val commentSortOption: CommentSortOption = CommentSortOption.MOST_POPULAR,
     val comments: List<ShortComment> = emptyList(),
+    val likedCommentIds: Set<String> = emptySet(),
+    val repliesByParentId: Map<String, List<ShortComment>> = emptyMap(),
+    val expandedReplyParentIds: Set<String> = emptySet(),
+    val loadingRepliesParentIds: Set<String> = emptySet(),
+    val replyingToComment: ShortComment? = null,
+    val deletingCommentIds: Set<String> = emptySet(),
+    val commentPendingDeletion: ShortComment? = null,
     val isCommentsLoading: Boolean = false,
     val hasMoreComments: Boolean = false,
     val isLoadingMoreComments: Boolean = false,
     val commentInput: String = "",
     val isSubmittingComment: Boolean = false,
+    val commentsSheetBaseCount: Long = 0L,
+    val currentUid: String = "",
     val cacheDataSourceFactory: CacheDataSource.Factory? = null,
     val isFollowing: Boolean = false,
     val isFollowUpdating: Boolean = false,
@@ -302,14 +557,42 @@ sealed interface UserProfileScreenAction {
 
     data class OpenCommentsClick(val shortVideo: ShortVideo) : UserProfileScreenAction
     data object DismissCommentsClick : UserProfileScreenAction
+    data class ChangeCommentSortOption(val sortOption: CommentSortOption) : UserProfileScreenAction
+    data class LoadMoreComments(
+        val shortId: String,
+        val sortOption: CommentSortOption,
+        val lastComment: ShortComment
+    ) : UserProfileScreenAction
+
     data class CommentInputChanged(val text: String) : UserProfileScreenAction
-    data class SubmitCommentClick(val shortVideo: ShortVideo, val text: String) :
-        UserProfileScreenAction
+    data class ReplyToCommentClick(val comment: ShortComment) : UserProfileScreenAction
+    data object CancelReplyClick : UserProfileScreenAction
+    data class SubmitCommentClick(
+        val shortVideo: ShortVideo,
+        val text: String,
+        val replyingToComment: ShortComment? = null
+    ) : UserProfileScreenAction
+
+    data class ToggleCommentLikeClick(
+        val shortId: String,
+        val comment: ShortComment,
+        val currentlyLiked: Boolean
+    ) : UserProfileScreenAction
+
+    data class ToggleRepliesExpandedClick(
+        val shortId: String,
+        val parentCommentId: String,
+        val currentlyExpanded: Boolean
+    ) : UserProfileScreenAction
+
+    data class RequestDeleteCommentClick(val comment: ShortComment) : UserProfileScreenAction
+    data object DismissDeleteCommentDialog : UserProfileScreenAction
+    data class ConfirmDeleteCommentClick(
+        val shortId: String,
+        val comment: ShortComment
+    ) : UserProfileScreenAction
 
     data class RecordWatchProgress(val shortVideo: ShortVideo, val watchedMs: Long) :
-        UserProfileScreenAction
-
-    data class LoadMoreComments(val shortId: String, val afterCreatedAt: Long) :
         UserProfileScreenAction
 
     data object ToggleFollowClick : UserProfileScreenAction
@@ -327,6 +610,7 @@ sealed interface UserProfileScreenEffect {
 @OptIn(UnstableApi::class)
 sealed interface UserProfileScreenResult {
     data class CacheFactoryReady(val factory: CacheDataSource.Factory) : UserProfileScreenResult
+    data class CurrentUserReady(val uid: String) : UserProfileScreenResult
     data object ProfileLoading : UserProfileScreenResult
     data class ProfileLoaded(val profile: UserProfile) : UserProfileScreenResult
     data class ProfileError(val message: String) : UserProfileScreenResult
@@ -345,16 +629,65 @@ sealed interface UserProfileScreenResult {
         val deltaCount: Long
     ) : UserProfileScreenResult
 
-    data class CommentsSheetOpened(val shortVideo: ShortVideo) : UserProfileScreenResult
+    data class CommentsSheetOpened(
+        val shortVideo: ShortVideo,
+        val sortOption: CommentSortOption = CommentSortOption.MOST_POPULAR
+    ) : UserProfileScreenResult
+
     data object CommentsSheetDismissed : UserProfileScreenResult
-    data class CommentsUpdated(val comments: List<ShortComment>) : UserProfileScreenResult
+    data class CommentSortOptionChanged(val sortOption: CommentSortOption) : UserProfileScreenResult
+    data class CommentsUpdated(
+        val comments: List<ShortComment>,
+        val likedCommentIds: Set<String> = emptySet()
+    ) : UserProfileScreenResult
+
     data class CommentInputUpdated(val text: String) : UserProfileScreenResult
+    data class ReplyingToCommentChanged(val comment: ShortComment?) : UserProfileScreenResult
     data object CommentSubmitting : UserProfileScreenResult
-    data class CommentSubmitted(val shortId: String) : UserProfileScreenResult
+    data class CommentSubmitted(
+        val shortId: String,
+        val createdComment: ShortComment
+    ) : UserProfileScreenResult
+
     data class CommentSubmitError(val message: String) : UserProfileScreenResult
+    data class CommentLikeUpdated(
+        val commentId: String,
+        val parentCommentId: String?,
+        val isLiked: Boolean,
+        val deltaCount: Long
+    ) : UserProfileScreenResult
+
+    data class CommentRepliesLoading(val parentCommentId: String) : UserProfileScreenResult
+    data class CommentRepliesLoaded(
+        val parentCommentId: String,
+        val replies: List<ShortComment>,
+        val likedCommentIds: Set<String>
+    ) : UserProfileScreenResult
+
+    data class CommentRepliesVisibilityChanged(
+        val parentCommentId: String,
+        val isExpanded: Boolean
+    ) : UserProfileScreenResult
+
+    data class DeleteCommentConfirmationRequested(val comment: ShortComment?) :
+        UserProfileScreenResult
+
+    data class CommentDeleting(val commentId: String) : UserProfileScreenResult
+    data class CommentDeleted(
+        val shortId: String,
+        val comment: ShortComment,
+        val deletedCount: Int
+    ) : UserProfileScreenResult
+
+    data class CommentDeleteError(
+        val commentId: String,
+        val message: String
+    ) : UserProfileScreenResult
+
     data object CommentsLoadingMore : UserProfileScreenResult
     data class CommentsPageLoaded(
         val newComments: List<ShortComment>,
+        val likedCommentIds: Set<String> = emptySet(),
         val hasMore: Boolean
     ) : UserProfileScreenResult
 
@@ -365,9 +698,7 @@ sealed interface UserProfileScreenResult {
 
     data class FollowToggleError(val message: String) : UserProfileScreenResult
     data class ShortViewRecorded(val shortId: String) : UserProfileScreenResult
-
     data object NavigateBack : UserProfileScreenResult
-
     data class NavigateToFollowingList(val uid: String) : UserProfileScreenResult
     data class NavigateToFollowerList(val uid: String) : UserProfileScreenResult
     data class FollowerStatusUpdated(val isFollower: Boolean) : UserProfileScreenResult

@@ -3,6 +3,7 @@ package com.sapphyx.logeon.test.viewModelImpl.pulse
 import androidx.media3.datasource.cache.CacheDataSource
 import app.cash.turbine.test
 import com.google.firebase.auth.FirebaseUser
+import com.sapphyx.logeon.data.model.CommentSortOption
 import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
@@ -58,11 +59,9 @@ class PulseScreenInteractorTest {
         every { authRepository.currentUser } returns firebaseUser
         every { firebaseUser.uid } returns "uid-1"
         every { userRepository.getCachedUserProfile(any()) } returns null
-        every { userRepository.followingUidsFlow } returns MutableStateFlow(emptySet())
-
-        every { userRepository.followingUidsFlow } returns MutableStateFlow(emptySet())
-        every { userRepository.followerUidsFlow } returns MutableStateFlow(emptySet())
         coEvery { userRepository.ensureFollowerIdsLoaded(any()) } returns emptySet()
+        coEvery { userRepository.getFollowingUserIds(any(), any()) } returns emptySet()
+        coEvery { videoRepository.getLikedCommentIds(any(), any(), any()) } returns emptySet()
 
         interactor = PulseScreenInteractor(
             authRepository = authRepository,
@@ -92,9 +91,13 @@ class PulseScreenInteractorTest {
                 "s1"
             )
             coEvery { videoRepository.getLikedShortIds("uid-1", listOf("s2")) } returns emptySet()
+            coEvery {
+                userRepository.getFollowingUserIds("uid-1", listOf("a1", "a2"))
+            } returns setOf("a1")
 
             interactor.initResults().test {
-                val initialItems = List(6) { awaitItem() }
+                // 1 cache + 1 currentUser + 2 feed + 1 comments + 1 following + 1 follower = 7
+                val initialItems = List(7) { awaitItem() }
                 assertTrue(
                     initialItems.contains(
                         PulseScreenResult.CacheFactoryReady(cacheDataSourceFactory)
@@ -106,7 +109,8 @@ class PulseScreenInteractorTest {
                     initialItems.contains(
                         PulseScreenResult.FeedLoaded(
                             shorts = listOf(s1, s2),
-                            likedShortIds = setOf("s1")
+                            likedShortIds = setOf("s1"),
+                            followingUserIds = setOf("a1")
                         )
                     )
                 )
@@ -120,7 +124,8 @@ class PulseScreenInteractorTest {
                 assertEquals(
                     PulseScreenResult.FeedLoaded(
                         shorts = listOf(s2),
-                        likedShortIds = emptySet()
+                        likedShortIds = emptySet(),
+                        followingUserIds = emptySet()
                     ),
                     awaitItem()
                 )
@@ -134,7 +139,8 @@ class PulseScreenInteractorTest {
                 assertEquals(
                     PulseScreenResult.FeedLoaded(
                         shorts = listOf(s1, s2),
-                        likedShortIds = setOf("s1")
+                        likedShortIds = setOf("s1"),
+                        followingUserIds = setOf("a1")
                     ),
                     awaitItem()
                 )
@@ -156,7 +162,7 @@ class PulseScreenInteractorTest {
             } returns listOf(s1)
 
             interactor.initResults().test {
-                val initialItems = List(6) { awaitItem() }
+                val initialItems = List(7) { awaitItem() }
                 assertTrue(
                     initialItems.contains(
                         PulseScreenResult.CacheFactoryReady(cacheDataSourceFactory)
@@ -168,7 +174,8 @@ class PulseScreenInteractorTest {
                     initialItems.contains(
                         PulseScreenResult.FeedLoaded(
                             shorts = listOf(s1),
-                            likedShortIds = emptySet()
+                            likedShortIds = emptySet(),
+                            followingUserIds = emptySet()
                         )
                     )
                 )
@@ -213,91 +220,165 @@ class PulseScreenInteractorTest {
         }
 
     @Test
-    fun `comments sheet actions stream comments, handle errors, and clear on dismiss`() = runTest {
-        val short = ShortVideo(shortId = "s1", authorUid = "a1")
-        val comment =
-            ShortComment(commentId = "c1", shortId = "s1", authorUid = "u2", text = "Nice!")
-
-        every { videoRepository.observeShortComments("s1") } returns flowOf(listOf(comment))
-
-        interactor.initResults().test {
-            // Drain initial 6 startup emissions
-            val initialItems = List(6) { awaitItem() }
-            assertTrue(
-                initialItems.contains(
-                    PulseScreenResult.CacheFactoryReady(cacheDataSourceFactory)
+    fun `comments sheet actions stream comments with sort option and liked IDs, handle errors, and clear on dismiss`() =
+        runTest {
+            val short = ShortVideo(shortId = "s1", authorUid = "a1")
+            val comment =
+                ShortComment(commentId = "c1", shortId = "s1", authorUid = "u2", text = "Nice!")
+            val newestComment =
+                ShortComment(commentId = "c2", shortId = "s1", authorUid = "u3", text = "Newest!")
+            every {
+                videoRepository.observeShortComments("s1", CommentSortOption.MOST_POPULAR)
+            } returns flowOf(listOf(comment))
+            every {
+                videoRepository.observeShortComments("s1", CommentSortOption.NEWEST)
+            } returns flowOf(listOf(newestComment))
+            coEvery {
+                videoRepository.getLikedCommentIds("uid-1", "s1", listOf("c1"))
+            } returns setOf("c1")
+            coEvery {
+                videoRepository.getLikedCommentIds("uid-1", "s1", listOf("c2"))
+            } returns emptySet()
+            interactor.initResults().test {
+// Drain initial 7 startup emissions
+                val initialItems = List(7) { awaitItem() }
+                assertTrue(
+                    initialItems.contains(
+                        PulseScreenResult.CacheFactoryReady(cacheDataSourceFactory)
+                    )
                 )
-            )
-            assertTrue(initialItems.contains(PulseScreenResult.CurrentUserReady("uid-1")))
-            assertTrue(initialItems.contains(PulseScreenResult.FeedLoading))
-            assertTrue(initialItems.contains(PulseScreenResult.FeedLoaded(emptyList(), emptySet())))
-            assertTrue(initialItems.contains(PulseScreenResult.FollowingSetSynced(emptySet())))
-
-            // Open comments sheet
-            interactor.actionToResult(PulseScreenAction.OpenCommentsClick(short)).test {
-                assertEquals(PulseScreenResult.CommentsSheetOpened(short), awaitItem())
-                awaitComplete()
+                assertTrue(initialItems.contains(PulseScreenResult.CurrentUserReady("uid-1")))
+                assertTrue(initialItems.contains(PulseScreenResult.FeedLoading))
+                assertTrue(
+                    initialItems.contains(PulseScreenResult.FeedLoaded(emptyList(), emptySet()))
+                )
+                assertTrue(initialItems.contains(PulseScreenResult.FollowingSetSynced(emptySet())))
+// Open comments sheet (defaults to MOST_POPULAR)
+                interactor.actionToResult(PulseScreenAction.OpenCommentsClick(short)).test {
+                    assertEquals(
+                        PulseScreenResult.CommentsSheetOpened(
+                            shortVideo = short,
+                            sortOption = CommentSortOption.MOST_POPULAR
+                        ),
+                        awaitItem()
+                    )
+                    awaitComplete()
+                }
+                assertEquals(
+                    PulseScreenResult.CommentsUpdated(
+                        comments = listOf(comment),
+                        likedCommentIds = setOf("c1")
+                    ),
+                    awaitItem()
+                )
+// Switch sort option to NEWEST -> re-subscribes stream
+                interactor.actionToResult(
+                    PulseScreenAction.ChangeCommentSortOption(CommentSortOption.NEWEST)
+                ).test {
+                    assertEquals(
+                        PulseScreenResult.CommentSortOptionChanged(CommentSortOption.NEWEST),
+                        awaitItem()
+                    )
+                    awaitComplete()
+                }
+                assertEquals(
+                    PulseScreenResult.CommentsUpdated(
+                        comments = listOf(newestComment),
+                        likedCommentIds = emptySet()
+                    ),
+                    awaitItem()
+                )
+// Dismiss comments sheet -> emits empty list and empty likedCommentIds
+                interactor.actionToResult(PulseScreenAction.DismissCommentsClick).test {
+                    assertEquals(PulseScreenResult.CommentsSheetDismissed, awaitItem())
+                    awaitComplete()
+                }
+                assertEquals(
+                    PulseScreenResult.CommentsUpdated(emptyList(), emptySet()),
+                    awaitItem()
+                )
+// Error in observeShortComments falls back to empty list
+                every {
+                    videoRepository.observeShortComments("s2", CommentSortOption.MOST_POPULAR)
+                } returns flow {
+                    throw RuntimeException("Comments failed")
+                }
+                val short2 = ShortVideo(shortId = "s2", authorUid = "a1")
+                interactor.actionToResult(PulseScreenAction.OpenCommentsClick(short2)).test {
+                    assertEquals(
+                        PulseScreenResult.CommentsSheetOpened(
+                            shortVideo = short2,
+                            sortOption = CommentSortOption.MOST_POPULAR
+                        ),
+                        awaitItem()
+                    )
+                    awaitComplete()
+                }
+                assertEquals(
+                    PulseScreenResult.CommentsUpdated(emptyList(), emptySet()),
+                    awaitItem()
+                )
+                cancelAndIgnoreRemainingEvents()
             }
-            assertEquals(PulseScreenResult.CommentsUpdated(listOf(comment)), awaitItem())
-
-            // Dismiss comments sheet -> emits empty list
-            interactor.actionToResult(PulseScreenAction.DismissCommentsClick).test {
-                assertEquals(PulseScreenResult.CommentsSheetDismissed, awaitItem())
-                awaitComplete()
-            }
-            assertEquals(PulseScreenResult.CommentsUpdated(emptyList()), awaitItem())
-
-            // Error in observeShortComments falls back to empty list
-            every { videoRepository.observeShortComments("s2") } returns flow {
-                throw RuntimeException("Comments failed")
-            }
-            val short2 = ShortVideo(shortId = "s2", authorUid = "a1")
-            interactor.actionToResult(PulseScreenAction.OpenCommentsClick(short2)).test {
-                assertEquals(PulseScreenResult.CommentsSheetOpened(short2), awaitItem())
-                awaitComplete()
-            }
-            assertEquals(PulseScreenResult.CommentsUpdated(emptyList()), awaitItem())
-
-            cancelAndIgnoreRemainingEvents()
         }
-    }
 
     @Test
-    fun `simple UI actions map to expected results`() = runTest {
-        interactor.actionToResult(PulseScreenAction.SearchClick).test {
-            assertEquals(PulseScreenResult.NavigateToSearch, awaitItem())
-            awaitComplete()
+    fun `simple UI actions, reply actions, and delete dialog actions map to expected results`() =
+        runTest {
+            val comment = ShortComment(commentId = "c1", shortId = "s1", text = "Hi")
+            interactor.actionToResult(PulseScreenAction.SearchClick).test {
+                assertEquals(PulseScreenResult.NavigateToSearch, awaitItem())
+                awaitComplete()
+            }
+            interactor.actionToResult(PulseScreenAction.AuthorClick("uid-1")).test {
+                assertEquals(
+                    PulseScreenResult.NavigateToUser(targetUid = "uid-1", isCurrentUser = true),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            interactor.actionToResult(PulseScreenAction.AuthorClick("uid-2")).test {
+                assertEquals(
+                    PulseScreenResult.NavigateToUser(targetUid = "uid-2", isCurrentUser = false),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            interactor.actionToResult(PulseScreenAction.ToggleMuteClick).test {
+                assertEquals(PulseScreenResult.MuteToggled, awaitItem())
+                awaitComplete()
+            }
+            interactor.actionToResult(PulseScreenAction.HideShortClick("s1")).test {
+                assertEquals(PulseScreenResult.ShortHidden("s1"), awaitItem())
+                awaitComplete()
+            }
+            interactor.actionToResult(PulseScreenAction.CommentInputChanged("Hello")).test {
+                assertEquals(PulseScreenResult.CommentInputUpdated("Hello"), awaitItem())
+                awaitComplete()
+            }
+            interactor.actionToResult(PulseScreenAction.ReplyToCommentClick(comment)).test {
+                assertEquals(PulseScreenResult.ReplyingToCommentChanged(comment), awaitItem())
+                awaitComplete()
+            }
+            interactor.actionToResult(PulseScreenAction.CancelReplyClick).test {
+                assertEquals(PulseScreenResult.ReplyingToCommentChanged(null), awaitItem())
+                awaitComplete()
+            }
+            interactor.actionToResult(PulseScreenAction.RequestDeleteCommentClick(comment)).test {
+                assertEquals(
+                    PulseScreenResult.DeleteCommentConfirmationRequested(comment),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            interactor.actionToResult(PulseScreenAction.DismissDeleteCommentDialog).test {
+                assertEquals(
+                    PulseScreenResult.DeleteCommentConfirmationRequested(null),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
         }
-
-        interactor.actionToResult(PulseScreenAction.AuthorClick("uid-1")).test {
-            assertEquals(
-                PulseScreenResult.NavigateToUser(targetUid = "uid-1", isCurrentUser = true),
-                awaitItem()
-            )
-            awaitComplete()
-        }
-
-        interactor.actionToResult(PulseScreenAction.AuthorClick("uid-2")).test {
-            assertEquals(
-                PulseScreenResult.NavigateToUser(targetUid = "uid-2", isCurrentUser = false),
-                awaitItem()
-            )
-            awaitComplete()
-        }
-
-        interactor.actionToResult(PulseScreenAction.ToggleMuteClick).test {
-            assertEquals(PulseScreenResult.MuteToggled, awaitItem())
-            awaitComplete()
-        }
-        interactor.actionToResult(PulseScreenAction.HideShortClick("s1")).test {
-            assertEquals(PulseScreenResult.ShortHidden("s1"), awaitItem())
-            awaitComplete()
-        }
-        interactor.actionToResult(PulseScreenAction.CommentInputChanged("Hello")).test {
-            assertEquals(PulseScreenResult.CommentInputUpdated("Hello"), awaitItem())
-            awaitComplete()
-        }
-    }
 
     @Test
     fun `ToggleLikeClick emits optimistic update, calls repository, and rolls back on failure`() =
@@ -422,7 +503,7 @@ class PulseScreenInteractorTest {
         }
 
     @Test
-    fun `SubmitCommentClick validates blank text, resolves profile or fallback, submits, and handles errors`() =
+    fun `SubmitCommentClick validates blank text, resolves profile or fallback, submits top-level and reply comments, and handles errors`() =
         runTest {
             val short = ShortVideo(shortId = "s1", authorUid = "a1")
             val profile = UserProfile(uid = "uid-1", username = "alex")
@@ -430,71 +511,147 @@ class PulseScreenInteractorTest {
             interactor.actionToResult(PulseScreenAction.SubmitCommentClick(short, "   ")).test {
                 awaitComplete()
             }
-
             // 1b. Uses cached UserProfile immediately without calling observeUserProfile
             every { userRepository.getCachedUserProfile("uid-1") } returns profile
-            coEvery { videoRepository.addComment(short, profile, "Cached!") } returns
-                    ShortComment(commentId = "c0", text = "Cached!")
+            val createdCached = ShortComment(commentId = "c0", shortId = "s1", text = "Cached!")
+            coEvery {
+                videoRepository.addComment(
+                    short = short,
+                    authorProfile = profile,
+                    text = "Cached!",
+                    parentCommentId = null,
+                    replyToUid = null,
+                    replyToUsername = null
+                )
+            } returns createdCached
             interactor.actionToResult(PulseScreenAction.SubmitCommentClick(short, "Cached!"))
                 .test {
                     assertEquals(PulseScreenResult.CommentSubmitting, awaitItem())
-                    assertEquals(PulseScreenResult.CommentSubmitted("s1"), awaitItem())
+                    assertEquals(
+                        PulseScreenResult.CommentSubmitted("s1", createdCached),
+                        awaitItem()
+                    )
                     awaitComplete()
                 }
             coVerify(exactly = 0) { userRepository.observeUserProfile("uid-1") }
+            // 1c. Reply to nested reply resolves parentCommentId to root commentId
+            val nestedTarget = ShortComment(
+                commentId = "r1",
+                shortId = "s1",
+                authorUid = "uid-2",
+                authorUsername = "sam",
+                parentCommentId = "c_root"
+            )
+            val createdReply = ShortComment(
+                commentId = "r2",
+                shortId = "s1",
+                authorUid = "uid-1",
+                text = "Reply text",
+                parentCommentId = "c_root",
+                replyToUid = "uid-2",
+                replyToUsername = "sam"
+            )
+            coEvery {
+                videoRepository.addComment(
+                    short = short,
+                    authorProfile = profile,
+                    text = "Reply text",
+                    parentCommentId = "c_root",
+                    replyToUid = "uid-2",
+                    replyToUsername = "sam"
+                )
+            } returns createdReply
+            interactor.actionToResult(
+                PulseScreenAction.SubmitCommentClick(
+                    shortVideo = short,
+                    text = "Reply text",
+                    replyingToComment = nestedTarget
+                )
+            ).test {
+                assertEquals(PulseScreenResult.CommentSubmitting, awaitItem())
+                assertEquals(
+                    PulseScreenResult.CommentSubmitted("s1", createdReply),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
             every { userRepository.getCachedUserProfile("uid-1") } returns null
-
             // 2. Success with loaded UserProfile
             every { userRepository.observeUserProfile("uid-1") } returns flowOf(
                 UserProfileState.Loading,
                 UserProfileState.Success(profile)
             )
-            coEvery { videoRepository.addComment(short, profile, "Awesome!") } returns
-                    ShortComment(commentId = "c1", text = "Awesome!")
+            val createdAwesome = ShortComment(commentId = "c1", shortId = "s1", text = "Awesome!")
+            coEvery {
+                videoRepository.addComment(
+                    short = short,
+                    authorProfile = profile,
+                    text = "Awesome!",
+                    parentCommentId = null,
+                    replyToUid = null,
+                    replyToUsername = null
+                )
+            } returns createdAwesome
             interactor.actionToResult(PulseScreenAction.SubmitCommentClick(short, "  Awesome!  "))
                 .test {
                     assertEquals(PulseScreenResult.CommentSubmitting, awaitItem())
-                    assertEquals(PulseScreenResult.CommentSubmitted("s1"), awaitItem())
+                    assertEquals(
+                        PulseScreenResult.CommentSubmitted("s1", createdAwesome),
+                        awaitItem()
+                    )
                     awaitComplete()
                 }
-
             // 3. Fallback profile when UserProfileState is NotFound (with displayName -> sanitized username)
             every { userRepository.observeUserProfile("uid-1") } returns flowOf(UserProfileState.NotFound)
             every { firebaseUser.displayName } returns "Alex Pop"
             val fallbackProfile1 = UserProfile(uid = "uid-1", username = "alex_pop")
-            coEvery { videoRepository.addComment(short, fallbackProfile1, "Hi") } returns
-                    ShortComment(commentId = "c2", text = "Hi")
+            val createdHi = ShortComment(commentId = "c2", shortId = "s1", text = "Hi")
+            coEvery {
+                videoRepository.addComment(
+                    short = short,
+                    authorProfile = fallbackProfile1,
+                    text = "Hi",
+                    parentCommentId = null,
+                    replyToUid = null,
+                    replyToUsername = null
+                )
+            } returns createdHi
             interactor.actionToResult(PulseScreenAction.SubmitCommentClick(short, "Hi")).test {
                 assertEquals(PulseScreenResult.CommentSubmitting, awaitItem())
-                assertEquals(PulseScreenResult.CommentSubmitted("s1"), awaitItem())
+                assertEquals(PulseScreenResult.CommentSubmitted("s1", createdHi), awaitItem())
                 awaitComplete()
             }
-
             // 4. Fallback profile when displayName is null -> "user"
             every { firebaseUser.displayName } returns null
             val fallbackProfile2 = UserProfile(uid = "uid-1", username = "user")
-            coEvery { videoRepository.addComment(short, fallbackProfile2, "Yo") } returns
-                    ShortComment(commentId = "c3", text = "Yo")
-            interactor.actionToResult(PulseScreenAction.SubmitCommentClick(short, "Yo")).test {
-                assertEquals(PulseScreenResult.CommentSubmitting, awaitItem())
-                assertEquals(PulseScreenResult.CommentSubmitted("s1"), awaitItem())
-                awaitComplete()
-            }
-
-            // 5. Exception emits CommentSubmitError (explicit message and fallback message)
+            val createdYo = ShortComment(commentId = "c3", shortId = "s1", text = "Yo")
             coEvery {
                 videoRepository.addComment(
-                    any(),
-                    any(),
-                    any()
+                    short = short,
+                    authorProfile = fallbackProfile2,
+                    text = "Yo",
+                    parentCommentId = null,
+                    replyToUid = null,
+                    replyToUsername = null
                 )
+            } returns createdYo
+            interactor.actionToResult(PulseScreenAction.SubmitCommentClick(short, "Yo")).test {
+                assertEquals(PulseScreenResult.CommentSubmitting, awaitItem())
+                assertEquals(PulseScreenResult.CommentSubmitted("s1", createdYo), awaitItem())
+                awaitComplete()
+            }
+            // 5. Exception emits CommentSubmitError (explicit message and fallback message)
+            coEvery {
+                videoRepository.addComment(any(), any(), any(), any(), any(), any())
             } throws RuntimeException("Post failed")
             interactor.actionToResult(PulseScreenAction.SubmitCommentClick(short, "Fail1")).test {
                 assertEquals(PulseScreenResult.CommentSubmitting, awaitItem())
                 assertEquals(PulseScreenResult.CommentSubmitError("Post failed"), awaitItem())
                 awaitComplete()
             }
-            coEvery { videoRepository.addComment(any(), any(), any()) } throws RuntimeException()
+            coEvery {
+                videoRepository.addComment(any(), any(), any(), any(), any(), any())
+            } throws RuntimeException()
             interactor.actionToResult(PulseScreenAction.SubmitCommentClick(short, "Fail2")).test {
                 assertEquals(PulseScreenResult.CommentSubmitting, awaitItem())
                 assertEquals(
@@ -503,10 +660,167 @@ class PulseScreenInteractorTest {
                 )
                 awaitComplete()
             }
-
             // 6. Logged-out user -> emits nothing
             every { authRepository.currentUser } returns null
             interactor.actionToResult(PulseScreenAction.SubmitCommentClick(short, "Test")).test {
+                awaitComplete()
+            }
+        }
+
+    @Test
+    fun `ToggleCommentLikeClick emits optimistic CommentLikeUpdated and rolls back on failure`() =
+        runTest {
+            val comment = ShortComment(commentId = "c1", shortId = "s1", parentCommentId = "p1")
+            coEvery {
+                videoRepository.toggleCommentLike("uid-1", "s1", "c1", false)
+            } returns true
+            interactor.actionToResult(
+                PulseScreenAction.ToggleCommentLikeClick(
+                    shortId = "s1",
+                    comment = comment,
+                    currentlyLiked = false
+                )
+            ).test {
+                assertEquals(
+                    PulseScreenResult.CommentLikeUpdated(
+                        commentId = "c1",
+                        parentCommentId = "p1",
+                        isLiked = true,
+                        deltaCount = 1L
+                    ),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            coEvery {
+                videoRepository.toggleCommentLike("uid-1", "s1", "c1", true)
+            } throws RuntimeException("Error")
+            interactor.actionToResult(
+                PulseScreenAction.ToggleCommentLikeClick(
+                    shortId = "s1",
+                    comment = comment,
+                    currentlyLiked = true
+                )
+            ).test {
+                assertEquals(
+                    PulseScreenResult.CommentLikeUpdated(
+                        commentId = "c1",
+                        parentCommentId = "p1",
+                        isLiked = false,
+                        deltaCount = -1L
+                    ),
+                    awaitItem()
+                )
+                assertEquals(
+                    PulseScreenResult.CommentLikeUpdated(
+                        commentId = "c1",
+                        parentCommentId = "p1",
+                        isLiked = true,
+                        deltaCount = 1L
+                    ),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+        }
+
+    @Test
+    fun `ToggleRepliesExpandedClick collapses when expanded and loads replies with likedIds when collapsed`() =
+        runTest {
+            val reply1 = ShortComment(commentId = "r1", shortId = "s1", parentCommentId = "c1")
+            interactor.actionToResult(
+                PulseScreenAction.ToggleRepliesExpandedClick(
+                    shortId = "s1",
+                    parentCommentId = "c1",
+                    currentlyExpanded = true
+                )
+            ).test {
+                assertEquals(
+                    PulseScreenResult.CommentRepliesVisibilityChanged(
+                        parentCommentId = "c1",
+                        isExpanded = false
+                    ),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            coEvery { videoRepository.getCommentReplies("s1", "c1") } returns listOf(reply1)
+            coEvery {
+                videoRepository.getLikedCommentIds("uid-1", "s1", listOf("r1"))
+            } returns setOf("r1")
+            interactor.actionToResult(
+                PulseScreenAction.ToggleRepliesExpandedClick(
+                    shortId = "s1",
+                    parentCommentId = "c1",
+                    currentlyExpanded = false
+                )
+            ).test {
+                assertEquals(PulseScreenResult.CommentRepliesLoading("c1"), awaitItem())
+                assertEquals(
+                    PulseScreenResult.CommentRepliesLoaded(
+                        parentCommentId = "c1",
+                        replies = listOf(reply1),
+                        likedCommentIds = setOf("r1")
+                    ),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            coEvery {
+                videoRepository.getCommentReplies("s1", "c1")
+            } throws RuntimeException("Failed")
+            interactor.actionToResult(
+                PulseScreenAction.ToggleRepliesExpandedClick(
+                    shortId = "s1",
+                    parentCommentId = "c1",
+                    currentlyExpanded = false
+                )
+            ).test {
+                assertEquals(PulseScreenResult.CommentRepliesLoading("c1"), awaitItem())
+                assertEquals(
+                    PulseScreenResult.CommentRepliesVisibilityChanged(
+                        parentCommentId = "c1",
+                        isExpanded = false
+                    ),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+        }
+
+    @Test
+    fun `ConfirmDeleteCommentClick emits CommentDeleting and CommentDeleted or CommentDeleteError`() =
+        runTest {
+            val comment = ShortComment(commentId = "c1", shortId = "s1", authorUid = "uid-1")
+            coEvery { videoRepository.deleteComment("uid-1", "s1", comment) } returns 2
+            interactor.actionToResult(
+                PulseScreenAction.ConfirmDeleteCommentClick("s1", comment)
+            ).test {
+                assertEquals(PulseScreenResult.CommentDeleting("c1"), awaitItem())
+                assertEquals(
+                    PulseScreenResult.CommentDeleted(
+                        shortId = "s1",
+                        comment = comment,
+                        deletedCount = 2
+                    ),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            coEvery {
+                videoRepository.deleteComment("uid-1", "s1", comment)
+            } throws RuntimeException("Delete failed")
+            interactor.actionToResult(
+                PulseScreenAction.ConfirmDeleteCommentClick("s1", comment)
+            ).test {
+                assertEquals(PulseScreenResult.CommentDeleting("c1"), awaitItem())
+                assertEquals(
+                    PulseScreenResult.CommentDeleteError(
+                        commentId = "c1",
+                        message = "Delete failed"
+                    ),
+                    awaitItem()
+                )
                 awaitComplete()
             }
         }
@@ -533,12 +847,11 @@ class PulseScreenInteractorTest {
             .test {
                 awaitComplete()
             }
-
         coVerify(exactly = 1) { videoRepository.precacheShort("https://example.com") }
     }
 
     @Test
-    fun `loadMoreComments emits CommentsLoadingMore and CommentsPageLoaded with accurate hasMore flag`() =
+    fun `loadMoreComments emits CommentsLoadingMore and CommentsPageLoaded with accurate hasMore and likedIds`() =
         runTest {
             val fullPage = List(VideoRepository.COMMENTS_PAGE_SIZE.toInt()) { index ->
                 ShortComment(
@@ -549,6 +862,7 @@ class PulseScreenInteractorTest {
                     createdAt = 1_000L + index
                 )
             }
+            val lastPage1Comment = fullPage.last()
             val partialPage = listOf(
                 ShortComment(
                     commentId = "c_last",
@@ -558,37 +872,66 @@ class PulseScreenInteractorTest {
                     createdAt = 2_000L
                 )
             )
-
             coEvery {
-                videoRepository.loadMoreComments(shortId = "s1", afterCreatedAt = 999L)
+                videoRepository.loadMoreComments(
+                    shortId = "s1",
+                    sortOption = CommentSortOption.MOST_POPULAR,
+                    lastComment = lastPage1Comment
+                )
             } returns fullPage
             coEvery {
-                videoRepository.loadMoreComments(shortId = "s1", afterCreatedAt = 1_019L)
+                videoRepository.getLikedCommentIds(
+                    uid = "uid-1",
+                    shortId = "s1",
+                    commentIds = fullPage.map { it.commentId }
+                )
+            } returns setOf("c0")
+            coEvery {
+                videoRepository.loadMoreComments(
+                    shortId = "s1",
+                    sortOption = CommentSortOption.NEWEST,
+                    lastComment = partialPage.first()
+                )
             } returns partialPage
-
+            coEvery {
+                videoRepository.getLikedCommentIds(
+                    uid = "uid-1",
+                    shortId = "s1",
+                    commentIds = listOf("c_last")
+                )
+            } returns emptySet()
             // 1. Full page -> hasMore = true
             interactor.actionToResult(
-                PulseScreenAction.LoadMoreComments(shortId = "s1", afterCreatedAt = 999L)
+                PulseScreenAction.LoadMoreComments(
+                    shortId = "s1",
+                    sortOption = CommentSortOption.MOST_POPULAR,
+                    lastComment = lastPage1Comment
+                )
             ).test {
                 assertEquals(PulseScreenResult.CommentsLoadingMore, awaitItem())
                 assertEquals(
                     PulseScreenResult.CommentsPageLoaded(
                         newComments = fullPage,
+                        likedCommentIds = setOf("c0"),
                         hasMore = true
                     ),
                     awaitItem()
                 )
                 awaitComplete()
             }
-
             // 2. Partial page -> hasMore = false
             interactor.actionToResult(
-                PulseScreenAction.LoadMoreComments(shortId = "s1", afterCreatedAt = 1_019L)
+                PulseScreenAction.LoadMoreComments(
+                    shortId = "s1",
+                    sortOption = CommentSortOption.NEWEST,
+                    lastComment = partialPage.first()
+                )
             ).test {
                 assertEquals(PulseScreenResult.CommentsLoadingMore, awaitItem())
                 assertEquals(
                     PulseScreenResult.CommentsPageLoaded(
                         newComments = partialPage,
+                        likedCommentIds = emptySet(),
                         hasMore = false
                     ),
                     awaitItem()
@@ -615,7 +958,6 @@ class PulseScreenInteractorTest {
                 awaitComplete()
             }
             coVerify(exactly = 1) { userRepository.toggleFollow("uid-1", "a1", false) }
-
             // 2. Follow failure rolls back optimistic state (true -> false)
             coEvery {
                 userRepository.toggleFollow("uid-1", "a1", false)
@@ -636,7 +978,6 @@ class PulseScreenInteractorTest {
                 )
                 awaitComplete()
             }
-
             // 3. Self-follow or logged-out user -> emits nothing
             interactor.actionToResult(
                 PulseScreenAction.ToggleFollowAuthorClick(
@@ -646,7 +987,6 @@ class PulseScreenInteractorTest {
             ).test {
                 awaitComplete()
             }
-
             every { authRepository.currentUser } returns null
             interactor.actionToResult(
                 PulseScreenAction.ToggleFollowAuthorClick(
@@ -658,19 +998,16 @@ class PulseScreenInteractorTest {
             }
         }
 
-
     @Test
     fun `ShortViewed delegates to videoRepository recordShortView without emitting results`() =
         runTest {
             val short = ShortVideo(shortId = "s1", authorUid = "a1")
             coEvery { videoRepository.recordShortView("uid-1", short, 2_500L) } returns true
-
             interactor.actionToResult(
                 PulseScreenAction.ShortViewed(shortVideo = short, watchedMs = 2_500L)
             ).test {
                 awaitComplete()
             }
-
             coVerify(exactly = 1) { videoRepository.recordShortView("uid-1", short, 2_500L) }
         }
 
@@ -679,9 +1016,8 @@ class PulseScreenInteractorTest {
         every { userRepository.observeFollowerUids("uid-1") } returns MutableStateFlow(
             setOf("follower-1", "follower-2")
         )
-
         interactor.initResults().test {
-            val initialItems = List(6) { awaitItem() }
+            val initialItems = List(7) { awaitItem() }
             assertTrue(
                 initialItems.contains(
                     PulseScreenResult.FollowerSetSynced(setOf("follower-1", "follower-2"))
@@ -689,7 +1025,6 @@ class PulseScreenInteractorTest {
             )
             cancelAndIgnoreRemainingEvents()
         }
-
         verify(exactly = 1) { userRepository.observeFollowerUids("uid-1") }
     }
 
@@ -697,28 +1032,24 @@ class PulseScreenInteractorTest {
     fun `initResults streams real-time FollowingSetSynced and FollowerSetSynced updates`() =
         runTest {
             interactor.initResults().test {
-                // Drain initial 6 startup emissions
-                List(6) { awaitItem() }
-
+                // Drain initial 7 startup emissions
+                List(7) { awaitItem() }
                 followerUidsFlow.value = setOf("a1")
                 assertEquals(
                     PulseScreenResult.FollowerSetSynced(setOf("a1")),
                     awaitItem()
                 )
-
                 followingUidsFlow.value = setOf("a2")
                 assertEquals(
                     PulseScreenResult.FollowingSetSynced(setOf("a2")),
                     awaitItem()
                 )
-
                 // When removed as a follower by a2, followingUidsFlow drops a2 in real time
                 followingUidsFlow.value = emptySet()
                 assertEquals(
                     PulseScreenResult.FollowingSetSynced(emptySet()),
                     awaitItem()
                 )
-
                 cancelAndIgnoreRemainingEvents()
             }
         }

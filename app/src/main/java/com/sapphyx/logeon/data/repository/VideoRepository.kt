@@ -23,12 +23,14 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageException
 import com.google.firebase.storage.storageMetadata
+import com.sapphyx.logeon.data.model.CommentSortOption
 import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
@@ -86,6 +88,7 @@ class VideoRepository @OptIn(UnstableApi::class)
     private val likedShortsHydratedUids = ConcurrentHashMap.newKeySet<String>()
     private val recordedWatchSignals = ConcurrentHashMap.newKeySet<String>()
     private val commentsFlowCache = ConcurrentHashMap<String, SharedFlow<List<ShortComment>>>()
+    private val likedCommentsCache = ConcurrentHashMap<String, Boolean>()
     private val prefetchedUrls = ConcurrentHashMap.newKeySet<String>()
     private val viewedShortIdsSession = ConcurrentHashMap.newKeySet<String>()
     private val pendingViewShortIds = ConcurrentHashMap.newKeySet<String>()
@@ -110,6 +113,7 @@ class VideoRepository @OptIn(UnstableApi::class)
         userShortsFlowCache.clear()
         commentsFlowCache.clear()
         viewedShortIdsSession.clear()
+        likedCommentsCache.clear()
     }
 
     fun invalidateFeedCache() {
@@ -244,12 +248,10 @@ class VideoRepository @OptIn(UnstableApi::class)
                 clubPlaceId = clubPlaceId,
                 tags = shortVideoRecommender.extractHashtags(sanitizedCaption)
             )
-
             firestore.collection(SHORTS_COLLECTION)
                 .document(shortId)
                 .set(shortVideo)
                 .await()
-
             invalidateFeedCache()
             emit(UploadShortResponse.Success(shortVideo))
         } catch (e: CancellationException) {
@@ -273,7 +275,7 @@ class VideoRepository @OptIn(UnstableApi::class)
             shortRef.delete().await()
             deleteShortStorageFile(uid = uid, shortId = shortId)
             feedCache.clear()
-            commentsFlowCache.remove(shortId)
+            commentsFlowCache.keys.removeAll { it.startsWith("$shortId$LIKE_CACHE_KEY_SEPARATOR") }
             likedShortsCache.keys.removeAll { it.endsWith("$LIKE_CACHE_KEY_SEPARATOR$shortId") }
             recordedWatchSignals.removeAll { it.endsWith("$LIKE_CACHE_KEY_SEPARATOR$shortId") }
             viewedShortIdsSession.removeAll { it.endsWith("$LIKE_CACHE_KEY_SEPARATOR$shortId") }
@@ -301,7 +303,9 @@ class VideoRepository @OptIn(UnstableApi::class)
                     val batch = firestore.batch()
                     chunk.forEach { doc ->
                         batch.delete(doc.reference)
-                        commentsFlowCache.remove(doc.id)
+                        commentsFlowCache.keys.removeAll {
+                            it.startsWith("${doc.id}$LIKE_CACHE_KEY_SEPARATOR")
+                        }
                     }
                     batch.commit().await()
                 }
@@ -324,78 +328,6 @@ class VideoRepository @OptIn(UnstableApi::class)
         } catch (e: Exception) {
             Log.e(LOG_TAG, LOG_DELETE_ALL_SHORTS_ERROR, e)
             throw e
-        }
-    }
-
-    private suspend fun deleteShortStorageFile(uid: String, shortId: String) {
-        try {
-            storage.reference
-                .child("$SHORTS_STORAGE_PATH/$uid/$shortId$MP4_EXTENSION")
-                .delete()
-                .await()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: StorageException) {
-            if (e.errorCode != StorageException.ERROR_OBJECT_NOT_FOUND) {
-                throw e
-            }
-        }
-    }
-
-    @OptIn(UnstableApi::class)
-    private suspend fun compressVideoTo720p(
-        inputUri: Uri,
-        outputFile: File
-    ) = withContext(Dispatchers.Main) {
-        suspendCancellableCoroutine { continuation ->
-            val mediaItem = MediaItem.fromUri(inputUri)
-            val videoEffects = listOf(
-                Presentation.createForHeight(TARGET_SHORT_SIDE_PX)
-            )
-            val editedMediaItem = EditedMediaItem.Builder(mediaItem)
-                .setEffects(Effects(emptyList(), videoEffects))
-                .build()
-            val encoderFactory = DefaultEncoderFactory.Builder(context)
-                .setRequestedVideoEncoderSettings(
-                    VideoEncoderSettings.Builder()
-                        .setBitrate(TARGET_VIDEO_BITRATE_BPS)
-                        .build()
-                )
-                .build()
-            val transformer = Transformer.Builder(context)
-                .setLooper(Looper.getMainLooper())
-                .setVideoMimeType(MimeTypes.VIDEO_H264)
-                .setAudioMimeType(MimeTypes.AUDIO_AAC)
-                .setEncoderFactory(encoderFactory)
-                .addListener(
-                    object : Transformer.Listener {
-                        override fun onCompleted(
-                            composition: Composition,
-                            exportResult: ExportResult
-                        ) {
-                            if (continuation.isActive) {
-                                continuation.resume(Unit)
-                            }
-                        }
-
-                        override fun onError(
-                            composition: Composition,
-                            exportResult: ExportResult,
-                            exportException: ExportException
-                        ) {
-                            if (continuation.isActive) {
-                                continuation.resumeWithException(exportException)
-                            }
-                        }
-                    }
-                )
-                .build()
-            continuation.invokeOnCancellation {
-                Handler(Looper.getMainLooper()).post {
-                    transformer.cancel()
-                }
-            }
-            transformer.start(editedMediaItem, outputFile.absolutePath)
         }
     }
 
@@ -543,102 +475,6 @@ class VideoRepository @OptIn(UnstableApi::class)
         }
     }
 
-    fun observeShortComments(shortId: String): Flow<List<ShortComment>> {
-        return commentsFlowCache.getOrPut(shortId) {
-            callbackFlow {
-                val registration = firestore.collection(SHORTS_COLLECTION)
-                    .document(shortId)
-                    .collection(COMMENTS_SUBCOLLECTION)
-                    .orderBy(FIELD_CREATED_AT, Query.Direction.ASCENDING)
-                    .limit(COMMENTS_PAGE_SIZE)
-                    .addSnapshotListener { snapshot, error ->
-                        if (error != null) {
-                            Log.e(LOG_TAG, LOG_COMMENTS_ERROR, error)
-                            trySend(emptyList())
-                            return@addSnapshotListener
-                        }
-                        val comments = snapshot?.documents
-                            ?.mapNotNull { it.toObject(ShortComment::class.java) }
-                            .orEmpty()
-                        trySend(comments)
-                    }
-                awaitClose { registration.remove() }
-            }.shareIn(
-                scope = externalScope,
-                started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
-                replay = 1
-            )
-        }
-    }
-
-    suspend fun loadMoreComments(
-        shortId: String,
-        afterCreatedAt: Long,
-        pageSize: Long = COMMENTS_PAGE_SIZE
-    ): List<ShortComment> {
-        if (shortId.isBlank()) return emptyList()
-        return try {
-            val snap = firestore.collection(SHORTS_COLLECTION)
-                .document(shortId)
-                .collection(COMMENTS_SUBCOLLECTION)
-                .orderBy(FIELD_CREATED_AT, Query.Direction.ASCENDING)
-                .startAfter(afterCreatedAt)
-                .limit(pageSize)
-                .get()
-                .await()
-            snap.documents.mapNotNull { it.toObject(ShortComment::class.java) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(LOG_TAG, LOG_COMMENTS_ERROR, e)
-            emptyList()
-        }
-    }
-
-    suspend fun addComment(
-        short: ShortVideo,
-        authorProfile: UserProfile,
-        text: String
-    ): ShortComment {
-        val trimmedText = text.trim().take(MAX_COMMENT_LENGTH)
-        require(trimmedText.isNotEmpty()) { EMPTY_COMMENT_ERROR }
-        val commentId = UUID.randomUUID().toString()
-        val comment = ShortComment(
-            commentId = commentId,
-            shortId = short.shortId,
-            authorUid = authorProfile.uid,
-            authorUsername = authorProfile.username,
-            authorDisplayName = authorProfile.displayName,
-            authorPhotoUrl = authorProfile.photoUrl,
-            text = trimmedText,
-            createdAt = System.currentTimeMillis()
-        )
-        val shortRef = firestore.collection(SHORTS_COLLECTION).document(short.shortId)
-        val commentRef = shortRef.collection(COMMENTS_SUBCOLLECTION).document(commentId)
-        try {
-            val batch = firestore.batch()
-            batch.set(commentRef, comment)
-            batch.update(shortRef, FIELD_COMMENT_COUNT, FieldValue.increment(1L))
-            batch.commit().await()
-            updateCachedShortCounts(
-                shortId = short.shortId,
-                commentDelta = 1L
-            )
-            recordShortSignal(
-                uid = authorProfile.uid,
-                short = short,
-                deltaScore = SIGNAL_COMMENT_DELTA,
-                markWatched = true
-            )
-            return comment
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(LOG_TAG, LOG_ADD_COMMENT_ERROR, e)
-            throw e
-        }
-    }
-
     suspend fun recordWatchProgress(
         uid: String,
         short: ShortVideo,
@@ -671,13 +507,10 @@ class VideoRepository @OptIn(UnstableApi::class)
             short.authorUid == uid ||
             watchedMs < SHORT_VIEW_THRESHOLD_MS
         ) return false
-
         val sessionKey = "$uid$LIKE_CACHE_KEY_SEPARATOR${short.shortId}"
         if (!viewedShortIdsSession.add(sessionKey)) return false
-
         updateCachedShortCounts(shortId = short.shortId, viewDelta = 1L)
         pendingViewShortIds.add(short.shortId)
-
         if (pendingViewShortIds.size >= VIEW_BATCH_FLUSH_THRESHOLD) {
             flushPendingViews()
         } else if (viewFlushJob?.isActive != true) {
@@ -687,27 +520,6 @@ class VideoRepository @OptIn(UnstableApi::class)
             }
         }
         return true
-    }
-
-    private suspend fun flushPendingViews() {
-        val batchIds = pendingViewShortIds.toList()
-        if (batchIds.isEmpty()) return
-        pendingViewShortIds.removeAll(batchIds.toSet())
-        try {
-            batchIds.chunked(BATCH_UPDATE_LIMIT).forEach { chunk ->
-                val batch = firestore.batch()
-                chunk.forEach { shortId ->
-                    val ref = firestore.collection(SHORTS_COLLECTION).document(shortId)
-                    batch.update(ref, FIELD_VIEW_COUNT, FieldValue.increment(1L))
-                }
-                batch.commit().await()
-            }
-        } catch (e: CancellationException) {
-            pendingViewShortIds.addAll(batchIds)
-            throw e
-        } catch (e: Exception) {
-            Log.e(LOG_TAG, LOG_VIEW_COUNT_ERROR, e)
-        }
     }
 
     @OptIn(UnstableApi::class)
@@ -748,9 +560,12 @@ class VideoRepository @OptIn(UnstableApi::class)
                     .get()
                     .await()
                 for (doc in snap.documents) {
-                    val likedShortId = doc.reference.parent.parent?.id
-                    if (!likedShortId.isNullOrBlank()) {
-                        likedShortsCache["$uid$LIKE_CACHE_KEY_SEPARATOR$likedShortId"] = true
+                    val parentShortRef = doc.reference.parent.parent
+                    if (parentShortRef?.parent?.id == SHORTS_COLLECTION) {
+                        val likedShortId = parentShortRef.id
+                        if (likedShortId.isNotBlank()) {
+                            likedShortsCache["$uid$LIKE_CACHE_KEY_SEPARATOR$likedShortId"] = true
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -811,6 +626,434 @@ class VideoRepository @OptIn(UnstableApi::class)
             Log.e(LOG_TAG, LOG_SYNC_AUTHOR_ERROR, e)
         } finally {
             invalidateFeedCache()
+        }
+    }
+
+    fun observeShortComments(
+        shortId: String,
+        sortOption: CommentSortOption = CommentSortOption.MOST_POPULAR
+    ): Flow<List<ShortComment>> {
+        val cacheKey = "$shortId$LIKE_CACHE_KEY_SEPARATOR${sortOption.name}"
+        return commentsFlowCache.getOrPut(cacheKey) {
+            callbackFlow {
+                val baseQuery = firestore.collection(SHORTS_COLLECTION)
+                    .document(shortId)
+                    .collection(COMMENTS_SUBCOLLECTION)
+                    .whereEqualTo(FIELD_PARENT_COMMENT_ID, null)
+                val orderedQuery = when (sortOption) {
+                    CommentSortOption.MOST_POPULAR -> baseQuery
+                        .orderBy(FIELD_LIKE_COUNT, Query.Direction.DESCENDING)
+                        .orderBy(FIELD_CREATED_AT, Query.Direction.DESCENDING)
+
+                    CommentSortOption.NEWEST -> baseQuery
+                        .orderBy(FIELD_CREATED_AT, Query.Direction.DESCENDING)
+                }
+                val registration = orderedQuery
+                    .limit(COMMENTS_PAGE_SIZE)
+                    .addSnapshotListener { snapshot, error ->
+                        if (error != null) {
+                            Log.e(LOG_TAG, LOG_COMMENTS_ERROR, error)
+                            trySend(emptyList())
+                            return@addSnapshotListener
+                        }
+                        val comments = snapshot?.documents
+                            ?.mapNotNull { it.toObject(ShortComment::class.java) }
+                            .orEmpty()
+                        trySend(comments)
+                    }
+                awaitClose { registration.remove() }
+            }.shareIn(
+                scope = externalScope,
+                started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
+                replay = 1
+            )
+        }
+    }
+
+    suspend fun loadMoreComments(
+        shortId: String,
+        sortOption: CommentSortOption = CommentSortOption.MOST_POPULAR,
+        lastComment: ShortComment,
+        pageSize: Long = COMMENTS_PAGE_SIZE
+    ): List<ShortComment> {
+        if (shortId.isBlank()) return emptyList()
+        return try {
+            val baseQuery = firestore.collection(SHORTS_COLLECTION)
+                .document(shortId)
+                .collection(COMMENTS_SUBCOLLECTION)
+                .whereEqualTo(FIELD_PARENT_COMMENT_ID, null)
+            val pagedQuery = when (sortOption) {
+                CommentSortOption.MOST_POPULAR -> baseQuery
+                    .orderBy(FIELD_LIKE_COUNT, Query.Direction.DESCENDING)
+                    .orderBy(FIELD_CREATED_AT, Query.Direction.DESCENDING)
+                    .startAfter(lastComment.likeCount, lastComment.createdAt)
+
+                CommentSortOption.NEWEST -> baseQuery
+                    .orderBy(FIELD_CREATED_AT, Query.Direction.DESCENDING)
+                    .startAfter(lastComment.createdAt)
+            }
+            val snap = pagedQuery
+                .limit(pageSize)
+                .get()
+                .await()
+            snap.documents.mapNotNull { it.toObject(ShortComment::class.java) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_COMMENTS_ERROR, e)
+            emptyList()
+        }
+    }
+
+    suspend fun getCommentReplies(
+        shortId: String,
+        parentCommentId: String
+    ): List<ShortComment> {
+        if (shortId.isBlank() || parentCommentId.isBlank()) return emptyList()
+        return try {
+            val snap = firestore.collection(SHORTS_COLLECTION)
+                .document(shortId)
+                .collection(COMMENTS_SUBCOLLECTION)
+                .whereEqualTo(FIELD_PARENT_COMMENT_ID, parentCommentId)
+                .orderBy(FIELD_CREATED_AT, Query.Direction.ASCENDING)
+                .get()
+                .await()
+            snap.documents.mapNotNull { it.toObject(ShortComment::class.java) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_COMMENTS_ERROR, e)
+            throw e
+        }
+    }
+
+    suspend fun addComment(
+        short: ShortVideo,
+        authorProfile: UserProfile,
+        text: String,
+        parentCommentId: String? = null,
+        replyToUid: String? = null,
+        replyToUsername: String? = null
+    ): ShortComment {
+        val trimmedText = text.trim().take(MAX_COMMENT_LENGTH)
+        require(trimmedText.isNotEmpty()) { EMPTY_COMMENT_ERROR }
+        val commentId = UUID.randomUUID().toString()
+        val normalizedParentId = parentCommentId?.takeIf { it.isNotBlank() }
+        val comment = ShortComment(
+            commentId = commentId,
+            shortId = short.shortId,
+            authorUid = authorProfile.uid,
+            authorUsername = authorProfile.username,
+            authorDisplayName = authorProfile.displayName,
+            authorPhotoUrl = authorProfile.photoUrl,
+            text = trimmedText,
+            createdAt = System.currentTimeMillis(),
+            likeCount = 0L,
+            replyCount = 0L,
+            parentCommentId = normalizedParentId,
+            replyToUid = replyToUid?.takeIf { it.isNotBlank() },
+            replyToUsername = replyToUsername?.takeIf { it.isNotBlank() }
+        )
+        val shortRef = firestore.collection(SHORTS_COLLECTION).document(short.shortId)
+        val commentRef = shortRef.collection(COMMENTS_SUBCOLLECTION).document(commentId)
+        try {
+            val batch = firestore.batch()
+            batch.set(commentRef, comment)
+            batch.update(shortRef, FIELD_COMMENT_COUNT, FieldValue.increment(1L))
+            if (normalizedParentId != null) {
+                val parentRef =
+                    shortRef.collection(COMMENTS_SUBCOLLECTION).document(normalizedParentId)
+                batch.update(parentRef, FIELD_REPLY_COUNT, FieldValue.increment(1L))
+            }
+            batch.commit().await()
+            updateCachedShortCounts(
+                shortId = short.shortId,
+                commentDelta = 1L
+            )
+            recordShortSignal(
+                uid = authorProfile.uid,
+                short = short,
+                deltaScore = SIGNAL_COMMENT_DELTA,
+                markWatched = true
+            )
+            return comment
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_ADD_COMMENT_ERROR, e)
+            throw e
+        }
+    }
+
+    suspend fun getLikedCommentIds(
+        uid: String,
+        shortId: String,
+        commentIds: List<String>
+    ): Set<String> {
+        if (uid.isBlank() || shortId.isBlank() || commentIds.isEmpty()) return emptySet()
+        val result = mutableSetOf<String>()
+        val uncached = mutableListOf<String>()
+        for (commentId in commentIds.distinct()) {
+            val key = "$uid$LIKE_CACHE_KEY_SEPARATOR$shortId$LIKE_CACHE_KEY_SEPARATOR$commentId"
+            val cached = likedCommentsCache[key]
+            if (cached != null) {
+                if (cached) result.add(commentId)
+            } else {
+                uncached.add(commentId)
+            }
+        }
+        if (uncached.isEmpty()) return result
+        return try {
+            coroutineScope {
+                uncached.map { commentId ->
+                    async {
+                        val doc = firestore.collection(SHORTS_COLLECTION)
+                            .document(shortId)
+                            .collection(COMMENTS_SUBCOLLECTION)
+                            .document(commentId)
+                            .collection(LIKES_SUBCOLLECTION)
+                            .document(uid)
+                            .get()
+                            .await()
+                        val isLiked = doc.exists()
+                        likedCommentsCache[
+                            "$uid$LIKE_CACHE_KEY_SEPARATOR$shortId$LIKE_CACHE_KEY_SEPARATOR$commentId"
+                        ] = isLiked
+                        if (isLiked) commentId else null
+                    }
+                }.awaitAll().filterNotNullTo(result)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_COMMENT_LIKE_ERROR, e)
+            result
+        }
+    }
+
+    suspend fun toggleCommentLike(
+        uid: String,
+        shortId: String,
+        commentId: String,
+        currentlyLiked: Boolean
+    ): Boolean {
+        if (uid.isBlank() || shortId.isBlank() || commentId.isBlank()) return currentlyLiked
+        val newLiked = !currentlyLiked
+        val cacheKey = "$uid$LIKE_CACHE_KEY_SEPARATOR$shortId$LIKE_CACHE_KEY_SEPARATOR$commentId"
+        likedCommentsCache[cacheKey] = newLiked
+        val commentRef = firestore.collection(SHORTS_COLLECTION)
+            .document(shortId)
+            .collection(COMMENTS_SUBCOLLECTION)
+            .document(commentId)
+        val likeRef = commentRef.collection(LIKES_SUBCOLLECTION).document(uid)
+        return try {
+            val batch = firestore.batch()
+            if (newLiked) {
+                batch.set(
+                    likeRef,
+                    mapOf(FIELD_UID to uid, FIELD_CREATED_AT to System.currentTimeMillis())
+                )
+                batch.update(commentRef, FIELD_LIKE_COUNT, FieldValue.increment(1L))
+            } else {
+                batch.delete(likeRef)
+                batch.update(commentRef, FIELD_LIKE_COUNT, FieldValue.increment(-1L))
+            }
+            batch.commit().await()
+            newLiked
+        } catch (e: CancellationException) {
+            likedCommentsCache[cacheKey] = currentlyLiked
+            throw e
+        } catch (e: Exception) {
+            likedCommentsCache[cacheKey] = currentlyLiked
+            Log.e(LOG_TAG, LOG_COMMENT_LIKE_ERROR, e)
+            throw e
+        }
+    }
+
+    suspend fun deleteComment(
+        uid: String,
+        shortId: String,
+        comment: ShortComment
+    ): Int {
+        if (uid.isBlank() || shortId.isBlank() || comment.authorUid != uid) return 0
+        val shortRef = firestore.collection(SHORTS_COLLECTION).document(shortId)
+        val commentsCol = shortRef.collection(COMMENTS_SUBCOLLECTION)
+        val commentRef = commentsCol.document(comment.commentId)
+        return try {
+            var totalDeleted = 1
+            if (comment.parentCommentId.isNullOrBlank()) {
+                val repliesSnap = commentsCol
+                    .whereEqualTo(FIELD_PARENT_COMMENT_ID, comment.commentId)
+                    .get()
+                    .await()
+                totalDeleted += repliesSnap.size()
+                for (replyDoc in repliesSnap.documents) {
+                    deleteCommentLikesSubcollection(replyDoc.reference)
+                }
+                deleteCommentLikesSubcollection(commentRef)
+                val allDocsToDelete =
+                    listOf(commentRef) + repliesSnap.documents.map { it.reference }
+                allDocsToDelete.chunked(BATCH_UPDATE_LIMIT).forEach { chunk ->
+                    val batch = firestore.batch()
+                    chunk.forEach { batch.delete(it) }
+                    batch.commit().await()
+                }
+                shortRef.update(
+                    FIELD_COMMENT_COUNT,
+                    FieldValue.increment(-totalDeleted.toLong())
+                ).await()
+            } else {
+                deleteCommentLikesSubcollection(commentRef)
+                val parentRef = commentsCol.document(comment.parentCommentId)
+                val batch = firestore.batch()
+                batch.delete(commentRef)
+                batch.update(parentRef, FIELD_REPLY_COUNT, FieldValue.increment(-1L))
+                batch.update(shortRef, FIELD_COMMENT_COUNT, FieldValue.increment(-1L))
+                batch.commit().await()
+            }
+            likedCommentsCache.remove(
+                "$uid$LIKE_CACHE_KEY_SEPARATOR$shortId$LIKE_CACHE_KEY_SEPARATOR${comment.commentId}"
+            )
+            updateCachedShortCounts(
+                shortId = shortId,
+                commentDelta = -totalDeleted.toLong()
+            )
+            totalDeleted
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_DELETE_COMMENT_ERROR, e)
+            throw e
+        }
+    }
+
+    private suspend fun flushPendingViews() {
+        val batchIds = pendingViewShortIds.toList()
+        if (batchIds.isEmpty()) return
+        pendingViewShortIds.removeAll(batchIds.toSet())
+        try {
+            batchIds.chunked(BATCH_UPDATE_LIMIT).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { shortId ->
+                    val ref = firestore.collection(SHORTS_COLLECTION).document(shortId)
+                    batch.update(ref, FIELD_VIEW_COUNT, FieldValue.increment(1L))
+                }
+                batch.commit().await()
+            }
+        } catch (e: CancellationException) {
+            pendingViewShortIds.addAll(batchIds)
+            throw e
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_VIEW_COUNT_ERROR, e)
+        }
+    }
+
+    private suspend fun deleteShortStorageFile(uid: String, shortId: String) {
+        try {
+            storage.reference
+                .child("$SHORTS_STORAGE_PATH/$uid/$shortId$MP4_EXTENSION")
+                .delete()
+                .await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: StorageException) {
+            if (e.errorCode != StorageException.ERROR_OBJECT_NOT_FOUND) {
+                throw e
+            }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private suspend fun compressVideoTo720p(
+        inputUri: Uri,
+        outputFile: File
+    ) = withContext(Dispatchers.Main) {
+        suspendCancellableCoroutine { continuation ->
+            val mediaItem = MediaItem.fromUri(inputUri)
+            val videoEffects = listOf(
+                Presentation.createForHeight(TARGET_SHORT_SIDE_PX)
+            )
+            val editedMediaItem = EditedMediaItem.Builder(mediaItem)
+                .setEffects(Effects(emptyList(), videoEffects))
+                .build()
+            val encoderFactory = DefaultEncoderFactory.Builder(context)
+                .setRequestedVideoEncoderSettings(
+                    VideoEncoderSettings.Builder()
+                        .setBitrate(TARGET_VIDEO_BITRATE_BPS)
+                        .build()
+                )
+                .build()
+            val transformer = Transformer.Builder(context)
+                .setLooper(Looper.getMainLooper())
+                .setVideoMimeType(MimeTypes.VIDEO_H264)
+                .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .setEncoderFactory(encoderFactory)
+                .addListener(
+                    object : Transformer.Listener {
+                        override fun onCompleted(
+                            composition: Composition,
+                            exportResult: ExportResult
+                        ) {
+                            if (continuation.isActive) {
+                                continuation.resume(Unit)
+                            }
+                        }
+
+                        override fun onError(
+                            composition: Composition,
+                            exportResult: ExportResult,
+                            exportException: ExportException
+                        ) {
+                            if (continuation.isActive) {
+                                continuation.resumeWithException(exportException)
+                            }
+                        }
+                    }
+                )
+                .build()
+            continuation.invokeOnCancellation {
+                Handler(Looper.getMainLooper()).post {
+                    transformer.cancel()
+                }
+            }
+            transformer.start(editedMediaItem, outputFile.absolutePath)
+        }
+    }
+
+    private suspend fun deleteCommentLikesSubcollection(
+        commentRef: DocumentReference
+    ) {
+        val likesSnap = commentRef.collection(LIKES_SUBCOLLECTION).get().await()
+        if (!likesSnap.isEmpty) {
+            likesSnap.documents.chunked(BATCH_UPDATE_LIMIT).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+        }
+    }
+
+    private suspend fun deleteShortSubcollections(
+        shortRef: DocumentReference
+    ) {
+        val likesSnap = shortRef.collection(LIKES_SUBCOLLECTION).get().await()
+        if (!likesSnap.isEmpty) {
+            likesSnap.documents.chunked(BATCH_UPDATE_LIMIT).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+        }
+        val commentsSnap = shortRef.collection(COMMENTS_SUBCOLLECTION).get().await()
+        if (!commentsSnap.isEmpty) {
+            for (commentDoc in commentsSnap.documents) {
+                deleteCommentLikesSubcollection(commentDoc.reference)
+            }
+            commentsSnap.documents.chunked(BATCH_UPDATE_LIMIT).forEach { chunk ->
+                val batch = firestore.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
         }
     }
 
@@ -899,21 +1142,6 @@ class VideoRepository @OptIn(UnstableApi::class)
         }
     }
 
-    private suspend fun deleteShortSubcollections(
-        shortRef: com.google.firebase.firestore.DocumentReference
-    ) {
-        listOf(LIKES_SUBCOLLECTION, COMMENTS_SUBCOLLECTION).forEach { subcollection ->
-            val subSnap = shortRef.collection(subcollection).get().await()
-            if (!subSnap.isEmpty) {
-                subSnap.documents.chunked(BATCH_UPDATE_LIMIT).forEach { chunk ->
-                    val batch = firestore.batch()
-                    chunk.forEach { batch.delete(it.reference) }
-                    batch.commit().await()
-                }
-            }
-        }
-    }
-
     companion object {
         const val TARGET_VIDEO_BITRATE_BPS = 1_200_000
         const val MAX_SHORT_DURATION_MS = 60_000L
@@ -981,6 +1209,10 @@ class VideoRepository @OptIn(UnstableApi::class)
         private const val LOG_VIEW_COUNT_ERROR = "Error incrementing short view count"
         private const val VIEW_BATCH_FLUSH_THRESHOLD = 10
         private const val VIEW_BATCH_FLUSH_DELAY_MS = 10_000L
+        private const val FIELD_PARENT_COMMENT_ID = "parentCommentId"
+        private const val FIELD_REPLY_COUNT = "replyCount"
+        private const val LOG_COMMENT_LIKE_ERROR = "Error updating comment like"
+        private const val LOG_DELETE_COMMENT_ERROR = "Error deleting short comment"
     }
 }
 

@@ -217,4 +217,26 @@
     <string name="follow_list_remove_follower_confirm">Remove</string>
     <string name="follow_list_remove_follower_cancel">Cancel</string>
     <string name="follow_list_remove_follower_error">Unable to remove follower.</string>
+
+    <!-- Comments Sorting, Replies, Likes & Deletion -->
+    <string name="pulse_comments_sort_top">Top</string>
+    <string name="pulse_comments_sort_newest">Newest</string>
+    <string name="pulse_comment_reply_action">Reply</string>
+    <string name="pulse_comment_delete_action">Delete</string>
+    <string name="pulse_comment_delete_cd">Delete comment</string>
+    <string name="pulse_comment_delete_dialog_title">Delete comment?</string>
+    <string name="pulse_comment_delete_dialog_message">This comment will be permanently removed.</string>
+    <string name="pulse_comment_delete_confirm">Delete</string>
+    <string name="pulse_comment_delete_cancel">Cancel</string>
+    <string name="pulse_comment_replying_to">Replying to @%1$s</string>
+    <string name="pulse_comment_reply_placeholder">Reply to @%1$s…</string>
+    <string name="pulse_comment_cancel_reply_cd">Cancel reply</string>
+    <string name="pulse_comment_hide_replies">Hide replies</string>
+    <plurals name="pulse_comment_view_replies">
+        <item quantity="one">View %d reply</item>
+        <item quantity="other">View %d replies</item>
+    </plurals>
+    <string name="pulse_comment_like_cd">Like comment</string>
+    <string name="pulse_comment_unlike_cd">Unlike comment</string>
+    <string name="pulse_comment_reply_mention">\@%1$s </string>
 </resources>

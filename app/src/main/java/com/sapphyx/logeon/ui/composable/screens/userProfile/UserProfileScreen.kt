@@ -200,13 +200,64 @@ object UserProfileScreen :
                 isCommentsLoading = state.isCommentsLoading,
                 hasMoreComments = state.hasMoreComments,
                 isLoadingMoreComments = state.isLoadingMoreComments,
+                currentUserUid = state.currentUid,
+                commentSortOption = state.commentSortOption,
+                onCommentSortOptionChanged = { option ->
+                    processUiAction(UserProfileScreenAction.ChangeCommentSortOption(option))
+                },
+                likedCommentIds = state.likedCommentIds,
+                onToggleCommentLike = { comment, currentlyLiked ->
+                    processUiAction(
+                        UserProfileScreenAction.ToggleCommentLikeClick(
+                            shortId = activeShort.shortId,
+                            comment = comment,
+                            currentlyLiked = currentlyLiked
+                        )
+                    )
+                },
+                repliesByParentId = state.repliesByParentId,
+                expandedReplyParentIds = state.expandedReplyParentIds,
+                loadingRepliesParentIds = state.loadingRepliesParentIds,
+                onToggleRepliesExpanded = { parentCommentId, currentlyExpanded ->
+                    processUiAction(
+                        UserProfileScreenAction.ToggleRepliesExpandedClick(
+                            shortId = activeShort.shortId,
+                            parentCommentId = parentCommentId,
+                            currentlyExpanded = currentlyExpanded
+                        )
+                    )
+                },
+                replyingToComment = state.replyingToComment,
+                onReplyToCommentClick = { comment ->
+                    processUiAction(UserProfileScreenAction.ReplyToCommentClick(comment))
+                },
+                onCancelReplyClick = {
+                    processUiAction(UserProfileScreenAction.CancelReplyClick)
+                },
+                deletingCommentIds = state.deletingCommentIds,
+                commentPendingDeletion = state.commentPendingDeletion,
+                onRequestDeleteComment = { comment ->
+                    processUiAction(UserProfileScreenAction.RequestDeleteCommentClick(comment))
+                },
+                onDismissDeleteCommentDialog = {
+                    processUiAction(UserProfileScreenAction.DismissDeleteCommentDialog)
+                },
+                onConfirmDeleteComment = { comment ->
+                    processUiAction(
+                        UserProfileScreenAction.ConfirmDeleteCommentClick(
+                            shortId = activeShort.shortId,
+                            comment = comment
+                        )
+                    )
+                },
                 onLoadMore = {
-                    val lastCreatedAt = state.comments.lastOrNull()?.createdAt
-                    if (lastCreatedAt != null) {
+                    val lastComment = state.comments.lastOrNull()
+                    if (lastComment != null) {
                         processUiAction(
                             UserProfileScreenAction.LoadMoreComments(
                                 shortId = activeShort.shortId,
-                                afterCreatedAt = lastCreatedAt
+                                sortOption = state.commentSortOption,
+                                lastComment = lastComment
                             )
                         )
                     }
@@ -218,7 +269,11 @@ object UserProfileScreen :
                 },
                 onSubmitCommentClick = {
                     processUiAction(
-                        UserProfileScreenAction.SubmitCommentClick(activeShort, state.commentInput)
+                        UserProfileScreenAction.SubmitCommentClick(
+                            shortVideo = activeShort,
+                            text = state.commentInput,
+                            replyingToComment = state.replyingToComment
+                        )
                     )
                 },
                 onDismissComments = {

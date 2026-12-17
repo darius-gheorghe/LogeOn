@@ -3,6 +3,8 @@ package com.sapphyx.logeon.viewModelImpl.userProfile
 import androidx.annotation.OptIn
 import androidx.lifecycle.SavedStateHandle
 import androidx.media3.common.util.UnstableApi
+import com.sapphyx.logeon.data.model.CommentSortOption
+import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
 import com.sapphyx.logeon.data.repository.AuthenticationRepository
@@ -40,7 +42,8 @@ class UserProfileScreenInteractor @Inject constructor(
     private val targetUid: String =
         savedStateHandle.get<String>(ParameterizedDestination.UserProfile.ARG_UID).orEmpty()
 
-    private val commentsShortIdFlow = MutableStateFlow<String?>(null)
+    private val commentsQueryFlow =
+        MutableStateFlow<Pair<String, CommentSortOption>?>(null)
 
     private var latestIsFollowing = false
 
@@ -48,8 +51,10 @@ class UserProfileScreenInteractor @Inject constructor(
         if (targetUid.isBlank()) {
             return flowOf(UserProfileScreenResult.ProfileError(DEFAULT_NOT_FOUND_ERROR))
         }
+        val currentUid = authRepository.currentUser?.uid.orEmpty()
         return merge(
             flowOf(UserProfileScreenResult.CacheFactoryReady(videoRepository.cacheDataSourceFactory)),
+            flowOf(UserProfileScreenResult.CurrentUserReady(currentUid)),
             observeTargetProfile(),
             observeTargetShorts(),
             observeActiveShortComments(),
@@ -64,12 +69,12 @@ class UserProfileScreenInteractor @Inject constructor(
                 flowOf(UserProfileScreenResult.NavigateBack)
 
             is UserProfileScreenAction.ShortClicked -> {
-                commentsShortIdFlow.value = null
+                commentsQueryFlow.value = null
                 flowOf(UserProfileScreenResult.ShortPlayerOpened(action.shortVideo))
             }
 
             is UserProfileScreenAction.CloseShortPlayerClick -> {
-                commentsShortIdFlow.value = null
+                commentsQueryFlow.value = null
                 flowOf(UserProfileScreenResult.ShortPlayerClosed)
             }
 
@@ -77,26 +82,60 @@ class UserProfileScreenInteractor @Inject constructor(
                 handleToggleLike(action.shortVideo, action.currentlyLiked)
 
             is UserProfileScreenAction.OpenCommentsClick -> {
-                commentsShortIdFlow.value = action.shortVideo.shortId
-                flowOf(UserProfileScreenResult.CommentsSheetOpened(action.shortVideo))
+                val defaultSort = CommentSortOption.MOST_POPULAR
+                commentsQueryFlow.value = action.shortVideo.shortId to defaultSort
+                flowOf(UserProfileScreenResult.CommentsSheetOpened(action.shortVideo, defaultSort))
             }
 
             is UserProfileScreenAction.DismissCommentsClick -> {
-                commentsShortIdFlow.value = null
+                commentsQueryFlow.value = null
                 flowOf(UserProfileScreenResult.CommentsSheetDismissed)
             }
+
+            is UserProfileScreenAction.ChangeCommentSortOption -> {
+                val currentShortId = commentsQueryFlow.value?.first
+                if (!currentShortId.isNullOrBlank()) {
+                    commentsQueryFlow.value = currentShortId to action.sortOption
+                }
+                flowOf(UserProfileScreenResult.CommentSortOptionChanged(action.sortOption))
+            }
+
+            is UserProfileScreenAction.LoadMoreComments ->
+                handleLoadMoreComments(action.shortId, action.sortOption, action.lastComment)
 
             is UserProfileScreenAction.CommentInputChanged ->
                 flowOf(UserProfileScreenResult.CommentInputUpdated(action.text))
 
+            is UserProfileScreenAction.ReplyToCommentClick ->
+                flowOf(UserProfileScreenResult.ReplyingToCommentChanged(action.comment))
+
+            is UserProfileScreenAction.CancelReplyClick ->
+                flowOf(UserProfileScreenResult.ReplyingToCommentChanged(null))
+
             is UserProfileScreenAction.SubmitCommentClick ->
-                handleSubmitComment(action.shortVideo, action.text)
+                handleSubmitComment(action.shortVideo, action.text, action.replyingToComment)
+
+            is UserProfileScreenAction.ToggleCommentLikeClick ->
+                handleToggleCommentLike(action.shortId, action.comment, action.currentlyLiked)
+
+            is UserProfileScreenAction.ToggleRepliesExpandedClick ->
+                handleToggleRepliesExpanded(
+                    shortId = action.shortId,
+                    parentCommentId = action.parentCommentId,
+                    currentlyExpanded = action.currentlyExpanded
+                )
+
+            is UserProfileScreenAction.RequestDeleteCommentClick ->
+                flowOf(UserProfileScreenResult.DeleteCommentConfirmationRequested(action.comment))
+
+            is UserProfileScreenAction.DismissDeleteCommentDialog ->
+                flowOf(UserProfileScreenResult.DeleteCommentConfirmationRequested(null))
+
+            is UserProfileScreenAction.ConfirmDeleteCommentClick ->
+                handleDeleteComment(action.shortId, action.comment)
 
             is UserProfileScreenAction.RecordWatchProgress ->
                 handleRecordWatchProgress(action.shortVideo, action.watchedMs)
-
-            is UserProfileScreenAction.LoadMoreComments ->
-                handleLoadMoreComments(action.shortId, action.afterCreatedAt)
 
             is UserProfileScreenAction.ToggleFollowClick -> handleToggleFollow()
 
@@ -108,7 +147,6 @@ class UserProfileScreenInteractor @Inject constructor(
 
             is UserProfileScreenAction.FollowersClick ->
                 flowOf(UserProfileScreenResult.NavigateToFollowerList(uid = targetUid))
-
         }
 
     private fun observeTargetProfile(): Flow<UserProfileScreenResult> =
@@ -164,13 +202,27 @@ class UserProfileScreenInteractor @Inject constructor(
         }
 
     private fun observeActiveShortComments(): Flow<UserProfileScreenResult> =
-        commentsShortIdFlow.flatMapLatest { shortId ->
-            if (shortId.isNullOrBlank()) {
+        commentsQueryFlow.flatMapLatest { query ->
+            if (query == null || query.first.isBlank()) {
                 flowOf(UserProfileScreenResult.CommentsUpdated(emptyList()))
             } else {
-                videoRepository.observeShortComments(shortId)
-                    .map<_, UserProfileScreenResult> { comments ->
-                        UserProfileScreenResult.CommentsUpdated(comments)
+                val (shortId, sortOption) = query
+                videoRepository.observeShortComments(shortId, sortOption)
+                    .map<List<ShortComment>, UserProfileScreenResult> { comments ->
+                        val uid = authRepository.currentUser?.uid
+                        val likedIds = if (uid != null && comments.isNotEmpty()) {
+                            videoRepository.getLikedCommentIds(
+                                uid = uid,
+                                shortId = shortId,
+                                commentIds = comments.map { it.commentId }
+                            )
+                        } else {
+                            emptySet()
+                        }
+                        UserProfileScreenResult.CommentsUpdated(
+                            comments = comments,
+                            likedCommentIds = likedIds
+                        )
                     }
                     .catch { emit(UserProfileScreenResult.CommentsUpdated(emptyList())) }
             }
@@ -207,23 +259,155 @@ class UserProfileScreenInteractor @Inject constructor(
 
     private fun handleSubmitComment(
         shortVideo: ShortVideo,
-        rawText: String
+        rawText: String,
+        replyingToComment: ShortComment?
     ): Flow<UserProfileScreenResult> = flow {
         val uid = authRepository.currentUser?.uid ?: return@flow
         val trimmed = rawText.trim()
         if (trimmed.isEmpty()) return@flow
-
         emit(UserProfileScreenResult.CommentSubmitting)
         try {
             val authorProfile = resolveCurrentUserProfile(uid)
-            videoRepository.addComment(shortVideo, authorProfile, trimmed)
-            emit(UserProfileScreenResult.CommentSubmitted(shortVideo.shortId))
+            val parentCommentId = replyingToComment?.let { target ->
+                target.parentCommentId?.takeIf { it.isNotBlank() } ?: target.commentId
+            }
+            val createdComment = videoRepository.addComment(
+                short = shortVideo,
+                authorProfile = authorProfile,
+                text = trimmed,
+                parentCommentId = parentCommentId,
+                replyToUid = replyingToComment?.authorUid,
+                replyToUsername = replyingToComment?.authorUsername
+            )
+            emit(
+                UserProfileScreenResult.CommentSubmitted(
+                    shortId = shortVideo.shortId,
+                    createdComment = createdComment
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             emit(
                 UserProfileScreenResult.CommentSubmitError(
                     e.message ?: DEFAULT_COMMENT_SUBMIT_ERROR
+                )
+            )
+        }
+    }
+
+    private fun handleToggleCommentLike(
+        shortId: String,
+        comment: ShortComment,
+        currentlyLiked: Boolean
+    ): Flow<UserProfileScreenResult> = flow {
+        val uid = authRepository.currentUser?.uid ?: return@flow
+        val targetLiked = !currentlyLiked
+        val delta = if (targetLiked) 1L else -1L
+        emit(
+            UserProfileScreenResult.CommentLikeUpdated(
+                commentId = comment.commentId,
+                parentCommentId = comment.parentCommentId,
+                isLiked = targetLiked,
+                deltaCount = delta
+            )
+        )
+        try {
+            videoRepository.toggleCommentLike(
+                uid = uid,
+                shortId = shortId,
+                commentId = comment.commentId,
+                currentlyLiked = currentlyLiked
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emit(
+                UserProfileScreenResult.CommentLikeUpdated(
+                    commentId = comment.commentId,
+                    parentCommentId = comment.parentCommentId,
+                    isLiked = currentlyLiked,
+                    deltaCount = -delta
+                )
+            )
+        }
+    }
+
+    private fun handleToggleRepliesExpanded(
+        shortId: String,
+        parentCommentId: String,
+        currentlyExpanded: Boolean
+    ): Flow<UserProfileScreenResult> = flow {
+        if (currentlyExpanded) {
+            emit(
+                UserProfileScreenResult.CommentRepliesVisibilityChanged(
+                    parentCommentId = parentCommentId,
+                    isExpanded = false
+                )
+            )
+            return@flow
+        }
+        emit(UserProfileScreenResult.CommentRepliesLoading(parentCommentId))
+        try {
+            val replies = videoRepository.getCommentReplies(
+                shortId = shortId,
+                parentCommentId = parentCommentId
+            )
+            val uid = authRepository.currentUser?.uid
+            val likedReplyIds = if (uid != null && replies.isNotEmpty()) {
+                videoRepository.getLikedCommentIds(
+                    uid = uid,
+                    shortId = shortId,
+                    commentIds = replies.map { it.commentId }
+                )
+            } else {
+                emptySet()
+            }
+            emit(
+                UserProfileScreenResult.CommentRepliesLoaded(
+                    parentCommentId = parentCommentId,
+                    replies = replies,
+                    likedCommentIds = likedReplyIds
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emit(
+                UserProfileScreenResult.CommentRepliesVisibilityChanged(
+                    parentCommentId = parentCommentId,
+                    isExpanded = false
+                )
+            )
+        }
+    }
+
+    private fun handleDeleteComment(
+        shortId: String,
+        comment: ShortComment
+    ): Flow<UserProfileScreenResult> = flow {
+        val uid = authRepository.currentUser?.uid ?: return@flow
+        emit(UserProfileScreenResult.CommentDeleting(comment.commentId))
+        try {
+            val deletedCount = videoRepository.deleteComment(
+                uid = uid,
+                shortId = shortId,
+                comment = comment
+            )
+            emit(
+                UserProfileScreenResult.CommentDeleted(
+                    shortId = shortId,
+                    comment = comment,
+                    deletedCount = deletedCount
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emit(
+                UserProfileScreenResult.CommentDeleteError(
+                    commentId = comment.commentId,
+                    message = e.message ?: DEFAULT_COMMENT_DELETE_ERROR
                 )
             )
         }
@@ -262,16 +446,29 @@ class UserProfileScreenInteractor @Inject constructor(
 
     private fun handleLoadMoreComments(
         shortId: String,
-        afterCreatedAt: Long
+        sortOption: CommentSortOption,
+        lastComment: ShortComment
     ): Flow<UserProfileScreenResult> = flow {
         emit(UserProfileScreenResult.CommentsLoadingMore)
         val nextPage = videoRepository.loadMoreComments(
             shortId = shortId,
-            afterCreatedAt = afterCreatedAt
+            sortOption = sortOption,
+            lastComment = lastComment
         )
+        val uid = authRepository.currentUser?.uid
+        val likedIds = if (uid != null && nextPage.isNotEmpty()) {
+            videoRepository.getLikedCommentIds(
+                uid = uid,
+                shortId = shortId,
+                commentIds = nextPage.map { it.commentId }
+            )
+        } else {
+            emptySet()
+        }
         emit(
             UserProfileScreenResult.CommentsPageLoaded(
                 newComments = nextPage,
+                likedCommentIds = likedIds,
                 hasMore = nextPage.size >= VideoRepository.COMMENTS_PAGE_SIZE
             )
         )
@@ -339,6 +536,7 @@ class UserProfileScreenInteractor @Inject constructor(
     private companion object {
         const val DEFAULT_NOT_FOUND_ERROR = "User profile not found."
         const val DEFAULT_COMMENT_SUBMIT_ERROR = "Unable to post comment."
+        const val DEFAULT_COMMENT_DELETE_ERROR = "Unable to delete comment."
         const val DISPLAY_NAME_REGEX = "[^a-z0-9._]"
         const val DISPLAY_NAME_REPLACEMENT_STRING = "_"
         const val DISPLAY_NAME_NULL_STRING = "user"

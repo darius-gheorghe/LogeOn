@@ -2,6 +2,7 @@ package com.sapphyx.logeon.test.viewModelImpl.pulse
 
 import androidx.media3.datasource.cache.CacheDataSource
 import app.cash.turbine.test
+import com.sapphyx.logeon.data.model.CommentSortOption
 import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.repository.VideoRepository
@@ -87,13 +88,18 @@ class PulseScreenViewModelTest {
 
             val loadedState = viewModel.handleResult(
                 hiddenState,
-                PulseScreenResult.FeedLoaded(shorts = listOf(s1, s2), likedShortIds = setOf("s1"))
+                PulseScreenResult.FeedLoaded(
+                    shorts = listOf(s1, s2),
+                    likedShortIds = setOf("s1"),
+                    followingUserIds = setOf("a1")
+                )
             )
             assertFalse(loadedState.isLoading)
             assertFalse(loadedState.isRefreshing)
             assertNull(loadedState.loadError)
             assertEquals(listOf(s1), loadedState.shorts)
             assertEquals(setOf("s1"), loadedState.likedShortIds)
+            assertEquals(setOf("a1"), loadedState.followingUserIds)
 
             val errorState = viewModel.handleResult(
                 loadedState,
@@ -163,7 +169,7 @@ class PulseScreenViewModelTest {
     }
 
     @Test
-    fun `handleResult manages comments sheet lifecycle, input cap, submission, and error snackbar`() =
+    fun `handleResult manages comments sheet lifecycle, sort options, input cap, submission, and error snackbar`() =
         runTest {
             val s1 = ShortVideo(shortId = "s1", commentCount = 3L)
             val s2 = ShortVideo(shortId = "s2", commentCount = 0L)
@@ -172,31 +178,54 @@ class PulseScreenViewModelTest {
             // Open sheet
             val opened = viewModel.handleResult(base, PulseScreenResult.CommentsSheetOpened(s1))
             assertEquals(s1, opened.activeCommentsShort)
+            assertEquals(3L, opened.commentsSheetBaseCount)
+            assertEquals(CommentSortOption.MOST_POPULAR, opened.commentSortOption)
             assertTrue(opened.isCommentsLoading)
 
-            // Comments loaded
+            // Comments loaded with likedCommentIds
             val comments = listOf(ShortComment(commentId = "c1", text = "Fire"))
-            val loaded = viewModel.handleResult(opened, PulseScreenResult.CommentsUpdated(comments))
+            val loaded = viewModel.handleResult(
+                opened,
+                PulseScreenResult.CommentsUpdated(
+                    comments = comments,
+                    likedCommentIds = setOf("c1")
+                )
+            )
             assertEquals(comments, loaded.comments)
+            assertEquals(setOf("c1"), loaded.likedCommentIds)
             assertFalse(loaded.isCommentsLoading)
+
+            // Sort option changed -> clears list and enters loading
+            val sorted = viewModel.handleResult(
+                loaded,
+                PulseScreenResult.CommentSortOptionChanged(CommentSortOption.NEWEST)
+            )
+            assertEquals(CommentSortOption.NEWEST, sorted.commentSortOption)
+            assertTrue(sorted.comments.isEmpty())
+            assertTrue(sorted.isCommentsLoading)
 
             // Input capped at MAX_COMMENT_LENGTH
             val longInput = "a".repeat(VideoRepository.MAX_COMMENT_LENGTH + 25)
             val typed =
-                viewModel.handleResult(loaded, PulseScreenResult.CommentInputUpdated(longInput))
+                viewModel.handleResult(sorted, PulseScreenResult.CommentInputUpdated(longInput))
             assertEquals(VideoRepository.MAX_COMMENT_LENGTH, typed.commentInput.length)
 
             // Submitting
             val submitting = viewModel.handleResult(typed, PulseScreenResult.CommentSubmitting)
             assertTrue(submitting.isSubmittingComment)
 
-            // Submitted -> increments commentCount on s1, clears input
-            val submitted =
-                viewModel.handleResult(submitting, PulseScreenResult.CommentSubmitted("s1"))
+            // Submitted -> increments commentCount on s1 and activeCommentsShort, clears input
+            val createdTop = ShortComment(commentId = "c2", shortId = "s1", text = "New")
+            val submitted = viewModel.handleResult(
+                submitting,
+                PulseScreenResult.CommentSubmitted("s1", createdTop)
+            )
             assertFalse(submitted.isSubmittingComment)
             assertEquals("", submitted.commentInput)
+            assertEquals(4L, submitted.commentsSheetBaseCount)
             assertEquals(4L, submitted.shorts.first { it.shortId == "s1" }.commentCount)
             assertEquals(0L, submitted.shorts.first { it.shortId == "s2" }.commentCount)
+            assertEquals(4L, submitted.activeCommentsShort?.commentCount)
 
             // Error emits ShowSnackbar effect
             viewModel.uiEffect.test {
@@ -207,13 +236,126 @@ class PulseScreenViewModelTest {
                 assertFalse(errored.isSubmittingComment)
                 assertEquals(PulseScreenEffect.ShowSnackbar("Failed to post"), awaitItem())
             }
-
             // Dismiss sheet
             val dismissed =
                 viewModel.handleResult(submitted, PulseScreenResult.CommentsSheetDismissed)
             assertNull(dismissed.activeCommentsShort)
             assertTrue(dismissed.comments.isEmpty())
+            assertTrue(dismissed.likedCommentIds.isEmpty())
             assertFalse(dismissed.isCommentsLoading)
+        }
+
+    @Test
+    fun `handleResult manages comment likes, replies expansion, reply submission, and comment deletion`() =
+        runTest {
+            val s1 = ShortVideo(shortId = "s1", commentCount = 5L)
+            val parentComment = ShortComment(
+                commentId = "c1",
+                shortId = "s1",
+                likeCount = 2L,
+                replyCount = 1L
+            )
+            val replyComment = ShortComment(
+                commentId = "r1",
+                shortId = "s1",
+                parentCommentId = "c1",
+                likeCount = 0L
+            )
+            val newReply = ShortComment(
+                commentId = "r2",
+                shortId = "s1",
+                parentCommentId = "c1",
+                text = "New reply"
+            )
+            val initial = PulseScreenState(
+                shorts = listOf(s1),
+                activeCommentsShort = s1,
+                commentsSheetBaseCount = 5L,
+                comments = listOf(parentComment)
+            )
+            // 1. Like parent comment
+            val likedParent = viewModel.handleResult(
+                initial,
+                PulseScreenResult.CommentLikeUpdated(
+                    commentId = "c1",
+                    parentCommentId = null,
+                    isLiked = true,
+                    deltaCount = 1L
+                )
+            )
+            assertEquals(setOf("c1"), likedParent.likedCommentIds)
+            assertEquals(3L, likedParent.comments.first().likeCount)
+            // 2. Loading & expanding replies
+            val loadingReplies = viewModel.handleResult(
+                likedParent,
+                PulseScreenResult.CommentRepliesLoading("c1")
+            )
+            assertTrue("c1" in loadingReplies.loadingRepliesParentIds)
+            val expandedReplies = viewModel.handleResult(
+                loadingReplies,
+                PulseScreenResult.CommentRepliesLoaded(
+                    parentCommentId = "c1",
+                    replies = listOf(replyComment),
+                    likedCommentIds = setOf("r1")
+                )
+            )
+            assertFalse("c1" in expandedReplies.loadingRepliesParentIds)
+            assertTrue("c1" in expandedReplies.expandedReplyParentIds)
+            assertEquals(listOf(replyComment), expandedReplies.repliesByParentId["c1"])
+            assertEquals(setOf("c1", "r1"), expandedReplies.likedCommentIds)
+            // 3. Like reply comment
+            val likedReply = viewModel.handleResult(
+                expandedReplies,
+                PulseScreenResult.CommentLikeUpdated(
+                    commentId = "r1",
+                    parentCommentId = "c1",
+                    isLiked = true,
+                    deltaCount = 1L
+                )
+            )
+            assertEquals(1L, likedReply.repliesByParentId["c1"]?.first()?.likeCount)
+            // 4. Submit reply -> appends to repliesByParentId, expands parent, clears replyingToComment
+            val replying = viewModel.handleResult(
+                likedReply,
+                PulseScreenResult.ReplyingToCommentChanged(parentComment)
+            )
+            assertEquals(parentComment, replying.replyingToComment)
+            val afterReplySubmit = viewModel.handleResult(
+                replying,
+                PulseScreenResult.CommentSubmitted("s1", newReply)
+            )
+            assertNull(afterReplySubmit.replyingToComment)
+            assertEquals(2, afterReplySubmit.repliesByParentId["c1"]?.size)
+            assertEquals(6L, afterReplySubmit.commentsSheetBaseCount)
+            // 5. Delete reply -> removes from repliesByParentId, decrements parent replyCount & sheet count
+            val confirmDialog = viewModel.handleResult(
+                afterReplySubmit,
+                PulseScreenResult.DeleteCommentConfirmationRequested(newReply)
+            )
+            assertEquals(newReply, confirmDialog.commentPendingDeletion)
+            val deleting = viewModel.handleResult(
+                confirmDialog,
+                PulseScreenResult.CommentDeleting("r2")
+            )
+            assertNull(deleting.commentPendingDeletion)
+            assertTrue("r2" in deleting.deletingCommentIds)
+            val deleted = viewModel.handleResult(
+                deleting,
+                PulseScreenResult.CommentDeleted("s1", newReply, deletedCount = 1)
+            )
+            assertFalse("r2" in deleted.deletingCommentIds)
+            assertEquals(1, deleted.repliesByParentId["c1"]?.size)
+            assertEquals(0L, deleted.comments.first().replyCount)
+            assertEquals(5L, deleted.commentsSheetBaseCount)
+            // 6. Delete error -> clears deleting id and emits ShowSnackbar
+            viewModel.uiEffect.test {
+                val errored = viewModel.handleResult(
+                    deleted.copy(deletingCommentIds = setOf("c1")),
+                    PulseScreenResult.CommentDeleteError("c1", "Delete failed")
+                )
+                assertFalse("c1" in errored.deletingCommentIds)
+                assertEquals(PulseScreenEffect.ShowSnackbar("Delete failed"), awaitItem())
+            }
         }
 
     @Test
@@ -227,7 +369,6 @@ class PulseScreenViewModelTest {
                 ShortComment(commentId = "c19", text = "Duplicate overlap"),
                 ShortComment(commentId = "c20", text = "Page 2 comment")
             )
-
             // 1. Open sheet -> resets pagination flags
             val opened = viewModel.handleResult(
                 PulseScreenState(hasMoreComments = true, isLoadingMoreComments = true),
@@ -235,33 +376,33 @@ class PulseScreenViewModelTest {
             )
             assertFalse(opened.hasMoreComments)
             assertFalse(opened.isLoadingMoreComments)
-
             // 2. Initial full page -> sets hasMoreComments = true
             val afterPage1 =
                 viewModel.handleResult(opened, PulseScreenResult.CommentsUpdated(page1))
             assertEquals(page1.size, afterPage1.comments.size)
             assertTrue(afterPage1.hasMoreComments)
-
             // 3. Loading more -> sets isLoadingMoreComments = true
             val loadingMore =
                 viewModel.handleResult(afterPage1, PulseScreenResult.CommentsLoadingMore)
             assertTrue(loadingMore.isLoadingMoreComments)
-
-            // 4. Page 2 loaded -> deduplicates overlapping commentId and updates hasMoreComments = false
+            // 4. Page 2 loaded -> deduplicates overlapping commentId, merges likedIds, and updates hasMoreComments = false
             val afterPage2 = viewModel.handleResult(
                 loadingMore,
-                PulseScreenResult.CommentsPageLoaded(newComments = page2, hasMore = false)
+                PulseScreenResult.CommentsPageLoaded(
+                    newComments = page2,
+                    likedCommentIds = setOf("c20"),
+                    hasMore = false
+                )
             )
             assertFalse(afterPage2.isLoadingMoreComments)
             assertFalse(afterPage2.hasMoreComments)
             assertEquals(page1.size + 1, afterPage2.comments.size)
             assertEquals("c20", afterPage2.comments.last().commentId)
-
+            assertTrue("c20" in afterPage2.likedCommentIds)
             // 5. Subsequent live CommentsUpdated preserves already-paginated items
             val afterLiveUpdate =
                 viewModel.handleResult(afterPage2, PulseScreenResult.CommentsUpdated(page1))
             assertEquals(page1.size + 1, afterLiveUpdate.comments.size)
-
             // 6. Dismiss resets pagination state
             val dismissed =
                 viewModel.handleResult(afterLiveUpdate, PulseScreenResult.CommentsSheetDismissed)
@@ -271,76 +412,34 @@ class PulseScreenViewModelTest {
         }
 
     @Test
-    fun `handleResult updates currentUid and followingUserIds from follow actions and live sync`() =
-        runTest {
-            val initial = PulseScreenState()
-
-            val withUser = viewModel.handleResult(
-                initial,
-                PulseScreenResult.CurrentUserReady(uid = "uid-1")
-            )
-            assertEquals("uid-1", withUser.currentUid)
-
-            val followedA1 = viewModel.handleResult(
-                withUser,
-                PulseScreenResult.FollowUpdated(targetUid = "a1", isFollowing = true)
-            )
-            assertEquals(setOf("a1"), followedA1.followingUserIds)
-
-            val followedA2 = viewModel.handleResult(
-                followedA1,
-                PulseScreenResult.FollowUpdated(targetUid = "a2", isFollowing = true)
-            )
-            assertEquals(setOf("a1", "a2"), followedA2.followingUserIds)
-
-            val unfollowedA1 = viewModel.handleResult(
-                followedA2,
-                PulseScreenResult.FollowUpdated(targetUid = "a1", isFollowing = false)
-            )
-            assertEquals(setOf("a2"), unfollowedA1.followingUserIds)
-
-            val synced = viewModel.handleResult(
-                unfollowedA1,
-                PulseScreenResult.FollowingSetSynced(followingUserIds = setOf("a3", "a4"))
-            )
-            assertEquals(setOf("a3", "a4"), synced.followingUserIds)
-        }
-
-    @Test
     fun `handleResult updates currentUid, followingUserIds, and followerUserIds from follow actions and live sync`() =
         runTest {
             val initial = PulseScreenState()
-
             val withUser = viewModel.handleResult(
                 initial,
                 PulseScreenResult.CurrentUserReady(uid = "uid-1")
             )
             assertEquals("uid-1", withUser.currentUid)
-
             val followedA1 = viewModel.handleResult(
                 withUser,
                 PulseScreenResult.FollowUpdated(targetUid = "a1", isFollowing = true)
             )
             assertEquals(setOf("a1"), followedA1.followingUserIds)
-
             val followedA2 = viewModel.handleResult(
                 followedA1,
                 PulseScreenResult.FollowUpdated(targetUid = "a2", isFollowing = true)
             )
             assertEquals(setOf("a1", "a2"), followedA2.followingUserIds)
-
             val unfollowedA1 = viewModel.handleResult(
                 followedA2,
                 PulseScreenResult.FollowUpdated(targetUid = "a1", isFollowing = false)
             )
             assertEquals(setOf("a2"), unfollowedA1.followingUserIds)
-
             val synced = viewModel.handleResult(
                 unfollowedA1,
                 PulseScreenResult.FollowingSetSynced(followingUserIds = setOf("a3", "a4"))
             )
             assertEquals(setOf("a3", "a4"), synced.followingUserIds)
-
             val followerSynced = viewModel.handleResult(
                 synced,
                 PulseScreenResult.FollowerSetSynced(followerUserIds = setOf("f1", "f2"))

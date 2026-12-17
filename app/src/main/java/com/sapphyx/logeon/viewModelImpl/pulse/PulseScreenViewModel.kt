@@ -3,6 +3,7 @@ package com.sapphyx.logeon.viewModelImpl.pulse
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.cache.CacheDataSource
+import com.sapphyx.logeon.data.model.CommentSortOption
 import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.repository.VideoRepository
@@ -66,7 +67,6 @@ class PulseScreenViewModel @Inject constructor(
                 previousState.copy(followingUserIds = updatedFollowing)
             }
 
-
             is PulseScreenResult.FeedError ->
                 previousState.copy(
                     isLoading = false,
@@ -122,7 +122,15 @@ class PulseScreenViewModel @Inject constructor(
                 previousState.copy(
                     activeCommentsShort = result.shortVideo,
                     commentsSheetBaseCount = result.shortVideo.commentCount,
+                    commentSortOption = result.sortOption,
                     comments = emptyList(),
+                    likedCommentIds = emptySet(),
+                    repliesByParentId = emptyMap(),
+                    expandedReplyParentIds = emptySet(),
+                    loadingRepliesParentIds = emptySet(),
+                    replyingToComment = null,
+                    deletingCommentIds = emptySet(),
+                    commentPendingDeletion = null,
                     isCommentsLoading = true,
                     hasMoreComments = false,
                     isLoadingMoreComments = false,
@@ -134,11 +142,27 @@ class PulseScreenViewModel @Inject constructor(
                 previousState.copy(
                     activeCommentsShort = null,
                     comments = emptyList(),
+                    likedCommentIds = emptySet(),
+                    repliesByParentId = emptyMap(),
+                    expandedReplyParentIds = emptySet(),
+                    loadingRepliesParentIds = emptySet(),
+                    replyingToComment = null,
+                    deletingCommentIds = emptySet(),
+                    commentPendingDeletion = null,
                     isCommentsLoading = false,
                     hasMoreComments = false,
                     isLoadingMoreComments = false,
                     commentInput = COMMENT_INPUT_EMPTY_STRING,
                     isSubmittingComment = false
+                )
+
+            is PulseScreenResult.CommentSortOptionChanged ->
+                previousState.copy(
+                    commentSortOption = result.sortOption,
+                    comments = emptyList(),
+                    isCommentsLoading = true,
+                    hasMoreComments = false,
+                    isLoadingMoreComments = false
                 )
 
             is PulseScreenResult.CommentsUpdated -> {
@@ -166,6 +190,7 @@ class PulseScreenViewModel @Inject constructor(
                 }
                 previousState.copy(
                     comments = mergedComments,
+                    likedCommentIds = previousState.likedCommentIds + result.likedCommentIds,
                     isCommentsLoading = false,
                     hasMoreComments = hasMore,
                     shorts = updatedShorts,
@@ -181,6 +206,7 @@ class PulseScreenViewModel @Inject constructor(
                     (previousState.comments + result.newComments).distinctBy { it.commentId }
                 previousState.copy(
                     comments = mergedComments,
+                    likedCommentIds = previousState.likedCommentIds + result.likedCommentIds,
                     isLoadingMoreComments = false,
                     hasMoreComments = result.hasMore
                 )
@@ -190,6 +216,9 @@ class PulseScreenViewModel @Inject constructor(
                 previousState.copy(
                     commentInput = result.text.take(VideoRepository.MAX_COMMENT_LENGTH)
                 )
+
+            is PulseScreenResult.ReplyingToCommentChanged ->
+                previousState.copy(replyingToComment = result.comment)
 
             is PulseScreenResult.CommentSubmitting ->
                 previousState.copy(isSubmittingComment = true)
@@ -212,10 +241,27 @@ class PulseScreenViewModel @Inject constructor(
                         active
                     }
                 }
+                val parentId = result.createdComment.parentCommentId
+                val updatedRepliesMap = if (parentId != null) {
+                    val existing = previousState.repliesByParentId[parentId].orEmpty()
+                    previousState.repliesByParentId + (
+                            parentId to (existing + result.createdComment).distinctBy { it.commentId }
+                            )
+                } else {
+                    previousState.repliesByParentId
+                }
+                val updatedExpandedParents = if (parentId != null) {
+                    previousState.expandedReplyParentIds + parentId
+                } else {
+                    previousState.expandedReplyParentIds
+                }
                 previousState.copy(
                     isSubmittingComment = false,
-                    commentInput = "",
+                    commentInput = COMMENT_INPUT_EMPTY_STRING,
+                    replyingToComment = null,
                     commentsSheetBaseCount = newBase,
+                    repliesByParentId = updatedRepliesMap,
+                    expandedReplyParentIds = updatedExpandedParents,
                     shorts = updatedShorts,
                     activeCommentsShort = updatedActive
                 )
@@ -224,6 +270,143 @@ class PulseScreenViewModel @Inject constructor(
             is PulseScreenResult.CommentSubmitError -> {
                 emitEffect(PulseScreenEffect.ShowSnackbar(result.message))
                 previousState.copy(isSubmittingComment = false)
+            }
+
+            is PulseScreenResult.CommentLikeUpdated -> {
+                val updatedLikedCommentIds = if (result.isLiked) {
+                    previousState.likedCommentIds + result.commentId
+                } else {
+                    previousState.likedCommentIds - result.commentId
+                }
+                val parentId = result.parentCommentId
+                val updatedTopComments = if (parentId == null) {
+                    previousState.comments.map { item ->
+                        if (item.commentId == result.commentId) {
+                            item.copy(
+                                likeCount = (item.likeCount + result.deltaCount).coerceAtLeast(
+                                    0L
+                                )
+                            )
+                        } else {
+                            item
+                        }
+                    }
+                } else {
+                    previousState.comments
+                }
+                val updatedRepliesMap = if (parentId != null) {
+                    val currentReplies = previousState.repliesByParentId[parentId].orEmpty()
+                    val nextReplies = currentReplies.map { reply ->
+                        if (reply.commentId == result.commentId) {
+                            reply.copy(
+                                likeCount = (reply.likeCount + result.deltaCount).coerceAtLeast(
+                                    0L
+                                )
+                            )
+                        } else {
+                            reply
+                        }
+                    }
+                    previousState.repliesByParentId + (parentId to nextReplies)
+                } else {
+                    previousState.repliesByParentId
+                }
+                previousState.copy(
+                    likedCommentIds = updatedLikedCommentIds,
+                    comments = updatedTopComments,
+                    repliesByParentId = updatedRepliesMap
+                )
+            }
+
+            is PulseScreenResult.CommentRepliesLoading ->
+                previousState.copy(
+                    loadingRepliesParentIds = previousState.loadingRepliesParentIds + result.parentCommentId
+                )
+
+            is PulseScreenResult.CommentRepliesLoaded ->
+                previousState.copy(
+                    loadingRepliesParentIds = previousState.loadingRepliesParentIds - result.parentCommentId,
+                    expandedReplyParentIds = previousState.expandedReplyParentIds + result.parentCommentId,
+                    repliesByParentId = previousState.repliesByParentId + (result.parentCommentId to result.replies),
+                    likedCommentIds = previousState.likedCommentIds + result.likedCommentIds
+                )
+
+            is PulseScreenResult.CommentRepliesVisibilityChanged -> {
+                val updatedExpanded = if (result.isExpanded) {
+                    previousState.expandedReplyParentIds + result.parentCommentId
+                } else {
+                    previousState.expandedReplyParentIds - result.parentCommentId
+                }
+                previousState.copy(
+                    loadingRepliesParentIds = previousState.loadingRepliesParentIds - result.parentCommentId,
+                    expandedReplyParentIds = updatedExpanded
+                )
+            }
+
+            is PulseScreenResult.DeleteCommentConfirmationRequested ->
+                previousState.copy(commentPendingDeletion = result.comment)
+
+            is PulseScreenResult.CommentDeleting ->
+                previousState.copy(
+                    commentPendingDeletion = null,
+                    deletingCommentIds = previousState.deletingCommentIds + result.commentId
+                )
+
+            is PulseScreenResult.CommentDeleted -> {
+                val deletedComment = result.comment
+                val parentId = deletedComment.parentCommentId
+                val decrement = result.deletedCount.toLong().coerceAtLeast(1L)
+                val newBase = (previousState.commentsSheetBaseCount - decrement).coerceAtLeast(0L)
+                val updatedTopComments = if (parentId == null) {
+                    previousState.comments.filterNot { it.commentId == deletedComment.commentId }
+                } else {
+                    previousState.comments.map { item ->
+                        if (item.commentId == parentId) {
+                            item.copy(replyCount = (item.replyCount - 1L).coerceAtLeast(0L))
+                        } else {
+                            item
+                        }
+                    }
+                }
+                val updatedRepliesMap = if (parentId == null) {
+                    previousState.repliesByParentId - deletedComment.commentId
+                } else {
+                    val remainingReplies = previousState.repliesByParentId[parentId]
+                        .orEmpty()
+                        .filterNot { it.commentId == deletedComment.commentId }
+                    previousState.repliesByParentId + (parentId to remainingReplies)
+                }
+                val targetCount = maxOf(newBase, updatedTopComments.size.toLong())
+                val updatedShorts = previousState.shorts.map { item ->
+                    if (item.shortId == result.shortId) {
+                        item.copy(commentCount = targetCount)
+                    } else {
+                        item
+                    }
+                }
+                val updatedActive = previousState.activeCommentsShort?.let { active ->
+                    if (active.shortId == result.shortId) {
+                        active.copy(commentCount = targetCount)
+                    } else {
+                        active
+                    }
+                }
+                previousState.copy(
+                    deletingCommentIds = previousState.deletingCommentIds - deletedComment.commentId,
+                    commentsSheetBaseCount = newBase,
+                    comments = updatedTopComments,
+                    repliesByParentId = updatedRepliesMap,
+                    likedCommentIds = previousState.likedCommentIds - deletedComment.commentId,
+                    shorts = updatedShorts,
+                    activeCommentsShort = updatedActive
+                )
+            }
+
+            is PulseScreenResult.CommentDeleteError -> {
+                emitEffect(PulseScreenEffect.ShowSnackbar(result.message))
+                previousState.copy(
+                    deletingCommentIds = previousState.deletingCommentIds - result.commentId
+                )
             }
 
             is PulseScreenResult.CurrentUserReady ->
@@ -253,7 +436,15 @@ data class PulseScreenState(
     val isMuted: Boolean = false,
     val cacheDataSourceFactory: CacheDataSource.Factory? = null,
     val activeCommentsShort: ShortVideo? = null,
+    val commentSortOption: CommentSortOption = CommentSortOption.MOST_POPULAR,
     val comments: List<ShortComment> = emptyList(),
+    val likedCommentIds: Set<String> = emptySet(),
+    val repliesByParentId: Map<String, List<ShortComment>> = emptyMap(),
+    val expandedReplyParentIds: Set<String> = emptySet(),
+    val loadingRepliesParentIds: Set<String> = emptySet(),
+    val replyingToComment: ShortComment? = null,
+    val deletingCommentIds: Set<String> = emptySet(),
+    val commentPendingDeletion: ShortComment? = null,
     val isCommentsLoading: Boolean = false,
     val hasMoreComments: Boolean = false,
     val isLoadingMoreComments: Boolean = false,
@@ -277,9 +468,41 @@ sealed interface PulseScreenAction {
 
     data class OpenCommentsClick(val shortVideo: ShortVideo) : PulseScreenAction
     data object DismissCommentsClick : PulseScreenAction
-    data class LoadMoreComments(val shortId: String, val afterCreatedAt: Long) : PulseScreenAction
+    data class ChangeCommentSortOption(val sortOption: CommentSortOption) : PulseScreenAction
+    data class LoadMoreComments(
+        val shortId: String,
+        val sortOption: CommentSortOption,
+        val lastComment: ShortComment
+    ) : PulseScreenAction
+
     data class CommentInputChanged(val text: String) : PulseScreenAction
-    data class SubmitCommentClick(val shortVideo: ShortVideo, val text: String) : PulseScreenAction
+    data class ReplyToCommentClick(val comment: ShortComment) : PulseScreenAction
+    data object CancelReplyClick : PulseScreenAction
+    data class SubmitCommentClick(
+        val shortVideo: ShortVideo,
+        val text: String,
+        val replyingToComment: ShortComment? = null
+    ) : PulseScreenAction
+
+    data class ToggleCommentLikeClick(
+        val shortId: String,
+        val comment: ShortComment,
+        val currentlyLiked: Boolean
+    ) : PulseScreenAction
+
+    data class ToggleRepliesExpandedClick(
+        val shortId: String,
+        val parentCommentId: String,
+        val currentlyExpanded: Boolean
+    ) : PulseScreenAction
+
+    data class RequestDeleteCommentClick(val comment: ShortComment) : PulseScreenAction
+    data object DismissDeleteCommentDialog : PulseScreenAction
+    data class ConfirmDeleteCommentClick(
+        val shortId: String,
+        val comment: ShortComment
+    ) : PulseScreenAction
+
     data class RecordWatchProgress(val shortVideo: ShortVideo, val watchedMs: Long) :
         PulseScreenAction
 
@@ -318,19 +541,65 @@ sealed interface PulseScreenResult {
         val deltaCount: Long
     ) : PulseScreenResult
 
-    data class CommentsSheetOpened(val shortVideo: ShortVideo) : PulseScreenResult
+    data class CommentsSheetOpened(
+        val shortVideo: ShortVideo,
+        val sortOption: CommentSortOption = CommentSortOption.MOST_POPULAR
+    ) : PulseScreenResult
+
     data object CommentsSheetDismissed : PulseScreenResult
-    data class CommentsUpdated(val comments: List<ShortComment>) : PulseScreenResult
+    data class CommentSortOptionChanged(val sortOption: CommentSortOption) : PulseScreenResult
+    data class CommentsUpdated(
+        val comments: List<ShortComment>,
+        val likedCommentIds: Set<String> = emptySet()
+    ) : PulseScreenResult
+
     data object CommentsLoadingMore : PulseScreenResult
     data class CommentsPageLoaded(
         val newComments: List<ShortComment>,
+        val likedCommentIds: Set<String> = emptySet(),
         val hasMore: Boolean
     ) : PulseScreenResult
 
     data class CommentInputUpdated(val text: String) : PulseScreenResult
+    data class ReplyingToCommentChanged(val comment: ShortComment?) : PulseScreenResult
     data object CommentSubmitting : PulseScreenResult
-    data class CommentSubmitted(val shortId: String) : PulseScreenResult
+    data class CommentSubmitted(
+        val shortId: String,
+        val createdComment: ShortComment
+    ) : PulseScreenResult
+
     data class CommentSubmitError(val message: String) : PulseScreenResult
+    data class CommentLikeUpdated(
+        val commentId: String,
+        val parentCommentId: String?,
+        val isLiked: Boolean,
+        val deltaCount: Long
+    ) : PulseScreenResult
+
+    data class CommentRepliesLoading(val parentCommentId: String) : PulseScreenResult
+    data class CommentRepliesLoaded(
+        val parentCommentId: String,
+        val replies: List<ShortComment>,
+        val likedCommentIds: Set<String>
+    ) : PulseScreenResult
+
+    data class CommentRepliesVisibilityChanged(
+        val parentCommentId: String,
+        val isExpanded: Boolean
+    ) : PulseScreenResult
+
+    data class DeleteCommentConfirmationRequested(val comment: ShortComment?) : PulseScreenResult
+    data class CommentDeleting(val commentId: String) : PulseScreenResult
+    data class CommentDeleted(
+        val shortId: String,
+        val comment: ShortComment,
+        val deletedCount: Int
+    ) : PulseScreenResult
+
+    data class CommentDeleteError(
+        val commentId: String,
+        val message: String
+    ) : PulseScreenResult
 
     data class FollowUpdated(
         val targetUid: String,

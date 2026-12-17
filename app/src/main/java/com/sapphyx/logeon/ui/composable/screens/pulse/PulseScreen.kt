@@ -211,13 +211,64 @@ object PulseScreen :
                 isSubmitting = state.isSubmittingComment,
                 hasMoreComments = state.hasMoreComments,
                 isLoadingMore = state.isLoadingMoreComments,
+                currentUserUid = state.currentUid,
+                sortOption = state.commentSortOption,
+                onSortOptionChanged = { option ->
+                    processUiAction(PulseScreenAction.ChangeCommentSortOption(option))
+                },
+                likedCommentIds = state.likedCommentIds,
+                onToggleCommentLike = { comment, currentlyLiked ->
+                    processUiAction(
+                        PulseScreenAction.ToggleCommentLikeClick(
+                            shortId = targetShort.shortId,
+                            comment = comment,
+                            currentlyLiked = currentlyLiked
+                        )
+                    )
+                },
+                repliesByParentId = state.repliesByParentId,
+                expandedReplyParentIds = state.expandedReplyParentIds,
+                loadingRepliesParentIds = state.loadingRepliesParentIds,
+                onToggleRepliesExpanded = { parentCommentId, currentlyExpanded ->
+                    processUiAction(
+                        PulseScreenAction.ToggleRepliesExpandedClick(
+                            shortId = targetShort.shortId,
+                            parentCommentId = parentCommentId,
+                            currentlyExpanded = currentlyExpanded
+                        )
+                    )
+                },
+                replyingToComment = state.replyingToComment,
+                onReplyClick = { comment ->
+                    processUiAction(PulseScreenAction.ReplyToCommentClick(comment))
+                },
+                onCancelReply = {
+                    processUiAction(PulseScreenAction.CancelReplyClick)
+                },
+                deletingCommentIds = state.deletingCommentIds,
+                commentPendingDeletion = state.commentPendingDeletion,
+                onRequestDeleteComment = { comment ->
+                    processUiAction(PulseScreenAction.RequestDeleteCommentClick(comment))
+                },
+                onDismissDeleteDialog = {
+                    processUiAction(PulseScreenAction.DismissDeleteCommentDialog)
+                },
+                onConfirmDeleteComment = { comment ->
+                    processUiAction(
+                        PulseScreenAction.ConfirmDeleteCommentClick(
+                            shortId = targetShort.shortId,
+                            comment = comment
+                        )
+                    )
+                },
                 onLoadMore = {
-                    val lastCreatedAt = state.comments.lastOrNull()?.createdAt
-                    if (lastCreatedAt != null) {
+                    val lastComment = state.comments.lastOrNull()
+                    if (lastComment != null) {
                         processUiAction(
                             PulseScreenAction.LoadMoreComments(
                                 shortId = targetShort.shortId,
-                                afterCreatedAt = lastCreatedAt
+                                sortOption = state.commentSortOption,
+                                lastComment = lastComment
                             )
                         )
                     }
@@ -226,8 +277,9 @@ object PulseScreen :
                 onSubmitClick = {
                     processUiAction(
                         PulseScreenAction.SubmitCommentClick(
-                            targetShort,
-                            state.commentInput
+                            shortVideo = targetShort,
+                            text = state.commentInput,
+                            replyingToComment = state.replyingToComment
                         )
                     )
                 },

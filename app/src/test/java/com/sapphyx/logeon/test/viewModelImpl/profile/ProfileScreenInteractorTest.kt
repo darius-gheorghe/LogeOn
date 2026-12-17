@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.media3.datasource.cache.CacheDataSource
 import app.cash.turbine.test
 import com.google.firebase.auth.FirebaseUser
+import com.sapphyx.logeon.data.model.CommentSortOption
 import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
@@ -58,6 +59,7 @@ class ProfileScreenInteractorTest {
         videoRepository = mockk()
         cacheDataSourceFactory = mockk(relaxed = true)
         every { videoRepository.cacheDataSourceFactory } returns cacheDataSourceFactory
+        coEvery { videoRepository.getLikedCommentIds(any(), any(), any()) } returns emptySet()
         interactor = ProfileScreenInteractor(authRepository, userRepository, videoRepository)
     }
 
@@ -72,7 +74,7 @@ class ProfileScreenInteractorTest {
     }
 
     @Test
-    fun `initResults emits VideoCacheReady and maps UserProfileState and UserShortsState`() =
+    fun `initResults emits VideoCacheReady, CurrentUserReady, and maps UserProfileState and UserShortsState`() =
         runTest {
             val mockUser: FirebaseUser = mockk { every { uid } returns "uid-1" }
             val profile = UserProfile(
@@ -100,10 +102,11 @@ class ProfileScreenInteractorTest {
                 videoRepository.getLikedShortIds("uid-1", listOf("s1"))
             } returns setOf("s1")
 
-            // 1 cache + 2 profile + 3 shorts + 1 initial CommentsUpdated(emptyList()) = 7
-            val results = interactor.initResults().take(7).toList()
+            // 1 cache + 1 currentUser + 2 profile + 3 shorts + 1 initial CommentsUpdated(emptyList()) = 8
+            val results = interactor.initResults().take(8).toList()
 
             assertTrue(results.contains(ProfileScreenResult.VideoCacheReady(cacheDataSourceFactory)))
+            assertTrue(results.contains(ProfileScreenResult.CurrentUserReady("uid-1")))
             assertTrue(results.contains(ProfileScreenResult.Loading))
             assertTrue(
                 results.contains(
@@ -150,9 +153,10 @@ class ProfileScreenInteractorTest {
             UserShortsState.Error("Shorts failed")
         )
 
-        // 1 cache + 2 profile + 1 shorts + 1 initial CommentsUpdated = 5
-        val results = interactor.initResults().take(5).toList()
+        // 1 cache + 1 currentUser + 2 profile + 1 shorts + 1 initial CommentsUpdated = 6
+        val results = interactor.initResults().take(6).toList()
         assertTrue(results.contains(ProfileScreenResult.VideoCacheReady(cacheDataSourceFactory)))
+        assertTrue(results.contains(ProfileScreenResult.CurrentUserReady("uid-1")))
         assertTrue(results.contains(ProfileScreenResult.LoadError("Profile not found.")))
         assertTrue(results.contains(ProfileScreenResult.LoadError("Network error")))
         assertTrue(results.contains(ProfileScreenResult.ShortsLoadError("Shorts failed")))
@@ -233,7 +237,6 @@ class ProfileScreenInteractorTest {
                 photoUrl = null
             )
         }
-
         interactor.actionToResult(
             ProfileScreenAction.SaveProfileClick(
                 oldUsername = "alex",
@@ -254,7 +257,6 @@ class ProfileScreenInteractorTest {
             assertEquals(ProfileScreenResult.SaveSuccess, awaitItem())
             awaitComplete()
         }
-
         coVerify(exactly = 1) {
             videoRepository.syncAuthorProfileOnShorts(
                 authorUid = "uid-1",
@@ -284,7 +286,6 @@ class ProfileScreenInteractorTest {
                     photoUrl = uploadedUrl
                 )
             } returns flowOf(UpdateProfileResponse.Success)
-
             coJustRun {
                 videoRepository.syncAuthorProfileOnShorts(
                     authorUid = "uid-1",
@@ -293,7 +294,6 @@ class ProfileScreenInteractorTest {
                     photoUrl = uploadedUrl
                 )
             }
-
             interactor.actionToResult(
                 ProfileScreenAction.SaveProfileClick(
                     oldUsername = "alex",
@@ -337,7 +337,6 @@ class ProfileScreenInteractorTest {
                 photoUrl = null
             )
         } returns flowOf(UpdateProfileResponse.Success)
-
         coJustRun {
             videoRepository.syncAuthorProfileOnShorts(
                 authorUid = "uid-1",
@@ -346,7 +345,6 @@ class ProfileScreenInteractorTest {
                 photoUrl = null
             )
         }
-
         interactor.actionToResult(
             ProfileScreenAction.SaveProfileClick(
                 oldUsername = "alex",
@@ -469,7 +467,7 @@ class ProfileScreenInteractorTest {
     }
 
     @Test
-    fun `simple UI actions, Shorts player actions, and comment sheet actions map to expected results`() =
+    fun `simple UI actions, Shorts player actions, comment sort, reply, and delete dialog actions map to expected results`() =
         runTest {
             val mockUser: FirebaseUser = mockk { every { uid } returns "uid-1" }
             every { authRepository.currentUser } returns mockUser
@@ -478,7 +476,12 @@ class ProfileScreenInteractorTest {
             val photoUri = Uri.parse("content://media/external/images/media/42")
             val shortVideo = ShortVideo(shortId = "s1", authorUid = "uid-1")
             val comment = ShortComment(commentId = "c1", shortId = "s1", text = "Awesome!")
-            every { videoRepository.observeShortComments("s1") } returns flowOf(listOf(comment))
+            every {
+                videoRepository.observeShortComments("s1", CommentSortOption.MOST_POPULAR)
+            } returns flowOf(listOf(comment))
+            coEvery {
+                videoRepository.getLikedCommentIds("uid-1", "s1", listOf("c1"))
+            } returns setOf("c1")
             interactor.actionToResult(ProfileScreenAction.EditClick).test {
                 assertEquals(ProfileScreenResult.EditModeStarted, awaitItem())
                 awaitComplete()
@@ -515,21 +518,42 @@ class ProfileScreenInteractorTest {
                 awaitComplete()
             }
             interactor.actionToResult(ProfileScreenAction.OpenCommentsClick(shortVideo)).test {
-                assertEquals(ProfileScreenResult.CommentsSheetOpened(shortVideo), awaitItem())
+                assertEquals(
+                    ProfileScreenResult.CommentsSheetOpened(
+                        shortVideo = shortVideo,
+                        sortOption = CommentSortOption.MOST_POPULAR
+                    ),
+                    awaitItem()
+                )
                 awaitComplete()
             }
-            // CacheFactoryReady + CommentsUpdated(listOf(comment)) = 2 emissions
-            val activeCommentsResults = interactor.initResults().take(2).toList()
+            // CacheFactoryReady + CurrentUserReady + CommentsUpdated(listOf(comment), setOf("c1")) = 3 emissions
+            val activeCommentsResults = interactor.initResults().take(3).toList()
             assertTrue(
                 activeCommentsResults.contains(
-                    ProfileScreenResult.CommentsUpdated(listOf(comment))
+                    ProfileScreenResult.CommentsUpdated(
+                        comments = listOf(comment),
+                        likedCommentIds = setOf("c1")
+                    )
                 )
             )
+            // ChangeCommentSortOption emits CommentSortOptionChanged
+            interactor.actionToResult(
+                ProfileScreenAction.ChangeCommentSortOption(CommentSortOption.NEWEST)
+            ).test {
+                assertEquals(
+                    ProfileScreenResult.CommentSortOptionChanged(CommentSortOption.NEWEST),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
             // Error in observeShortComments falls back to emptyList()
-            every { videoRepository.observeShortComments("s1") } returns flow {
+            every {
+                videoRepository.observeShortComments("s1", CommentSortOption.NEWEST)
+            } returns flow {
                 throw RuntimeException("Stream failed")
             }
-            val errorCommentsResults = interactor.initResults().take(2).toList()
+            val errorCommentsResults = interactor.initResults().take(3).toList()
             assertTrue(
                 errorCommentsResults.contains(
                     ProfileScreenResult.CommentsUpdated(emptyList())
@@ -537,6 +561,28 @@ class ProfileScreenInteractorTest {
             )
             interactor.actionToResult(ProfileScreenAction.CommentInputChanged("typed")).test {
                 assertEquals(ProfileScreenResult.CommentInputUpdated("typed"), awaitItem())
+                awaitComplete()
+            }
+            interactor.actionToResult(ProfileScreenAction.ReplyToCommentClick(comment)).test {
+                assertEquals(ProfileScreenResult.ReplyingToCommentChanged(comment), awaitItem())
+                awaitComplete()
+            }
+            interactor.actionToResult(ProfileScreenAction.CancelReplyClick).test {
+                assertEquals(ProfileScreenResult.ReplyingToCommentChanged(null), awaitItem())
+                awaitComplete()
+            }
+            interactor.actionToResult(ProfileScreenAction.RequestDeleteCommentClick(comment)).test {
+                assertEquals(
+                    ProfileScreenResult.DeleteCommentConfirmationRequested(comment),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            interactor.actionToResult(ProfileScreenAction.DismissDeleteCommentDialog).test {
+                assertEquals(
+                    ProfileScreenResult.DeleteCommentConfirmationRequested(null),
+                    awaitItem()
+                )
                 awaitComplete()
             }
             interactor.actionToResult(ProfileScreenAction.DismissCommentsClick).test {
@@ -596,35 +642,103 @@ class ProfileScreenInteractorTest {
         }
 
     @Test
-    fun `SubmitCommentClick resolves profile, posts comment, and handles blank or error states`() =
+    fun `SubmitCommentClick resolves profile, posts top-level and reply comments, and handles blank or error states`() =
         runTest {
-            val mockUser: FirebaseUser = mockk(relaxed = true) { every { uid } returns "uid-1" }
+            val mockUser: FirebaseUser = mockk(relaxed = true) {
+                every { uid } returns "uid-1"
+                every { displayName } returns "Alex Smith!"
+                every { photoUrl } returns null
+            }
             every { authRepository.currentUser } returns mockUser
             val short1 = ShortVideo(shortId = "s1", authorUid = "uid-1")
             val cachedProfile = UserProfile(uid = "uid-1", username = "alex")
+
             // Blank text -> no-op
             interactor.actionToResult(ProfileScreenAction.SubmitCommentClick(short1, "   ")).test {
                 awaitComplete()
             }
-            // Cached profile fast-path
+
+            // Cached profile fast-path (top-level comment)
+            val createdTop = ShortComment(
+                commentId = "c_top",
+                shortId = "s1",
+                authorUid = "uid-1",
+                text = "My comment"
+            )
             every { userRepository.getCachedUserProfile("uid-1") } returns cachedProfile
             coEvery {
                 videoRepository.addComment(
-                    short1,
-                    cachedProfile,
-                    "My comment"
+                    short = short1,
+                    authorProfile = cachedProfile,
+                    text = "My comment",
+                    parentCommentId = null,
+                    replyToUid = null,
+                    replyToUsername = null
                 )
-            } returns ShortComment()
+            } returns createdTop
             interactor.actionToResult(
                 ProfileScreenAction.SubmitCommentClick(short1, "  My comment  ")
             ).test {
                 assertEquals(ProfileScreenResult.CommentSubmitting, awaitItem())
-                assertEquals(ProfileScreenResult.CommentSubmitted("s1"), awaitItem())
+                assertEquals(
+                    ProfileScreenResult.CommentSubmitted("s1", createdTop),
+                    awaitItem()
+                )
                 awaitComplete()
             }
+
+            // Reply to a nested reply normalizes parentCommentId to root commentId
+            val nestedTarget = ShortComment(
+                commentId = "r1",
+                shortId = "s1",
+                authorUid = "uid-2",
+                authorUsername = "sam",
+                parentCommentId = "c_root"
+            )
+            val createdReply = ShortComment(
+                commentId = "r2",
+                shortId = "s1",
+                authorUid = "uid-1",
+                text = "Reply text",
+                parentCommentId = "c_root",
+                replyToUid = "uid-2",
+                replyToUsername = "sam"
+            )
+            coEvery {
+                videoRepository.addComment(
+                    short = short1,
+                    authorProfile = cachedProfile,
+                    text = "Reply text",
+                    parentCommentId = "c_root",
+                    replyToUid = "uid-2",
+                    replyToUsername = "sam"
+                )
+            } returns createdReply
+            interactor.actionToResult(
+                ProfileScreenAction.SubmitCommentClick(
+                    shortVideo = short1,
+                    text = "Reply text",
+                    replyingToComment = nestedTarget
+                )
+            ).test {
+                assertEquals(ProfileScreenResult.CommentSubmitting, awaitItem())
+                assertEquals(
+                    ProfileScreenResult.CommentSubmitted("s1", createdReply),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+
             // Repository failure with custom & null message
             coEvery {
-                videoRepository.addComment(short1, cachedProfile, "Fail 1")
+                videoRepository.addComment(
+                    short = short1,
+                    authorProfile = cachedProfile,
+                    text = "Fail 1",
+                    parentCommentId = null,
+                    replyToUid = null,
+                    replyToUsername = null
+                )
             } throws RuntimeException("Custom error")
             interactor.actionToResult(ProfileScreenAction.SubmitCommentClick(short1, "Fail 1"))
                 .test {
@@ -636,7 +750,14 @@ class ProfileScreenInteractorTest {
                     awaitComplete()
                 }
             coEvery {
-                videoRepository.addComment(short1, cachedProfile, "Fail 2")
+                videoRepository.addComment(
+                    short = short1,
+                    authorProfile = cachedProfile,
+                    text = "Fail 2",
+                    parentCommentId = null,
+                    replyToUid = null,
+                    replyToUsername = null
+                )
             } throws RuntimeException()
             interactor.actionToResult(ProfileScreenAction.SubmitCommentClick(short1, "Fail 2"))
                 .test {
@@ -647,6 +768,7 @@ class ProfileScreenInteractorTest {
                     )
                     awaitComplete()
                 }
+
             // Cache miss -> observeUserProfile Success path
             every { userRepository.getCachedUserProfile("uid-1") } returns null
             val observedProfile = UserProfile(uid = "uid-1", username = "observed_alex")
@@ -654,67 +776,256 @@ class ProfileScreenInteractorTest {
                 UserProfileState.Loading,
                 UserProfileState.Success(observedProfile)
             )
+            val createdObserved = ShortComment(commentId = "c_obs", text = "Observed")
             coEvery {
                 videoRepository.addComment(
-                    short1,
-                    observedProfile,
-                    "Observed"
+                    short = short1,
+                    authorProfile = observedProfile,
+                    text = "Observed",
+                    parentCommentId = null,
+                    replyToUid = null,
+                    replyToUsername = null
                 )
-            } returns ShortComment()
+            } returns createdObserved
             interactor.actionToResult(ProfileScreenAction.SubmitCommentClick(short1, "Observed"))
                 .test {
                     assertEquals(ProfileScreenResult.CommentSubmitting, awaitItem())
-                    assertEquals(ProfileScreenResult.CommentSubmitted("s1"), awaitItem())
+                    assertEquals(
+                        ProfileScreenResult.CommentSubmitted("s1", createdObserved),
+                        awaitItem()
+                    )
                     awaitComplete()
                 }
+
             // Cache miss + NotFound -> FirebaseUser fallback (displayName present & null)
             every { userRepository.observeUserProfile("uid-1") } returns flowOf(UserProfileState.NotFound)
-            every { mockUser.displayName } returns "Alex Smith!"
-            every { mockUser.photoUrl } returns null
+            val expectedFallback1 = UserProfile(
+                uid = "uid-1",
+                username = "alex_smith_",
+                displayName = "Alex Smith!",
+                photoUrl = null
+            )
+            val createdFallback1 = ShortComment(commentId = "c_fb1", text = "Fallback 1")
             coEvery {
                 videoRepository.addComment(
-                    short1,
-                    any(),
-                    "Fallback 1"
+                    short = short1,
+                    authorProfile = expectedFallback1,
+                    text = "Fallback 1",
+                    parentCommentId = null,
+                    replyToUid = null,
+                    replyToUsername = null
                 )
-            } returns ShortComment()
+            } returns createdFallback1
             interactor.actionToResult(ProfileScreenAction.SubmitCommentClick(short1, "Fallback 1"))
                 .test {
                     assertEquals(ProfileScreenResult.CommentSubmitting, awaitItem())
-                    assertEquals(ProfileScreenResult.CommentSubmitted("s1"), awaitItem())
+                    assertEquals(
+                        ProfileScreenResult.CommentSubmitted("s1", createdFallback1),
+                        awaitItem()
+                    )
                     awaitComplete()
                 }
-            coVerify {
-                videoRepository.addComment(
-                    short1,
-                    match { it.uid == "uid-1" && it.username == "alex_smith_" },
-                    "Fallback 1"
-                )
+
+            val nullNameUser: FirebaseUser = mockk(relaxed = true) {
+                every { uid } returns "uid-1"
+                every { displayName } returns null
+                every { photoUrl } returns null
             }
-            every { mockUser.displayName } returns null
+            every { authRepository.currentUser } returns nullNameUser
+            val expectedFallback2 = UserProfile(
+                uid = "uid-1",
+                username = "user",
+                displayName = null,
+                photoUrl = null
+            )
+            val createdFallback2 = ShortComment(commentId = "c_fb2", text = "Fallback 2")
             coEvery {
                 videoRepository.addComment(
-                    short1,
-                    any(),
-                    "Fallback 2"
+                    short = short1,
+                    authorProfile = expectedFallback2,
+                    text = "Fallback 2",
+                    parentCommentId = null,
+                    replyToUid = null,
+                    replyToUsername = null
                 )
-            } returns ShortComment()
+            } returns createdFallback2
             interactor.actionToResult(ProfileScreenAction.SubmitCommentClick(short1, "Fallback 2"))
                 .test {
                     assertEquals(ProfileScreenResult.CommentSubmitting, awaitItem())
-                    assertEquals(ProfileScreenResult.CommentSubmitted("s1"), awaitItem())
+                    assertEquals(
+                        ProfileScreenResult.CommentSubmitted("s1", createdFallback2),
+                        awaitItem()
+                    )
                     awaitComplete()
                 }
-            coVerify {
-                videoRepository.addComment(
-                    short1,
-                    match { it.uid == "uid-1" && it.username == "user" },
-                    "Fallback 2"
-                )
-            }
+
             // Signed out -> no-op
             every { authRepository.currentUser } returns null
             interactor.actionToResult(ProfileScreenAction.SubmitCommentClick(short1, "Hi")).test {
+                awaitComplete()
+            }
+        }
+
+    @Test
+    fun `ToggleCommentLikeClick emits optimistic CommentLikeUpdated and rolls back on failure`() =
+        runTest {
+            val mockUser: FirebaseUser = mockk { every { uid } returns "uid-1" }
+            every { authRepository.currentUser } returns mockUser
+            val comment = ShortComment(commentId = "c1", shortId = "s1", parentCommentId = "p1")
+            coEvery {
+                videoRepository.toggleCommentLike("uid-1", "s1", "c1", false)
+            } returns true
+            interactor.actionToResult(
+                ProfileScreenAction.ToggleCommentLikeClick(
+                    shortId = "s1",
+                    comment = comment,
+                    currentlyLiked = false
+                )
+            ).test {
+                assertEquals(
+                    ProfileScreenResult.CommentLikeUpdated(
+                        commentId = "c1",
+                        parentCommentId = "p1",
+                        isLiked = true,
+                        deltaCount = 1L
+                    ),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            coEvery {
+                videoRepository.toggleCommentLike("uid-1", "s1", "c1", true)
+            } throws RuntimeException("Error")
+            interactor.actionToResult(
+                ProfileScreenAction.ToggleCommentLikeClick(
+                    shortId = "s1",
+                    comment = comment,
+                    currentlyLiked = true
+                )
+            ).test {
+                assertEquals(
+                    ProfileScreenResult.CommentLikeUpdated(
+                        commentId = "c1",
+                        parentCommentId = "p1",
+                        isLiked = false,
+                        deltaCount = -1L
+                    ),
+                    awaitItem()
+                )
+                assertEquals(
+                    ProfileScreenResult.CommentLikeUpdated(
+                        commentId = "c1",
+                        parentCommentId = "p1",
+                        isLiked = true,
+                        deltaCount = 1L
+                    ),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+        }
+
+    @Test
+    fun `ToggleRepliesExpandedClick collapses when expanded and loads replies with likedIds when collapsed`() =
+        runTest {
+            val mockUser: FirebaseUser = mockk { every { uid } returns "uid-1" }
+            every { authRepository.currentUser } returns mockUser
+            val reply1 = ShortComment(commentId = "r1", shortId = "s1", parentCommentId = "c1")
+            interactor.actionToResult(
+                ProfileScreenAction.ToggleRepliesExpandedClick(
+                    shortId = "s1",
+                    parentCommentId = "c1",
+                    currentlyExpanded = true
+                )
+            ).test {
+                assertEquals(
+                    ProfileScreenResult.CommentRepliesVisibilityChanged(
+                        parentCommentId = "c1",
+                        isExpanded = false
+                    ),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            coEvery { videoRepository.getCommentReplies("s1", "c1") } returns listOf(reply1)
+            coEvery {
+                videoRepository.getLikedCommentIds("uid-1", "s1", listOf("r1"))
+            } returns setOf("r1")
+            interactor.actionToResult(
+                ProfileScreenAction.ToggleRepliesExpandedClick(
+                    shortId = "s1",
+                    parentCommentId = "c1",
+                    currentlyExpanded = false
+                )
+            ).test {
+                assertEquals(ProfileScreenResult.CommentRepliesLoading("c1"), awaitItem())
+                assertEquals(
+                    ProfileScreenResult.CommentRepliesLoaded(
+                        parentCommentId = "c1",
+                        replies = listOf(reply1),
+                        likedCommentIds = setOf("r1")
+                    ),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            coEvery {
+                videoRepository.getCommentReplies("s1", "c1")
+            } throws RuntimeException("Failed")
+            interactor.actionToResult(
+                ProfileScreenAction.ToggleRepliesExpandedClick(
+                    shortId = "s1",
+                    parentCommentId = "c1",
+                    currentlyExpanded = false
+                )
+            ).test {
+                assertEquals(ProfileScreenResult.CommentRepliesLoading("c1"), awaitItem())
+                assertEquals(
+                    ProfileScreenResult.CommentRepliesVisibilityChanged(
+                        parentCommentId = "c1",
+                        isExpanded = false
+                    ),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+        }
+
+    @Test
+    fun `ConfirmDeleteCommentClick emits CommentDeleting and CommentDeleted or CommentDeleteError`() =
+        runTest {
+            val mockUser: FirebaseUser = mockk { every { uid } returns "uid-1" }
+            every { authRepository.currentUser } returns mockUser
+            val comment = ShortComment(commentId = "c1", shortId = "s1", authorUid = "uid-1")
+            coEvery { videoRepository.deleteComment("uid-1", "s1", comment) } returns 2
+            interactor.actionToResult(
+                ProfileScreenAction.ConfirmDeleteCommentClick("s1", comment)
+            ).test {
+                assertEquals(ProfileScreenResult.CommentDeleting("c1"), awaitItem())
+                assertEquals(
+                    ProfileScreenResult.CommentDeleted(
+                        shortId = "s1",
+                        comment = comment,
+                        deletedCount = 2
+                    ),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            coEvery {
+                videoRepository.deleteComment("uid-1", "s1", comment)
+            } throws RuntimeException("Delete failed")
+            interactor.actionToResult(
+                ProfileScreenAction.ConfirmDeleteCommentClick("s1", comment)
+            ).test {
+                assertEquals(ProfileScreenResult.CommentDeleting("c1"), awaitItem())
+                assertEquals(
+                    ProfileScreenResult.CommentDeleteError(
+                        commentId = "c1",
+                        message = "Delete failed"
+                    ),
+                    awaitItem()
+                )
                 awaitComplete()
             }
         }
@@ -803,8 +1114,8 @@ class ProfileScreenInteractorTest {
             UserProfileState.Success(profile)
         )
         every { videoRepository.observeUserShorts("uid-1") } returns flowOf()
-        // 1 cache + 1 profile + 1 initial CommentsUpdated = 3
-        val results = interactor.initResults().take(3).toList()
+        // 1 cache + 1 currentUser + 1 profile + 1 initial CommentsUpdated = 4
+        val results = interactor.initResults().take(4).toList()
         assertTrue(
             results.contains(
                 ProfileScreenResult.ProfileLoaded(
@@ -833,8 +1144,8 @@ class ProfileScreenInteractorTest {
         )
         every { videoRepository.observeUserShorts("uid-1") } returns flowOf()
         interactor.currentTimeMillisProvider = { utcMillis(2026, Calendar.NOVEMBER, 28) }
-        // 1 cache + 1 profile + 1 initial CommentsUpdated = 3
-        val results = interactor.initResults().take(3).toList()
+        // 1 cache + 1 currentUser + 1 profile + 1 initial CommentsUpdated = 4
+        val results = interactor.initResults().take(4).toList()
         assertTrue(results.contains(ProfileScreenResult.ProfileLoaded(profile = profile, age = 0)))
     }
 
@@ -860,8 +1171,10 @@ class ProfileScreenInteractorTest {
     }
 
     @Test
-    fun `LoadMoreComments emits CommentsLoadingMore and CommentsPageLoaded with accurate hasMore flag`() =
+    fun `LoadMoreComments emits CommentsLoadingMore and CommentsPageLoaded with accurate hasMore and likedIds`() =
         runTest {
+            val mockUser: FirebaseUser = mockk { every { uid } returns "uid-1" }
+            every { authRepository.currentUser } returns mockUser
             val fullPage = List(VideoRepository.COMMENTS_PAGE_SIZE.toInt()) { index ->
                 ShortComment(
                     commentId = "c$index",
@@ -871,6 +1184,7 @@ class ProfileScreenInteractorTest {
                     createdAt = 1_000L + index
                 )
             }
+            val lastPage1Comment = fullPage.last()
             val partialPage = listOf(
                 ShortComment(
                     commentId = "c_last",
@@ -880,37 +1194,66 @@ class ProfileScreenInteractorTest {
                     createdAt = 2_000L
                 )
             )
-
             coEvery {
-                videoRepository.loadMoreComments(shortId = "s1", afterCreatedAt = 999L)
+                videoRepository.loadMoreComments(
+                    shortId = "s1",
+                    sortOption = CommentSortOption.MOST_POPULAR,
+                    lastComment = lastPage1Comment
+                )
             } returns fullPage
             coEvery {
-                videoRepository.loadMoreComments(shortId = "s1", afterCreatedAt = 1_019L)
+                videoRepository.getLikedCommentIds(
+                    uid = "uid-1",
+                    shortId = "s1",
+                    commentIds = fullPage.map { it.commentId }
+                )
+            } returns setOf("c0")
+            coEvery {
+                videoRepository.loadMoreComments(
+                    shortId = "s1",
+                    sortOption = CommentSortOption.NEWEST,
+                    lastComment = partialPage.first()
+                )
             } returns partialPage
-
+            coEvery {
+                videoRepository.getLikedCommentIds(
+                    uid = "uid-1",
+                    shortId = "s1",
+                    commentIds = listOf("c_last")
+                )
+            } returns emptySet()
             // 1. Full page -> hasMore = true
             interactor.actionToResult(
-                ProfileScreenAction.LoadMoreComments(shortId = "s1", afterCreatedAt = 999L)
+                ProfileScreenAction.LoadMoreComments(
+                    shortId = "s1",
+                    sortOption = CommentSortOption.MOST_POPULAR,
+                    lastComment = lastPage1Comment
+                )
             ).test {
                 assertEquals(ProfileScreenResult.CommentsLoadingMore, awaitItem())
                 assertEquals(
                     ProfileScreenResult.CommentsPageLoaded(
                         newComments = fullPage,
+                        likedCommentIds = setOf("c0"),
                         hasMore = true
                     ),
                     awaitItem()
                 )
                 awaitComplete()
             }
-
             // 2. Partial page -> hasMore = false
             interactor.actionToResult(
-                ProfileScreenAction.LoadMoreComments(shortId = "s1", afterCreatedAt = 1_019L)
+                ProfileScreenAction.LoadMoreComments(
+                    shortId = "s1",
+                    sortOption = CommentSortOption.NEWEST,
+                    lastComment = partialPage.first()
+                )
             ).test {
                 assertEquals(ProfileScreenResult.CommentsLoadingMore, awaitItem())
                 assertEquals(
                     ProfileScreenResult.CommentsPageLoaded(
                         newComments = partialPage,
+                        likedCommentIds = emptySet(),
                         hasMore = false
                     ),
                     awaitItem()
@@ -924,13 +1267,11 @@ class ProfileScreenInteractorTest {
         val mockUser: FirebaseUser = mockk { every { uid } returns "uid-1" }
         val ownShort = ShortVideo(shortId = "s1", authorUid = "uid-1")
         every { authRepository.currentUser } returns mockUser
-
         interactor.actionToResult(
             ProfileScreenAction.ShortViewed(shortVideo = ownShort, watchedMs = 2_500L)
         ).test {
             awaitComplete()
         }
-
         coVerify(exactly = 0) { videoRepository.recordShortView(any(), any(), any()) }
     }
 
@@ -940,14 +1281,12 @@ class ProfileScreenInteractorTest {
         val otherShort = ShortVideo(shortId = "s2", authorUid = "uid-2")
         every { authRepository.currentUser } returns mockUser
         coEvery { videoRepository.recordShortView("uid-1", otherShort, 2_500L) } returns true
-
         interactor.actionToResult(
             ProfileScreenAction.ShortViewed(shortVideo = otherShort, watchedMs = 2_500L)
         ).test {
             assertEquals(ProfileScreenResult.ShortViewRecorded("s2"), awaitItem())
             awaitComplete()
         }
-
         // Duplicate session view -> recordShortView returns false -> no emission
         coEvery { videoRepository.recordShortView("uid-1", otherShort, 3_000L) } returns false
         interactor.actionToResult(
@@ -962,7 +1301,6 @@ class ProfileScreenInteractorTest {
         runTest {
             val mockUser: FirebaseUser = mockk { every { uid } returns "uid-1" }
             every { authRepository.currentUser } returns mockUser
-
             interactor.actionToResult(ProfileScreenAction.FollowingClick).test {
                 assertEquals(
                     ProfileScreenResult.NavigateToFollowingList(uid = "uid-1"),
@@ -970,7 +1308,6 @@ class ProfileScreenInteractorTest {
                 )
                 awaitComplete()
             }
-
             interactor.actionToResult(ProfileScreenAction.FollowersClick).test {
                 assertEquals(
                     ProfileScreenResult.NavigateToFollowerList(uid = "uid-1"),

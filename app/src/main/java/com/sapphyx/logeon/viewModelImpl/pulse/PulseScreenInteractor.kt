@@ -2,6 +2,7 @@ package com.sapphyx.logeon.viewModelImpl.pulse
 
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
+import com.sapphyx.logeon.data.model.CommentSortOption
 import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
@@ -13,6 +14,7 @@ import com.sapphyx.logeon.viewModel.BaseInteractor
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
@@ -33,7 +35,7 @@ class PulseScreenInteractor @Inject constructor(
 ) : BaseInteractor<PulseScreenAction, PulseScreenResult> {
 
     private val feedRefreshTrigger = MutableSharedFlow<Boolean>(extraBufferCapacity = 1)
-    private val activeCommentsShortId = MutableSharedFlow<String?>(extraBufferCapacity = 1)
+    private val activeCommentsSession = MutableStateFlow<Pair<String, CommentSortOption>?>(null)
 
     override fun initResults(): Flow<PulseScreenResult> = merge(
         flowOf(
@@ -79,20 +81,65 @@ class PulseScreenInteractor @Inject constructor(
                 toggleLike(action.shortVideo, action.currentlyLiked)
 
             is PulseScreenAction.OpenCommentsClick -> {
-                activeCommentsShortId.tryEmit(action.shortVideo.shortId)
-                flowOf(PulseScreenResult.CommentsSheetOpened(action.shortVideo))
+                val defaultSort = CommentSortOption.MOST_POPULAR
+                activeCommentsSession.value = action.shortVideo.shortId to defaultSort
+                flowOf(PulseScreenResult.CommentsSheetOpened(action.shortVideo, defaultSort))
             }
 
             is PulseScreenAction.DismissCommentsClick -> {
-                activeCommentsShortId.tryEmit(null)
+                activeCommentsSession.value = null
                 flowOf(PulseScreenResult.CommentsSheetDismissed)
+            }
+
+            is PulseScreenAction.ChangeCommentSortOption -> {
+                val shortId = activeCommentsSession.value?.first
+                if (!shortId.isNullOrBlank()) {
+                    activeCommentsSession.value = shortId to action.sortOption
+                }
+                flowOf(PulseScreenResult.CommentSortOptionChanged(action.sortOption))
             }
 
             is PulseScreenAction.CommentInputChanged ->
                 flowOf(PulseScreenResult.CommentInputUpdated(action.text))
 
+            is PulseScreenAction.ReplyToCommentClick ->
+                flowOf(PulseScreenResult.ReplyingToCommentChanged(action.comment))
+
+            is PulseScreenAction.CancelReplyClick ->
+                flowOf(PulseScreenResult.ReplyingToCommentChanged(null))
+
             is PulseScreenAction.SubmitCommentClick ->
-                submitComment(action.shortVideo, action.text)
+                submitComment(
+                    shortVideo = action.shortVideo,
+                    text = action.text,
+                    replyingToComment = action.replyingToComment
+                )
+
+            is PulseScreenAction.ToggleCommentLikeClick ->
+                toggleCommentLike(
+                    shortId = action.shortId,
+                    comment = action.comment,
+                    currentlyLiked = action.currentlyLiked
+                )
+
+            is PulseScreenAction.ToggleRepliesExpandedClick ->
+                toggleRepliesExpanded(
+                    shortId = action.shortId,
+                    parentCommentId = action.parentCommentId,
+                    currentlyExpanded = action.currentlyExpanded
+                )
+
+            is PulseScreenAction.RequestDeleteCommentClick ->
+                flowOf(PulseScreenResult.DeleteCommentConfirmationRequested(action.comment))
+
+            is PulseScreenAction.DismissDeleteCommentDialog ->
+                flowOf(PulseScreenResult.DeleteCommentConfirmationRequested(null))
+
+            is PulseScreenAction.ConfirmDeleteCommentClick ->
+                deleteComment(
+                    shortId = action.shortId,
+                    comment = action.comment
+                )
 
             is PulseScreenAction.RecordWatchProgress ->
                 recordWatch(action.shortVideo, action.watchedMs)
@@ -101,7 +148,11 @@ class PulseScreenInteractor @Inject constructor(
                 flow { videoRepository.precacheShort(action.videoUrl) }
 
             is PulseScreenAction.LoadMoreComments ->
-                loadMoreComments(action.shortId, action.afterCreatedAt)
+                loadMoreComments(
+                    shortId = action.shortId,
+                    sortOption = action.sortOption,
+                    lastComment = action.lastComment
+                )
 
             is PulseScreenAction.ShortViewed -> flow {
                 val uid = authRepository.currentUser?.uid ?: return@flow
@@ -151,32 +202,60 @@ class PulseScreenInteractor @Inject constructor(
         }
 
     private fun observeActiveShortComments(): Flow<PulseScreenResult> =
-        activeCommentsShortId.flatMapLatest { shortId ->
+        activeCommentsSession.flatMapLatest { session ->
+            val shortId = session?.first
+            val sortOption = session?.second ?: CommentSortOption.MOST_POPULAR
             if (shortId.isNullOrBlank()) {
-                flowOf(PulseScreenResult.CommentsUpdated(emptyList()))
+                flowOf(PulseScreenResult.CommentsUpdated(emptyList(), emptySet()))
             } else {
-                videoRepository.observeShortComments(shortId)
+                val uid = authRepository.currentUser?.uid.orEmpty()
+                videoRepository.observeShortComments(shortId, sortOption)
                     .map<List<ShortComment>, PulseScreenResult> { comments ->
-                        PulseScreenResult.CommentsUpdated(comments)
+                        val likedIds = if (uid.isNotBlank() && comments.isNotEmpty()) {
+                            videoRepository.getLikedCommentIds(
+                                uid = uid,
+                                shortId = shortId,
+                                commentIds = comments.map { it.commentId }
+                            )
+                        } else {
+                            emptySet()
+                        }
+                        PulseScreenResult.CommentsUpdated(
+                            comments = comments,
+                            likedCommentIds = likedIds
+                        )
                     }
                     .catch {
-                        emit(PulseScreenResult.CommentsUpdated(emptyList()))
+                        emit(PulseScreenResult.CommentsUpdated(emptyList(), emptySet()))
                     }
             }
         }
 
     private fun loadMoreComments(
         shortId: String,
-        afterCreatedAt: Long
+        sortOption: CommentSortOption,
+        lastComment: ShortComment
     ): Flow<PulseScreenResult> = flow {
         emit(PulseScreenResult.CommentsLoadingMore)
         val nextPage = videoRepository.loadMoreComments(
             shortId = shortId,
-            afterCreatedAt = afterCreatedAt
+            sortOption = sortOption,
+            lastComment = lastComment
         )
+        val uid = authRepository.currentUser?.uid.orEmpty()
+        val likedIds = if (uid.isNotBlank() && nextPage.isNotEmpty()) {
+            videoRepository.getLikedCommentIds(
+                uid = uid,
+                shortId = shortId,
+                commentIds = nextPage.map { it.commentId }
+            )
+        } else {
+            emptySet()
+        }
         emit(
             PulseScreenResult.CommentsPageLoaded(
                 newComments = nextPage,
+                likedCommentIds = likedIds,
                 hasMore = nextPage.size >= VideoRepository.COMMENTS_PAGE_SIZE
             )
         )
@@ -214,12 +293,12 @@ class PulseScreenInteractor @Inject constructor(
 
     private fun submitComment(
         shortVideo: ShortVideo,
-        text: String
+        text: String,
+        replyingToComment: ShortComment?
     ): Flow<PulseScreenResult> = flow {
         val uid = authRepository.currentUser?.uid ?: return@flow
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return@flow
-
         emit(PulseScreenResult.CommentSubmitting)
         try {
             val cachedProfile = userRepository.getCachedUserProfile(uid)
@@ -234,15 +313,141 @@ class PulseScreenInteractor @Inject constructor(
                         .orEmpty()
                         .ifBlank { DEFAULT_USERNAME }
                 )
-
-            videoRepository.addComment(
+            val resolvedParentId = replyingToComment?.let {
+                it.parentCommentId ?: it.commentId
+            }
+            val createdComment = videoRepository.addComment(
                 short = shortVideo,
                 authorProfile = profile,
-                text = trimmed
+                text = trimmed,
+                parentCommentId = resolvedParentId,
+                replyToUid = replyingToComment?.authorUid,
+                replyToUsername = replyingToComment?.authorUsername?.takeIf { it.isNotBlank() }
             )
-            emit(PulseScreenResult.CommentSubmitted(shortId = shortVideo.shortId))
+            emit(
+                PulseScreenResult.CommentSubmitted(
+                    shortId = shortVideo.shortId,
+                    createdComment = createdComment
+                )
+            )
         } catch (e: Exception) {
             emit(PulseScreenResult.CommentSubmitError(e.message ?: DEFAULT_COMMENT_ERROR))
+        }
+    }
+
+    private fun toggleCommentLike(
+        shortId: String,
+        comment: ShortComment,
+        currentlyLiked: Boolean
+    ): Flow<PulseScreenResult> = flow {
+        val uid = authRepository.currentUser?.uid ?: return@flow
+        val optimisticLiked = !currentlyLiked
+        emit(
+            PulseScreenResult.CommentLikeUpdated(
+                commentId = comment.commentId,
+                parentCommentId = comment.parentCommentId,
+                isLiked = optimisticLiked,
+                deltaCount = if (optimisticLiked) DELTA_COUNT_ADD else DELTA_COUNT_SUBTRACT
+            )
+        )
+        try {
+            videoRepository.toggleCommentLike(
+                uid = uid,
+                shortId = shortId,
+                commentId = comment.commentId,
+                currentlyLiked = currentlyLiked
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emit(
+                PulseScreenResult.CommentLikeUpdated(
+                    commentId = comment.commentId,
+                    parentCommentId = comment.parentCommentId,
+                    isLiked = currentlyLiked,
+                    deltaCount = if (currentlyLiked) DELTA_COUNT_ADD else DELTA_COUNT_SUBTRACT
+                )
+            )
+        }
+    }
+
+    private fun toggleRepliesExpanded(
+        shortId: String,
+        parentCommentId: String,
+        currentlyExpanded: Boolean
+    ): Flow<PulseScreenResult> = flow {
+        if (currentlyExpanded) {
+            emit(
+                PulseScreenResult.CommentRepliesVisibilityChanged(
+                    parentCommentId = parentCommentId,
+                    isExpanded = false
+                )
+            )
+            return@flow
+        }
+        emit(PulseScreenResult.CommentRepliesLoading(parentCommentId))
+        try {
+            val replies = videoRepository.getCommentReplies(
+                shortId = shortId,
+                parentCommentId = parentCommentId
+            )
+            val uid = authRepository.currentUser?.uid.orEmpty()
+            val likedReplyIds = if (uid.isNotBlank() && replies.isNotEmpty()) {
+                videoRepository.getLikedCommentIds(
+                    uid = uid,
+                    shortId = shortId,
+                    commentIds = replies.map { it.commentId }
+                )
+            } else {
+                emptySet()
+            }
+            emit(
+                PulseScreenResult.CommentRepliesLoaded(
+                    parentCommentId = parentCommentId,
+                    replies = replies,
+                    likedCommentIds = likedReplyIds
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emit(
+                PulseScreenResult.CommentRepliesVisibilityChanged(
+                    parentCommentId = parentCommentId,
+                    isExpanded = false
+                )
+            )
+        }
+    }
+
+    private fun deleteComment(
+        shortId: String,
+        comment: ShortComment
+    ): Flow<PulseScreenResult> = flow {
+        val uid = authRepository.currentUser?.uid ?: return@flow
+        emit(PulseScreenResult.CommentDeleting(comment.commentId))
+        try {
+            val deletedCount = videoRepository.deleteComment(
+                uid = uid,
+                shortId = shortId,
+                comment = comment
+            )
+            emit(
+                PulseScreenResult.CommentDeleted(
+                    shortId = shortId,
+                    comment = comment,
+                    deletedCount = deletedCount
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emit(
+                PulseScreenResult.CommentDeleteError(
+                    commentId = comment.commentId,
+                    message = e.message ?: DEFAULT_COMMENT_DELETE_ERROR
+                )
+            )
         }
     }
 
@@ -312,6 +517,7 @@ class PulseScreenInteractor @Inject constructor(
     private companion object {
         const val DEFAULT_FEED_ERROR = "Unable to load Pulse feed."
         const val DEFAULT_COMMENT_ERROR = "Unable to post comment."
+        const val DEFAULT_COMMENT_DELETE_ERROR = "Unable to delete comment."
         const val DEFAULT_USERNAME = "user"
         const val SUBMIT_COMMENT_USER_OLD_VALUE = " "
         const val SUBMIT_COMMENT_USER_NEW_VALUE = "_"
