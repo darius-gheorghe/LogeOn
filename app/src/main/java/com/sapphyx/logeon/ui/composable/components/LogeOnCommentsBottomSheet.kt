@@ -65,10 +65,12 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -344,6 +346,7 @@ fun LogeOnCommentsBottomSheet(
                                                 CommentItemRow(
                                                     comment = reply,
                                                     isReply = true,
+                                                    parentCommentAuthorUid = comment.authorUid,
                                                     isLiked = reply.commentId in likedCommentIds,
                                                     isAuthor = currentUserUid.isNotBlank() && reply.authorUid == currentUserUid,
                                                     isDeleting = reply.commentId in deletingCommentIds,
@@ -424,16 +427,7 @@ fun LogeOnCommentsBottomSheet(
                         onInputChanged(capped)
                     },
                     placeholder = {
-                        Text(
-                            if (replyingToComment != null) {
-                                stringResource(
-                                    R.string.pulse_comment_reply_placeholder,
-                                    replyingToComment.authorUsername
-                                )
-                            } else {
-                                stringResource(R.string.pulse_comment_input_placeholder)
-                            }
-                        )
+                        Text(stringResource(R.string.pulse_comment_input_placeholder))
                     },
                     singleLine = true,
                     shape = RoundedCornerShape(24.dp),
@@ -468,6 +462,7 @@ fun LogeOnCommentsBottomSheet(
 private fun CommentItemRow(
     comment: ShortComment,
     isReply: Boolean,
+    parentCommentAuthorUid: String? = null,
     isLiked: Boolean,
     isAuthor: Boolean,
     isDeleting: Boolean,
@@ -505,7 +500,13 @@ private fun CommentItemRow(
                     R.string.username_handle,
                     comment.authorUsername
                 ),
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    lineHeightStyle = LineHeightStyle(
+                        alignment = LineHeightStyle.Alignment.Top,
+                        trim = LineHeightStyle.Trim.FirstLineTop
+                    )
+                ),
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = if (onAuthorClick != null) {
@@ -516,7 +517,10 @@ private fun CommentItemRow(
             )
             Spacer(modifier = Modifier.height(2.dp))
             val replyTarget = comment.replyToUsername
-            if (isReply && !replyTarget.isNullOrBlank()) {
+            val showThreadMention = isReply &&
+                    !replyTarget.isNullOrBlank() &&
+                    comment.replyToUid != parentCommentAuthorUid
+            if (showThreadMention) {
                 val primaryColor = MaterialTheme.colorScheme.primary
                 val mentionPrefix =
                     stringResource(R.string.pulse_comment_reply_mention, replyTarget)

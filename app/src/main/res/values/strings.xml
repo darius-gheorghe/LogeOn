@@ -238,5 +238,5 @@
     </plurals>
     <string name="pulse_comment_like_cd">Like comment</string>
     <string name="pulse_comment_unlike_cd">Unlike comment</string>
-    <string name="pulse_comment_reply_mention">\@%1$s </string>
+    <string name="pulse_comment_reply_mention">\@%1$s\u002</string>
 </resources>
