@@ -10,9 +10,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -155,7 +158,8 @@ fun LogeOnCommentsBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState
+        sheetState = sheetState,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
     ) {
         val sheetView = LocalView.current
         val sheetFocusManager = LocalFocusManager.current
@@ -177,6 +181,7 @@ fun LogeOnCommentsBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
         ) {
             Text(
                 text = stringResource(
@@ -220,7 +225,8 @@ fun LogeOnCommentsBottomSheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(320.dp)
+                    .weight(1f, fill = false)
+                    .heightIn(min = 160.dp, max = 320.dp)
             ) {
                 when {
                     isLoading && comments.isEmpty() -> {
@@ -473,7 +479,7 @@ private fun CommentItemRow(
     val avatarSize = if (isReply) 26.dp else 34.dp
     Row(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.Top,
+        verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth()
     ) {
         LogeOnUserAvatar(
@@ -483,6 +489,7 @@ private fun CommentItemRow(
             size = avatarSize,
             initialStyle = MaterialTheme.typography.labelMedium,
             modifier = Modifier
+                .align(Alignment.Top)
                 .clip(CircleShape)
                 .then(
                     if (onAuthorClick != null) {
@@ -576,10 +583,10 @@ private fun CommentItemRow(
         }
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
             modifier = Modifier
                 .width(36.dp)
                 .clickable(onClick = onLikeClick)
-                .padding(top = 2.dp)
         ) {
             Icon(
                 imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
