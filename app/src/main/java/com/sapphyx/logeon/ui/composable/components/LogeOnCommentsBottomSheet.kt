@@ -4,6 +4,7 @@ import android.content.Context
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,8 +32,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -60,8 +63,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.pluralStringResource
@@ -115,6 +120,7 @@ fun LogeOnCommentsBottomSheet(
     onSortOptionChanged: (CommentSortOption) -> Unit = {},
     likedCommentIds: Set<String> = emptySet(),
     onToggleCommentLike: (ShortComment, Boolean) -> Unit = { _, _ -> },
+    onTogglePinComment: (ShortComment, Boolean) -> Unit = { _, _ -> },
     repliesByParentId: Map<String, List<ShortComment>> = emptyMap(),
     expandedReplyParentIds: Set<String> = emptySet(),
     loadingRepliesParentIds: Set<String> = emptySet(),
@@ -132,6 +138,9 @@ fun LogeOnCommentsBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
     var draftText by remember(shortVideo.shortId) { mutableStateOf(commentInput) }
+    var selectedActionComment by remember(shortVideo.shortId) {
+        mutableStateOf<ShortComment?>(null)
+    }
     val inputFocusRequester = remember { FocusRequester() }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
@@ -151,6 +160,34 @@ fun LogeOnCommentsBottomSheet(
     LaunchedEffect(replyingToComment?.commentId) {
         if (replyingToComment != null) {
             runCatching { inputFocusRequester.requestFocus() }
+        }
+    }
+
+    selectedActionComment?.let { targetComment ->
+        val isVideoAuthor =
+            currentUserUid.isNotBlank() && shortVideo.authorUid == currentUserUid
+        val isCommentAuthor =
+            currentUserUid.isNotBlank() && targetComment.authorUid == currentUserUid
+        val canPin = isVideoAuthor && targetComment.parentCommentId.isNullOrBlank()
+
+        if (canPin || isCommentAuthor) {
+            CommentActionsBottomSheet(
+                comment = targetComment,
+                canPin = canPin,
+                canDelete = isCommentAuthor,
+                onPinToggleClick = {
+                    val shouldPin = !targetComment.isPinned
+                    selectedActionComment = null
+                    onTogglePinComment(targetComment, shouldPin)
+                },
+                onDeleteClick = {
+                    selectedActionComment = null
+                    onRequestDeleteComment(targetComment)
+                },
+                onDismiss = { selectedActionComment = null }
+            )
+        } else {
+            selectedActionComment = null
         }
     }
 
@@ -198,7 +235,6 @@ fun LogeOnCommentsBottomSheet(
                 onSubmitClick()
             }
         }
-
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -299,6 +335,13 @@ fun LogeOnCommentsBottomSheet(
                                 val isExpanded = comment.commentId in expandedReplyParentIds
                                 val isLoadingReplies = comment.commentId in loadingRepliesParentIds
                                 val replies = repliesByParentId[comment.commentId].orEmpty()
+                                val isVideoAuthor =
+                                    currentUserUid.isNotBlank() && shortVideo.authorUid == currentUserUid
+                                val isCommentAuthor =
+                                    currentUserUid.isNotBlank() && comment.authorUid == currentUserUid
+                                val canLongPress =
+                                    (isVideoAuthor || isCommentAuthor) &&
+                                            comment.commentId !in deletingCommentIds
                                 Column(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -308,8 +351,8 @@ fun LogeOnCommentsBottomSheet(
                                         nowMillis = nowMillis,
                                         isReply = false,
                                         isLiked = comment.commentId in likedCommentIds,
-                                        isAuthor = currentUserUid.isNotBlank() && comment.authorUid == currentUserUid,
                                         isDeleting = comment.commentId in deletingCommentIds,
+                                        canLongPress = canLongPress,
                                         onAuthorClick = onAuthorClick,
                                         onLikeClick = {
                                             onToggleCommentLike(
@@ -318,7 +361,7 @@ fun LogeOnCommentsBottomSheet(
                                             )
                                         },
                                         onReplyClick = { onReplyClick(comment) },
-                                        onDeleteClick = { onRequestDeleteComment(comment) }
+                                        onLongPress = { selectedActionComment = comment }
                                     )
                                     if (comment.replyCount > 0L || replies.isNotEmpty()) {
                                         Row(
@@ -367,14 +410,19 @@ fun LogeOnCommentsBottomSheet(
                                             verticalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
                                             replies.forEach { reply ->
+                                                val isReplyAuthor =
+                                                    currentUserUid.isNotBlank() && reply.authorUid == currentUserUid
+                                                val canLongPressReply =
+                                                    isReplyAuthor &&
+                                                            reply.commentId !in deletingCommentIds
                                                 CommentItemRow(
                                                     comment = reply,
                                                     nowMillis = nowMillis,
                                                     isReply = true,
                                                     parentCommentAuthorUid = comment.authorUid,
                                                     isLiked = reply.commentId in likedCommentIds,
-                                                    isAuthor = currentUserUid.isNotBlank() && reply.authorUid == currentUserUid,
                                                     isDeleting = reply.commentId in deletingCommentIds,
+                                                    canLongPress = canLongPressReply,
                                                     onAuthorClick = onAuthorClick,
                                                     onLikeClick = {
                                                         onToggleCommentLike(
@@ -383,7 +431,7 @@ fun LogeOnCommentsBottomSheet(
                                                         )
                                                     },
                                                     onReplyClick = { onReplyClick(reply) },
-                                                    onDeleteClick = { onRequestDeleteComment(reply) }
+                                                    onLongPress = { selectedActionComment = reply }
                                                 )
                                             }
                                         }
@@ -483,6 +531,86 @@ fun LogeOnCommentsBottomSheet(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CommentActionsBottomSheet(
+    comment: ShortComment,
+    canPin: Boolean,
+    canDelete: Boolean,
+    onPinToggleClick: () -> Unit,
+    onDeleteClick: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val actionSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = actionSheetState,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(bottom = 12.dp)
+        ) {
+            if (canPin) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onPinToggleClick)
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(
+                        imageVector = if (comment.isPinned) {
+                            Icons.Outlined.PushPin
+                        } else {
+                            Icons.Filled.PushPin
+                        },
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = stringResource(
+                            if (comment.isPinned) {
+                                R.string.pulse_comment_unpin_action
+                            } else {
+                                R.string.pulse_comment_pin_action
+                            }
+                        ),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+            if (canDelete) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onDeleteClick)
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Delete,
+                        contentDescription = stringResource(R.string.pulse_comment_delete_cd),
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.pulse_comment_delete_action),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun CommentItemRow(
     comment: ShortComment,
@@ -490,18 +618,34 @@ private fun CommentItemRow(
     isReply: Boolean,
     parentCommentAuthorUid: String? = null,
     isLiked: Boolean,
-    isAuthor: Boolean,
     isDeleting: Boolean,
+    canLongPress: Boolean,
     onAuthorClick: ((String) -> Unit)?,
     onLikeClick: () -> Unit,
     onReplyClick: () -> Unit,
-    onDeleteClick: () -> Unit
+    onLongPress: () -> Unit
 ) {
     val avatarSize = if (isReply) 26.dp else 34.dp
+    val hapticFeedback = LocalHapticFeedback.current
     Row(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .then(
+                if (canLongPress) {
+                    Modifier.combinedClickable(
+                        onClick = {},
+                        onLongClick = {
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onLongPress()
+                        }
+                    )
+                } else {
+                    Modifier
+                }
+            )
     ) {
         LogeOnUserAvatar(
             photoModel = comment.authorPhotoUrl,
@@ -521,6 +665,26 @@ private fun CommentItemRow(
                 )
         )
         Column(modifier = Modifier.weight(1f)) {
+            if (!isReply && comment.isPinned) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(bottom = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PushPin,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.pulse_comment_pinned_label),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
             val usernameTextStyle = MaterialTheme.typography.labelMedium.copy(
                 platformStyle = PlatformTextStyle(includeFontPadding = false),
                 lineHeightStyle = LineHeightStyle(
@@ -599,31 +763,11 @@ private fun CommentItemRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.clickable(onClick = onReplyClick)
                 )
-                if (isAuthor) {
-                    if (isDeleting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(12.dp),
-                            strokeWidth = 1.5.dp
-                        )
-                    } else {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            modifier = Modifier.clickable(onClick = onDeleteClick)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Delete,
-                                contentDescription = stringResource(R.string.pulse_comment_delete_cd),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.pulse_comment_delete_action),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
+                if (isDeleting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(12.dp),
+                        strokeWidth = 1.5.dp
+                    )
                 }
             }
         }

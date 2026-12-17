@@ -421,17 +421,39 @@ class PulseScreenViewModel @Inject constructor(
 
             is PulseScreenResult.FollowerSetSynced ->
                 previousState.copy(followerUserIds = result.followerUserIds)
+
+            is PulseScreenResult.CommentPinUpdated -> {
+                val updatedComments = previousState.comments
+                    .map { item ->
+                        when {
+                            item.commentId == result.commentId -> item.copy(isPinned = result.isPinned)
+                            result.isPinned && item.isPinned -> item.copy(isPinned = false)
+                            else -> item
+                        }
+                    }
+                    .sortedFor(previousState.commentSortOption)
+                previousState.copy(comments = updatedComments)
+            }
+
+            is PulseScreenResult.CommentPinError -> {
+                emitEffect(PulseScreenEffect.ShowSnackbar(result.message))
+                previousState
+            }
         }
     }
 
     private fun List<ShortComment>.sortedFor(sortOption: CommentSortOption): List<ShortComment> =
         when (sortOption) {
             CommentSortOption.MOST_POPULAR -> sortedWith(
-                compareByDescending<ShortComment> { it.likeCount }
+                compareByDescending<ShortComment> { it.isPinned }
+                    .thenByDescending { it.likeCount }
                     .thenByDescending { it.createdAt }
             )
 
-            CommentSortOption.NEWEST -> sortedByDescending { it.createdAt }
+            CommentSortOption.NEWEST -> sortedWith(
+                compareByDescending<ShortComment> { it.isPinned }
+                    .thenByDescending { it.createdAt }
+            )
         }
 
     private companion object {
@@ -526,6 +548,12 @@ sealed interface PulseScreenAction {
     data class ToggleFollowAuthorClick(
         val authorUid: String,
         val currentlyFollowing: Boolean
+    ) : PulseScreenAction
+
+    data class TogglePinCommentClick(
+        val shortVideo: ShortVideo,
+        val comment: ShortComment,
+        val shouldPin: Boolean
     ) : PulseScreenAction
 }
 
@@ -624,4 +652,12 @@ sealed interface PulseScreenResult {
 
     data class FollowingSetSynced(val followingUserIds: Set<String>) : PulseScreenResult
     data class FollowerSetSynced(val followerUserIds: Set<String>) : PulseScreenResult
+
+    data class CommentPinUpdated(
+        val shortId: String,
+        val commentId: String,
+        val isPinned: Boolean
+    ) : PulseScreenResult
+
+    data class CommentPinError(val message: String) : PulseScreenResult
 }

@@ -247,4 +247,7 @@
     <string name="pulse_comment_time_days">%1$dd</string>
     <string name="pulse_comment_time_months">%1$dmo</string>
     <string name="pulse_comment_time_years">%1$dy</string>
+    <string name="pulse_comment_pinned_label">Pinned</string>
+    <string name="pulse_comment_pin_action">Pin comment</string>
+    <string name="pulse_comment_unpin_action">Unpin comment</string>
 </resources>

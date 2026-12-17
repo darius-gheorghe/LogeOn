@@ -226,6 +226,15 @@ object PulseScreen :
                         )
                     )
                 },
+                onTogglePinComment = { comment, shouldPin ->
+                    processUiAction(
+                        PulseScreenAction.TogglePinCommentClick(
+                            shortVideo = targetShort,
+                            comment = comment,
+                            shouldPin = shouldPin
+                        )
+                    )
+                },
                 repliesByParentId = state.repliesByParentId,
                 expandedReplyParentIds = state.expandedReplyParentIds,
                 loadingRepliesParentIds = state.loadingRepliesParentIds,

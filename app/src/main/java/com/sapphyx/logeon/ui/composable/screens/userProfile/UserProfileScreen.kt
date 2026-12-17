@@ -215,6 +215,15 @@ object UserProfileScreen :
                         )
                     )
                 },
+                onTogglePinComment = { comment, shouldPin ->
+                    processUiAction(
+                        UserProfileScreenAction.TogglePinCommentClick(
+                            shortVideo = activeShort,
+                            comment = comment,
+                            shouldPin = shouldPin
+                        )
+                    )
+                },
                 repliesByParentId = state.repliesByParentId,
                 expandedReplyParentIds = state.expandedReplyParentIds,
                 loadingRepliesParentIds = state.loadingRepliesParentIds,

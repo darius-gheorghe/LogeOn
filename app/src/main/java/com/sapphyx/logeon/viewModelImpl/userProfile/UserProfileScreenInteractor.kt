@@ -147,6 +147,13 @@ class UserProfileScreenInteractor @Inject constructor(
 
             is UserProfileScreenAction.FollowersClick ->
                 flowOf(UserProfileScreenResult.NavigateToFollowerList(uid = targetUid))
+
+            is UserProfileScreenAction.TogglePinCommentClick ->
+                handleTogglePinComment(
+                    shortVideo = action.shortVideo,
+                    comment = action.comment,
+                    shouldPin = action.shouldPin
+                )
         }
 
     private fun observeTargetProfile(): Flow<UserProfileScreenResult> =
@@ -533,6 +540,43 @@ class UserProfileScreenInteractor @Inject constructor(
         }
     }
 
+    private fun handleTogglePinComment(
+        shortVideo: ShortVideo,
+        comment: ShortComment,
+        shouldPin: Boolean
+    ): Flow<UserProfileScreenResult> = flow {
+        val uid = authRepository.currentUser?.uid ?: return@flow
+        if (shortVideo.authorUid != uid || !comment.parentCommentId.isNullOrBlank()) return@flow
+        emit(
+            UserProfileScreenResult.CommentPinUpdated(
+                commentId = comment.commentId,
+                isPinned = shouldPin
+            )
+        )
+        try {
+            videoRepository.togglePinComment(
+                uid = uid,
+                short = shortVideo,
+                comment = comment,
+                shouldPin = shouldPin
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emit(
+                UserProfileScreenResult.CommentPinUpdated(
+                    commentId = comment.commentId,
+                    isPinned = !shouldPin
+                )
+            )
+            emit(
+                UserProfileScreenResult.CommentPinError(
+                    e.message ?: DEFAULT_COMMENT_PIN_ERROR
+                )
+            )
+        }
+    }
+
     private companion object {
         const val DEFAULT_NOT_FOUND_ERROR = "User profile not found."
         const val DEFAULT_COMMENT_SUBMIT_ERROR = "Unable to post comment."
@@ -541,5 +585,6 @@ class UserProfileScreenInteractor @Inject constructor(
         const val DISPLAY_NAME_REPLACEMENT_STRING = "_"
         const val DISPLAY_NAME_NULL_STRING = "user"
         const val DEFAULT_FOLLOW_ERROR = "Unable to update follow status."
+        const val DEFAULT_COMMENT_PIN_ERROR = "Unable to update pinned comment."
     }
 }

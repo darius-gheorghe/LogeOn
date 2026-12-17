@@ -165,6 +165,13 @@ class PulseScreenInteractor @Inject constructor(
 
             is PulseScreenAction.ToggleFollowAuthorClick ->
                 toggleFollowAuthor(action.authorUid, action.currentlyFollowing)
+
+            is PulseScreenAction.TogglePinCommentClick ->
+                togglePinComment(
+                    shortVideo = action.shortVideo,
+                    comment = action.comment,
+                    shouldPin = action.shouldPin
+                )
         }
 
     private fun observeRecommendedFeed(): Flow<PulseScreenResult> =
@@ -514,6 +521,45 @@ class PulseScreenInteractor @Inject constructor(
         }
     }
 
+    private fun togglePinComment(
+        shortVideo: ShortVideo,
+        comment: ShortComment,
+        shouldPin: Boolean
+    ): Flow<PulseScreenResult> = flow {
+        val uid = authRepository.currentUser?.uid ?: return@flow
+        if (shortVideo.authorUid != uid || !comment.parentCommentId.isNullOrBlank()) return@flow
+        emit(
+            PulseScreenResult.CommentPinUpdated(
+                shortId = shortVideo.shortId,
+                commentId = comment.commentId,
+                isPinned = shouldPin
+            )
+        )
+        try {
+            videoRepository.togglePinComment(
+                uid = uid,
+                short = shortVideo,
+                comment = comment,
+                shouldPin = shouldPin
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emit(
+                PulseScreenResult.CommentPinUpdated(
+                    shortId = shortVideo.shortId,
+                    commentId = comment.commentId,
+                    isPinned = !shouldPin
+                )
+            )
+            emit(
+                PulseScreenResult.CommentPinError(
+                    e.message ?: DEFAULT_COMMENT_PIN_ERROR
+                )
+            )
+        }
+    }
+
     private companion object {
         const val DEFAULT_FEED_ERROR = "Unable to load Pulse feed."
         const val DEFAULT_COMMENT_ERROR = "Unable to post comment."
@@ -523,5 +569,6 @@ class PulseScreenInteractor @Inject constructor(
         const val SUBMIT_COMMENT_USER_NEW_VALUE = "_"
         const val DELTA_COUNT_ADD = 1L
         const val DELTA_COUNT_SUBTRACT = -1L
+        const val DEFAULT_COMMENT_PIN_ERROR = "Unable to update pinned comment."
     }
 }

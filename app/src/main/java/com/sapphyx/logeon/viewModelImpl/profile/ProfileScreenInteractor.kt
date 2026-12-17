@@ -217,6 +217,13 @@ class ProfileScreenInteractor @Inject constructor(
                 authRepository.currentUser?.uid?.let { uid ->
                     flowOf(ProfileScreenResult.NavigateToFollowerList(uid = uid))
                 } ?: emptyFlow()
+
+            is ProfileScreenAction.TogglePinCommentClick ->
+                handleTogglePinComment(
+                    shortVideo = action.shortVideo,
+                    comment = action.comment,
+                    shouldPin = action.shouldPin
+                )
         }
 
     private fun observeActiveShortComments(): Flow<ProfileScreenResult> =
@@ -609,6 +616,43 @@ class ProfileScreenInteractor @Inject constructor(
         }
     }
 
+    private fun handleTogglePinComment(
+        shortVideo: ShortVideo,
+        comment: ShortComment,
+        shouldPin: Boolean
+    ): Flow<ProfileScreenResult> = flow {
+        val uid = authRepository.currentUser?.uid ?: return@flow
+        if (shortVideo.authorUid != uid || !comment.parentCommentId.isNullOrBlank()) return@flow
+        emit(
+            ProfileScreenResult.CommentPinUpdated(
+                commentId = comment.commentId,
+                isPinned = shouldPin
+            )
+        )
+        try {
+            videoRepository.togglePinComment(
+                uid = uid,
+                short = shortVideo,
+                comment = comment,
+                shouldPin = shouldPin
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emit(
+                ProfileScreenResult.CommentPinUpdated(
+                    commentId = comment.commentId,
+                    isPinned = !shouldPin
+                )
+            )
+            emit(
+                ProfileScreenResult.CommentPinError(
+                    e.message ?: DEFAULT_COMMENT_PIN_ERROR
+                )
+            )
+        }
+    }
+
     private companion object {
         const val USERNAME_CHECK_DEBOUNCE_MS = 400L
         const val DEFAULT_PHOTO_UPLOAD_ERROR = "Failed to update profile photo"
@@ -620,5 +664,6 @@ class ProfileScreenInteractor @Inject constructor(
         const val DISPLAY_NAME_REGEX = "[^a-z0-9._]"
         const val DISPLAY_NAME_REPLACEMENT_STRING = "_"
         const val DISPLAY_NAME_NULL_STRING = "user"
+        const val DEFAULT_COMMENT_PIN_ERROR = "Unable to update pinned comment."
     }
 }

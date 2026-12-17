@@ -658,6 +658,7 @@ class VideoRepository @OptIn(UnstableApi::class)
                         }
                         val comments = snapshot?.documents
                             ?.mapNotNull { it.toObject(ShortComment::class.java) }
+                            ?.sortedWith(compareByDescending { it.isPinned })
                             .orEmpty()
                         trySend(comments)
                     }
@@ -923,6 +924,44 @@ class VideoRepository @OptIn(UnstableApi::class)
             throw e
         } catch (e: Exception) {
             Log.e(LOG_TAG, LOG_DELETE_COMMENT_ERROR, e)
+            throw e
+        }
+    }
+
+    suspend fun togglePinComment(
+        uid: String,
+        short: ShortVideo,
+        comment: ShortComment,
+        shouldPin: Boolean
+    ): Boolean {
+        if (uid.isBlank() ||
+            short.shortId.isBlank() ||
+            short.authorUid != uid ||
+            !comment.parentCommentId.isNullOrBlank()
+        ) {
+            return comment.isPinned
+        }
+        val shortRef = firestore.collection(SHORTS_COLLECTION).document(short.shortId)
+        val commentsCol = shortRef.collection(COMMENTS_SUBCOLLECTION)
+        val targetCommentRef = commentsCol.document(comment.commentId)
+        return try {
+            val previouslyPinnedSnap = commentsCol
+                .whereEqualTo(FIELD_IS_PINNED, true)
+                .get()
+                .await()
+            val batch = firestore.batch()
+            for (doc in previouslyPinnedSnap.documents) {
+                if (doc.id != comment.commentId) {
+                    batch.update(doc.reference, FIELD_IS_PINNED, false)
+                }
+            }
+            batch.update(targetCommentRef, FIELD_IS_PINNED, shouldPin)
+            batch.commit().await()
+            shouldPin
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_PIN_COMMENT_ERROR, e)
             throw e
         }
     }
@@ -1213,6 +1252,8 @@ class VideoRepository @OptIn(UnstableApi::class)
         private const val FIELD_REPLY_COUNT = "replyCount"
         private const val LOG_COMMENT_LIKE_ERROR = "Error updating comment like"
         private const val LOG_DELETE_COMMENT_ERROR = "Error deleting short comment"
+        private const val FIELD_IS_PINNED = "isPinned"
+        private const val LOG_PIN_COMMENT_ERROR = "Error updating pinned comment"
     }
 }
 
