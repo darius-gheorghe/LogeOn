@@ -524,4 +524,79 @@ class PulseScreenViewModelTest {
             assertTrue(next.isCommentsLoading)
             assertFalse(next.hasMoreComments)
         }
+
+    @Test
+    fun `handleResult pins and unpins comments, enforces single pinned comment at top across sorts, and emits snackbar on error`() =
+        runTest {
+            val s1 = ShortVideo(shortId = "s1", commentCount = 2L)
+            val c1Popular = ShortComment(
+                commentId = "c1",
+                shortId = "s1",
+                likeCount = 50L,
+                createdAt = 1_000L,
+                isPinned = true
+            )
+            val c2LessPopular = ShortComment(
+                commentId = "c2",
+                shortId = "s1",
+                likeCount = 2L,
+                createdAt = 2_000L,
+                isPinned = false
+            )
+            val initial = PulseScreenState(
+                shorts = listOf(s1),
+                activeCommentsShort = s1,
+                commentSortOption = CommentSortOption.MOST_POPULAR,
+                comments = listOf(c1Popular, c2LessPopular)
+            )
+
+            // 1. Pin c2 -> c2 becomes pinned and moves to top, c1 is automatically unpinned
+            val pinnedC2 = viewModel.handleResult(
+                initial,
+                PulseScreenResult.CommentPinUpdated(
+                    shortId = "s1",
+                    commentId = "c2",
+                    isPinned = true
+                )
+            )
+            assertEquals(listOf("c2", "c1"), pinnedC2.comments.map { it.commentId })
+            assertTrue(pinnedC2.comments.first { it.commentId == "c2" }.isPinned)
+            assertFalse(pinnedC2.comments.first { it.commentId == "c1" }.isPinned)
+
+            // 2. Switching sort option keeps pinned c2 at the top
+            val switchedToNewest = viewModel.handleResult(
+                pinnedC2,
+                PulseScreenResult.CommentSortOptionChanged(CommentSortOption.NEWEST)
+            )
+            assertEquals(listOf("c2", "c1"), switchedToNewest.comments.map { it.commentId })
+
+            // 3. Unpin c2 -> c2 unpinned and comments re-sort normally (c1 first under MOST_POPULAR)
+            val backToPopular = viewModel.handleResult(
+                switchedToNewest,
+                PulseScreenResult.CommentSortOptionChanged(CommentSortOption.MOST_POPULAR)
+            )
+            val unpinnedC2 = viewModel.handleResult(
+                backToPopular,
+                PulseScreenResult.CommentPinUpdated(
+                    shortId = "s1",
+                    commentId = "c2",
+                    isPinned = false
+                )
+            )
+            assertFalse(unpinnedC2.comments.first { it.commentId == "c2" }.isPinned)
+            assertEquals(listOf("c1", "c2"), unpinnedC2.comments.map { it.commentId })
+
+            // 4. CommentPinError emits ShowSnackbar effect
+            viewModel.uiEffect.test {
+                val errored = viewModel.handleResult(
+                    unpinnedC2,
+                    PulseScreenResult.CommentPinError("Unable to update pinned comment.")
+                )
+                assertEquals(unpinnedC2, errored)
+                assertEquals(
+                    PulseScreenEffect.ShowSnackbar("Unable to update pinned comment."),
+                    awaitItem()
+                )
+            }
+        }
 }
