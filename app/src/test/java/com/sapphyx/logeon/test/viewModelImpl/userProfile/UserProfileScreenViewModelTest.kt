@@ -671,4 +671,77 @@ class UserProfileScreenViewModelTest {
             assertTrue(next.isCommentsLoading)
             assertFalse(next.hasMoreComments)
         }
+
+    @Test
+    fun `handleResult pins and unpins comments, enforces single pinned comment at top across sorts, and emits snackbar on error`() =
+        runTest {
+            val s1 = ShortVideo(shortId = "s1", commentCount = 2L)
+            val c1Popular = ShortComment(
+                commentId = "c1",
+                shortId = "s1",
+                likeCount = 50L,
+                createdAt = 1_000L,
+                isPinned = true
+            )
+            val c2LessPopular = ShortComment(
+                commentId = "c2",
+                shortId = "s1",
+                likeCount = 2L,
+                createdAt = 2_000L,
+                isPinned = false
+            )
+            val initial = UserProfileScreenState(
+                activeShort = s1,
+                isCommentsSheetOpen = true,
+                commentSortOption = CommentSortOption.MOST_POPULAR,
+                comments = listOf(c1Popular, c2LessPopular)
+            )
+
+            // 1. Pin c2 -> c2 moves to top and c1 is automatically unpinned
+            val pinnedC2 = viewModel.handleResult(
+                initial,
+                UserProfileScreenResult.CommentPinUpdated(
+                    commentId = "c2",
+                    isPinned = true
+                )
+            )
+            assertEquals(listOf("c2", "c1"), pinnedC2.comments.map { it.commentId })
+            assertTrue(pinnedC2.comments.first { it.commentId == "c2" }.isPinned)
+            assertFalse(pinnedC2.comments.first { it.commentId == "c1" }.isPinned)
+
+            // 2. Switching sort option keeps pinned c2 at the top
+            val switchedToNewest = viewModel.handleResult(
+                pinnedC2,
+                UserProfileScreenResult.CommentSortOptionChanged(CommentSortOption.NEWEST)
+            )
+            assertEquals(listOf("c2", "c1"), switchedToNewest.comments.map { it.commentId })
+
+            // 3. Unpin c2 -> re-sorts normally under MOST_POPULAR
+            val backToPopular = viewModel.handleResult(
+                switchedToNewest,
+                UserProfileScreenResult.CommentSortOptionChanged(CommentSortOption.MOST_POPULAR)
+            )
+            val unpinnedC2 = viewModel.handleResult(
+                backToPopular,
+                UserProfileScreenResult.CommentPinUpdated(
+                    commentId = "c2",
+                    isPinned = false
+                )
+            )
+            assertFalse(unpinnedC2.comments.first { it.commentId == "c2" }.isPinned)
+            assertEquals(listOf("c1", "c2"), unpinnedC2.comments.map { it.commentId })
+
+            // 4. CommentPinError emits ShowSnackbar effect
+            viewModel.uiEffect.test {
+                val errored = viewModel.handleResult(
+                    unpinnedC2,
+                    UserProfileScreenResult.CommentPinError("Unable to update pinned comment.")
+                )
+                assertEquals(unpinnedC2, errored)
+                assertEquals(
+                    UserProfileScreenEffect.ShowSnackbar("Unable to update pinned comment."),
+                    awaitItem()
+                )
+            }
+        }
 }

@@ -218,7 +218,7 @@ class UserProfileScreenInteractorTest {
                 awaitComplete()
             }
 
-// CacheFactoryReady + CurrentUserReady + CommentsUpdated(listOf(comment), setOf("c1")) + FollowStatusUpdated + FollowerStatusUpdated = 5 emissions
+            // CacheFactoryReady + CurrentUserReady + CommentsUpdated(listOf(comment), setOf("c1")) + FollowStatusUpdated + FollowerStatusUpdated = 5 emissions
             val activeCommentsResults = interactor.initResults().take(5).toList()
             assertTrue(
                 activeCommentsResults.contains(
@@ -228,7 +228,7 @@ class UserProfileScreenInteractorTest {
                     )
                 )
             )
-// ChangeCommentSortOption emits CommentSortOptionChanged
+            // ChangeCommentSortOption emits CommentSortOptionChanged
             interactor.actionToResult(
                 UserProfileScreenAction.ChangeCommentSortOption(CommentSortOption.NEWEST)
             ).test {
@@ -238,7 +238,7 @@ class UserProfileScreenInteractorTest {
                 )
                 awaitComplete()
             }
-// Error in observeShortComments falls back to emptyList()
+            // Error in observeShortComments falls back to emptyList()
             every {
                 videoRepository.observeShortComments("s1", CommentSortOption.NEWEST)
             } returns flow {
@@ -945,6 +945,103 @@ class UserProfileScreenInteractorTest {
                     UserProfileScreenResult.NavigateToFollowerList(uid = "uid-2"),
                     awaitItem()
                 )
+                awaitComplete()
+            }
+        }
+
+    @Test
+    fun `TogglePinCommentClick emits optimistic update, delegates to repository, rolls back on error, and guards non-creators or replies`() =
+        runTest {
+            val interactor = createInteractor("viewer-1")
+            val creatorShort = ShortVideo(shortId = "s1", authorUid = "viewer-1")
+            val otherCreatorShort = ShortVideo(shortId = "s2", authorUid = "uid-2")
+            val topComment = ShortComment(
+                commentId = "c1",
+                shortId = "s1",
+                authorUid = "uid-2",
+                text = "Awesome!",
+                isPinned = false
+            )
+            val replyComment = topComment.copy(parentCommentId = "root-1")
+
+            // 1. Creator pins top-level comment -> optimistic update + repository call
+            coEvery {
+                videoRepository.togglePinComment("viewer-1", creatorShort, topComment, true)
+            } returns true
+            interactor.actionToResult(
+                UserProfileScreenAction.TogglePinCommentClick(
+                    shortVideo = creatorShort,
+                    comment = topComment,
+                    shouldPin = true
+                )
+            ).test {
+                assertEquals(
+                    UserProfileScreenResult.CommentPinUpdated(commentId = "c1", isPinned = true),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            coVerify(exactly = 1) {
+                videoRepository.togglePinComment("viewer-1", creatorShort, topComment, true)
+            }
+
+            // 2. Repository failure rolls back optimistic state and emits CommentPinError
+            coEvery {
+                videoRepository.togglePinComment("viewer-1", creatorShort, topComment, true)
+            } throws RuntimeException("Pin failed")
+            interactor.actionToResult(
+                UserProfileScreenAction.TogglePinCommentClick(
+                    shortVideo = creatorShort,
+                    comment = topComment,
+                    shouldPin = true
+                )
+            ).test {
+                assertEquals(
+                    UserProfileScreenResult.CommentPinUpdated(commentId = "c1", isPinned = true),
+                    awaitItem()
+                )
+                assertEquals(
+                    UserProfileScreenResult.CommentPinUpdated(commentId = "c1", isPinned = false),
+                    awaitItem()
+                )
+                assertEquals(
+                    UserProfileScreenResult.CommentPinError("Pin failed"),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+
+            // 3. Non-creator -> emits nothing
+            interactor.actionToResult(
+                UserProfileScreenAction.TogglePinCommentClick(
+                    shortVideo = otherCreatorShort,
+                    comment = topComment,
+                    shouldPin = true
+                )
+            ).test {
+                awaitComplete()
+            }
+
+            // 4. Reply comment -> emits nothing
+            interactor.actionToResult(
+                UserProfileScreenAction.TogglePinCommentClick(
+                    shortVideo = creatorShort,
+                    comment = replyComment,
+                    shouldPin = true
+                )
+            ).test {
+                awaitComplete()
+            }
+
+            // 5. Logged-out user -> emits nothing
+            every { authRepository.currentUser } returns null
+            interactor.actionToResult(
+                UserProfileScreenAction.TogglePinCommentClick(
+                    shortVideo = creatorShort,
+                    comment = topComment,
+                    shouldPin = true
+                )
+            ).test {
                 awaitComplete()
             }
         }
