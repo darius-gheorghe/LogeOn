@@ -156,19 +156,23 @@ class PulseScreenViewModel @Inject constructor(
                     isSubmittingComment = false
                 )
 
-            is PulseScreenResult.CommentSortOptionChanged ->
+            is PulseScreenResult.CommentSortOptionChanged -> {
+                val preSortedComments = previousState.comments.sortedFor(result.sortOption)
                 previousState.copy(
                     commentSortOption = result.sortOption,
-                    comments = emptyList(),
-                    isCommentsLoading = true,
-                    hasMoreComments = false,
+                    comments = preSortedComments,
+                    isCommentsLoading = preSortedComments.isEmpty(),
+                    hasMoreComments = preSortedComments.size >= VideoRepository.COMMENTS_PAGE_SIZE,
                     isLoadingMoreComments = false
                 )
+            }
 
             is PulseScreenResult.CommentsUpdated -> {
                 val activeId = previousState.activeCommentsShort?.shortId
                 val mergedComments = if (previousState.comments.size > result.comments.size) {
-                    (result.comments + previousState.comments).distinctBy { it.commentId }
+                    (result.comments + previousState.comments)
+                        .distinctBy { it.commentId }
+                        .sortedFor(previousState.commentSortOption)
                 } else {
                     result.comments
                 }
@@ -186,7 +190,7 @@ class PulseScreenViewModel @Inject constructor(
                 val hasMore = if (previousState.comments.isEmpty()) {
                     result.comments.size >= VideoRepository.COMMENTS_PAGE_SIZE
                 } else {
-                    previousState.hasMoreComments
+                    previousState.hasMoreComments || result.comments.size >= VideoRepository.COMMENTS_PAGE_SIZE
                 }
                 previousState.copy(
                     comments = mergedComments,
@@ -419,6 +423,16 @@ class PulseScreenViewModel @Inject constructor(
                 previousState.copy(followerUserIds = result.followerUserIds)
         }
     }
+
+    private fun List<ShortComment>.sortedFor(sortOption: CommentSortOption): List<ShortComment> =
+        when (sortOption) {
+            CommentSortOption.MOST_POPULAR -> sortedWith(
+                compareByDescending<ShortComment> { it.likeCount }
+                    .thenByDescending { it.createdAt }
+            )
+
+            CommentSortOption.NEWEST -> sortedByDescending { it.createdAt }
+        }
 
     private companion object {
         const val COMMENT_INPUT_EMPTY_STRING = ""

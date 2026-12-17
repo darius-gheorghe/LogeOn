@@ -183,7 +183,19 @@ class PulseScreenViewModelTest {
             assertTrue(opened.isCommentsLoading)
 
             // Comments loaded with likedCommentIds
-            val comments = listOf(ShortComment(commentId = "c1", text = "Fire"))
+            val olderPopular = ShortComment(
+                commentId = "c1",
+                text = "Fire",
+                likeCount = 10L,
+                createdAt = 1_000L
+            )
+            val newerLessPopular = ShortComment(
+                commentId = "c3",
+                text = "Fresh",
+                likeCount = 1L,
+                createdAt = 5_000L
+            )
+            val comments = listOf(olderPopular, newerLessPopular)
             val loaded = viewModel.handleResult(
                 opened,
                 PulseScreenResult.CommentsUpdated(
@@ -195,14 +207,14 @@ class PulseScreenViewModelTest {
             assertEquals(setOf("c1"), loaded.likedCommentIds)
             assertFalse(loaded.isCommentsLoading)
 
-            // Sort option changed -> clears list and enters loading
+            // Sort option changed -> pre-sorts existing comments without entering loading
             val sorted = viewModel.handleResult(
                 loaded,
                 PulseScreenResult.CommentSortOptionChanged(CommentSortOption.NEWEST)
             )
             assertEquals(CommentSortOption.NEWEST, sorted.commentSortOption)
-            assertTrue(sorted.comments.isEmpty())
-            assertTrue(sorted.isCommentsLoading)
+            assertEquals(listOf(newerLessPopular, olderPopular), sorted.comments)
+            assertFalse(sorted.isCommentsLoading)
 
             // Input capped at MAX_COMMENT_LENGTH
             val longInput = "a".repeat(VideoRepository.MAX_COMMENT_LENGTH + 25)
@@ -236,6 +248,7 @@ class PulseScreenViewModelTest {
                 assertFalse(errored.isSubmittingComment)
                 assertEquals(PulseScreenEffect.ShowSnackbar("Failed to post"), awaitItem())
             }
+
             // Dismiss sheet
             val dismissed =
                 viewModel.handleResult(submitted, PulseScreenResult.CommentsSheetDismissed)
@@ -445,5 +458,70 @@ class PulseScreenViewModelTest {
                 PulseScreenResult.FollowerSetSynced(followerUserIds = setOf("f1", "f2"))
             )
             assertEquals(setOf("f1", "f2"), followerSynced.followerUserIds)
+        }
+
+    @Test
+    fun `CommentSortOptionChanged pre-sorts existing comments without triggering loading state`() =
+        runTest {
+            val olderPopular = ShortComment(
+                commentId = "c1",
+                text = "Popular",
+                likeCount = 25L,
+                createdAt = 1_000L
+            )
+            val newerLessPopular = ShortComment(
+                commentId = "c2",
+                text = "Newest",
+                likeCount = 2L,
+                createdAt = 5_000L
+            )
+
+            val opened = viewModel.handleResult(
+                PulseScreenState(),
+                PulseScreenResult.CommentsSheetOpened(
+                    shortVideo = ShortVideo(shortId = "s1"),
+                    sortOption = CommentSortOption.MOST_POPULAR
+                )
+            )
+            val populated = viewModel.handleResult(
+                opened,
+                PulseScreenResult.CommentsUpdated(comments = listOf(olderPopular, newerLessPopular))
+            )
+
+            val switchedToNewest = viewModel.handleResult(
+                populated,
+                PulseScreenResult.CommentSortOptionChanged(CommentSortOption.NEWEST)
+            )
+
+            assertEquals(CommentSortOption.NEWEST, switchedToNewest.commentSortOption)
+            assertEquals(listOf("c2", "c1"), switchedToNewest.comments.map { it.commentId })
+            assertFalse(switchedToNewest.isCommentsLoading)
+
+            val switchedBackToPopular = viewModel.handleResult(
+                switchedToNewest,
+                PulseScreenResult.CommentSortOptionChanged(CommentSortOption.MOST_POPULAR)
+            )
+
+            assertEquals(CommentSortOption.MOST_POPULAR, switchedBackToPopular.commentSortOption)
+            assertEquals(listOf("c1", "c2"), switchedBackToPopular.comments.map { it.commentId })
+            assertFalse(switchedBackToPopular.isCommentsLoading)
+        }
+
+    @Test
+    fun `CommentSortOptionChanged keeps isCommentsLoading true when comments list is empty`() =
+        runTest {
+            val state = PulseScreenState(
+                comments = emptyList(),
+                commentSortOption = CommentSortOption.MOST_POPULAR
+            )
+
+            val next = viewModel.handleResult(
+                state,
+                PulseScreenResult.CommentSortOptionChanged(CommentSortOption.NEWEST)
+            )
+
+            assertTrue(next.comments.isEmpty())
+            assertTrue(next.isCommentsLoading)
+            assertFalse(next.hasMoreComments)
         }
 }

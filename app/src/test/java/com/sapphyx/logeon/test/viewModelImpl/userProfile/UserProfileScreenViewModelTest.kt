@@ -226,25 +226,40 @@ class UserProfileScreenViewModelTest {
             assertEquals("", sheetOpened.commentInput)
 
             // Receive comments with likedCommentIds
-            val comment = ShortComment(commentId = "c1", shortId = "s1", text = "Hello")
+            val olderPopular = ShortComment(
+                commentId = "c1",
+                shortId = "s1",
+                text = "Hello",
+                likeCount = 10L,
+                createdAt = 1_000L
+            )
+            val newerLessPopular = ShortComment(
+                commentId = "c3",
+                shortId = "s1",
+                text = "Fresh",
+                likeCount = 1L,
+                createdAt = 5_000L
+            )
             val commentsLoaded = viewModel.handleResult(
                 sheetOpened,
                 UserProfileScreenResult.CommentsUpdated(
-                    comments = listOf(comment),
+                    comments = listOf(olderPopular, newerLessPopular),
                     likedCommentIds = setOf("c1")
                 )
             )
             assertFalse(commentsLoaded.isCommentsLoading)
-            assertEquals(listOf(comment), commentsLoaded.comments)
+            assertEquals(listOf(olderPopular, newerLessPopular), commentsLoaded.comments)
             assertEquals(setOf("c1"), commentsLoaded.likedCommentIds)
-            // Change sort option resets comments and starts loading
+
+            // Change sort option pre-sorts existing comments without entering loading
             val sortChanged = viewModel.handleResult(
                 commentsLoaded,
                 UserProfileScreenResult.CommentSortOptionChanged(CommentSortOption.NEWEST)
             )
             assertEquals(CommentSortOption.NEWEST, sortChanged.commentSortOption)
-            assertTrue(sortChanged.isCommentsLoading)
-            assertTrue(sortChanged.comments.isEmpty())
+            assertFalse(sortChanged.isCommentsLoading)
+            assertEquals(listOf(newerLessPopular, olderPopular), sortChanged.comments)
+
             // Type input & submit top-level comment
             val inputUpdated = viewModel.handleResult(
                 commentsLoaded,
@@ -271,6 +286,7 @@ class UserProfileScreenViewModelTest {
             assertEquals(3L, submitted.userShorts[0].shortVideo.commentCount)
             assertEquals(1L, submitted.userShorts[1].shortVideo.commentCount)
             assertEquals(3L, submitted.activeShort?.commentCount)
+
             // Submit error emits ShowSnackbar effect
             viewModel.uiEffect.test {
                 val errored = viewModel.handleResult(
@@ -283,6 +299,7 @@ class UserProfileScreenViewModelTest {
                     awaitItem()
                 )
             }
+
             // Dismiss comments sheet
             val dismissed = viewModel.handleResult(
                 submitted,
@@ -583,5 +600,75 @@ class UserProfileScreenViewModelTest {
                     )
                 )
             }
+        }
+
+    @Test
+    fun `CommentSortOptionChanged pre-sorts existing comments without triggering loading state`() =
+        runTest {
+            val olderPopular = ShortComment(
+                commentId = "c1",
+                text = "Popular",
+                likeCount = 25L,
+                createdAt = 1_000L
+            )
+            val newerLessPopular = ShortComment(
+                commentId = "c2",
+                text = "Newest",
+                likeCount = 2L,
+                createdAt = 5_000L
+            )
+
+            val opened = viewModel.handleResult(
+                UserProfileScreenState(),
+                UserProfileScreenResult.CommentsSheetOpened(
+                    shortVideo = ShortVideo(shortId = "s1"),
+                    sortOption = CommentSortOption.MOST_POPULAR
+                )
+            )
+            val populated = viewModel.handleResult(
+                opened,
+                UserProfileScreenResult.CommentsUpdated(
+                    comments = listOf(
+                        olderPopular,
+                        newerLessPopular
+                    )
+                )
+            )
+
+            val switchedToNewest = viewModel.handleResult(
+                populated,
+                UserProfileScreenResult.CommentSortOptionChanged(CommentSortOption.NEWEST)
+            )
+
+            assertEquals(CommentSortOption.NEWEST, switchedToNewest.commentSortOption)
+            assertEquals(listOf("c2", "c1"), switchedToNewest.comments.map { it.commentId })
+            assertFalse(switchedToNewest.isCommentsLoading)
+
+            val switchedBackToPopular = viewModel.handleResult(
+                switchedToNewest,
+                UserProfileScreenResult.CommentSortOptionChanged(CommentSortOption.MOST_POPULAR)
+            )
+
+            assertEquals(CommentSortOption.MOST_POPULAR, switchedBackToPopular.commentSortOption)
+            assertEquals(listOf("c1", "c2"), switchedBackToPopular.comments.map { it.commentId })
+            assertFalse(switchedBackToPopular.isCommentsLoading)
+        }
+
+    @Test
+    fun `CommentSortOptionChanged keeps isCommentsLoading true when comments list is empty`() =
+        runTest {
+            val state = UserProfileScreenState(
+                comments = emptyList(),
+                commentSortOption = CommentSortOption.MOST_POPULAR
+            )
+
+            val next = viewModel.handleResult(
+                state,
+                UserProfileScreenResult.CommentSortOptionChanged(CommentSortOption.NEWEST)
+            )
+
+            assertTrue(next.comments.isEmpty())
+            assertTrue(next.isCommentsLoading)
+            assertFalse(next.hasMoreComments)
         }
 }

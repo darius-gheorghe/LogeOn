@@ -16,6 +16,7 @@ import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenAction
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenEffect
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenInteractor
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenResult
+import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenState
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenViewModel
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileShortItem
 import io.mockk.every
@@ -578,11 +579,25 @@ class ProfileScreenViewModelTest {
                 ProfileShortItem(short1, "0:10"),
                 ProfileShortItem(short2, "0:15")
             )
-            val comment = ShortComment(commentId = "c1", shortId = "s1", text = "Nice!")
+            val olderPopular = ShortComment(
+                commentId = "c1",
+                shortId = "s1",
+                text = "Nice!",
+                likeCount = 10L,
+                createdAt = 1_000L
+            )
+            val newerLessPopular = ShortComment(
+                commentId = "c3",
+                shortId = "s1",
+                text = "Fresh!",
+                likeCount = 1L,
+                createdAt = 5_000L
+            )
             val createdTop = ShortComment(commentId = "c2", shortId = "s1", text = "Great!")
             val viewModel = ProfileScreenViewModel(navigationManager, interactor)
             initFlow.emit(ProfileScreenResult.ShortsLoaded(items))
             testDispatcher.scheduler.advanceUntilIdle()
+
             every { interactor.actionToResult(ProfileScreenAction.ShortClicked(short1)) } returns
                     flowOf(ProfileScreenResult.OpenShortPlayer(short1))
             every { interactor.actionToResult(ProfileScreenAction.OpenCommentsClick(short1)) } returns
@@ -606,6 +621,7 @@ class ProfileScreenViewModelTest {
             )
             every { interactor.actionToResult(ProfileScreenAction.DismissCommentsClick) } returns
                     flowOf(ProfileScreenResult.CommentsSheetDismissed)
+
             viewModel.processUiAction(ProfileScreenAction.ShortClicked(short1))
             viewModel.processUiAction(ProfileScreenAction.OpenCommentsClick(short1))
             testDispatcher.scheduler.advanceUntilIdle()
@@ -613,24 +629,27 @@ class ProfileScreenViewModelTest {
             assertTrue(viewModel.uiState.value.isCommentsLoading)
             assertEquals(2L, viewModel.uiState.value.commentsSheetBaseCount)
             assertEquals(CommentSortOption.MOST_POPULAR, viewModel.uiState.value.commentSortOption)
+
             initFlow.emit(
                 ProfileScreenResult.CommentsUpdated(
-                    comments = listOf(comment),
+                    comments = listOf(olderPopular, newerLessPopular),
                     likedCommentIds = setOf("c1")
                 )
             )
             testDispatcher.scheduler.advanceUntilIdle()
             assertFalse(viewModel.uiState.value.isCommentsLoading)
-            assertEquals(listOf(comment), viewModel.uiState.value.comments)
+            assertEquals(listOf(olderPopular, newerLessPopular), viewModel.uiState.value.comments)
             assertEquals(setOf("c1"), viewModel.uiState.value.likedCommentIds)
-            // Sort change resets comments and enters loading state
+
+            // Sort change pre-sorts existing comments without entering loading state
             viewModel.processUiAction(
                 ProfileScreenAction.ChangeCommentSortOption(CommentSortOption.NEWEST)
             )
             testDispatcher.scheduler.advanceUntilIdle()
             assertEquals(CommentSortOption.NEWEST, viewModel.uiState.value.commentSortOption)
-            assertTrue(viewModel.uiState.value.isCommentsLoading)
-            assertTrue(viewModel.uiState.value.comments.isEmpty())
+            assertFalse(viewModel.uiState.value.isCommentsLoading)
+            assertEquals(listOf(newerLessPopular, olderPopular), viewModel.uiState.value.comments)
+
             viewModel.processUiAction(ProfileScreenAction.CommentInputChanged("Great!"))
             viewModel.processUiAction(submitSuccess)
             testDispatcher.scheduler.advanceUntilIdle()
@@ -640,6 +659,7 @@ class ProfileScreenViewModelTest {
             assertEquals(3L, viewModel.uiState.value.userShorts[0].shortVideo.commentCount)
             assertEquals(1L, viewModel.uiState.value.userShorts[1].shortVideo.commentCount)
             assertEquals(3L, viewModel.uiState.value.activeShort?.commentCount)
+
             viewModel.uiEffect.test {
                 viewModel.processUiAction(submitFail)
                 testDispatcher.scheduler.advanceUntilIdle()
@@ -649,6 +669,7 @@ class ProfileScreenViewModelTest {
                 )
             }
             assertFalse(viewModel.uiState.value.isSubmittingComment)
+
             viewModel.processUiAction(ProfileScreenAction.DismissCommentsClick)
             testDispatcher.scheduler.advanceUntilIdle()
             assertFalse(viewModel.uiState.value.isCommentsSheetOpen)
@@ -907,4 +928,76 @@ class ProfileScreenViewModelTest {
             )
         }
     }
+
+    @Test
+    fun `CommentSortOptionChanged pre-sorts existing comments without triggering loading state`() =
+        runTest {
+            val viewModel = ProfileScreenViewModel(navigationManager, interactor)
+            val olderPopular = ShortComment(
+                commentId = "c1",
+                text = "Popular",
+                likeCount = 25L,
+                createdAt = 1_000L
+            )
+            val newerLessPopular = ShortComment(
+                commentId = "c2",
+                text = "Newest",
+                likeCount = 2L,
+                createdAt = 5_000L
+            )
+
+            val opened = viewModel.handleResult(
+                ProfileScreenState(),
+                ProfileScreenResult.CommentsSheetOpened(
+                    shortVideo = ShortVideo(shortId = "s1"),
+                    sortOption = CommentSortOption.MOST_POPULAR
+                )
+            )
+            val populated = viewModel.handleResult(
+                opened,
+                ProfileScreenResult.CommentsUpdated(
+                    comments = listOf(
+                        olderPopular,
+                        newerLessPopular
+                    )
+                )
+            )
+
+            val switchedToNewest = viewModel.handleResult(
+                populated,
+                ProfileScreenResult.CommentSortOptionChanged(CommentSortOption.NEWEST)
+            )
+
+            assertEquals(CommentSortOption.NEWEST, switchedToNewest.commentSortOption)
+            assertEquals(listOf("c2", "c1"), switchedToNewest.comments.map { it.commentId })
+            assertFalse(switchedToNewest.isCommentsLoading)
+
+            val switchedBackToPopular = viewModel.handleResult(
+                switchedToNewest,
+                ProfileScreenResult.CommentSortOptionChanged(CommentSortOption.MOST_POPULAR)
+            )
+
+            assertEquals(CommentSortOption.MOST_POPULAR, switchedBackToPopular.commentSortOption)
+            assertEquals(listOf("c1", "c2"), switchedBackToPopular.comments.map { it.commentId })
+            assertFalse(switchedBackToPopular.isCommentsLoading)
+        }
+
+    @Test
+    fun `CommentSortOptionChanged keeps isCommentsLoading true when comments list is empty`() =
+        runTest {
+            val viewModel = ProfileScreenViewModel(navigationManager, interactor)
+            val state = ProfileScreenState(
+                comments = emptyList(),
+                commentSortOption = CommentSortOption.MOST_POPULAR
+            )
+
+            val next = viewModel.handleResult(
+                state,
+                ProfileScreenResult.CommentSortOptionChanged(CommentSortOption.NEWEST)
+            )
+
+            assertTrue(next.comments.isEmpty())
+            assertTrue(next.isCommentsLoading)
+            assertFalse(next.hasMoreComments)
+        }
 }
