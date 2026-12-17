@@ -239,4 +239,12 @@
     <string name="pulse_comment_like_cd">Like comment</string>
     <string name="pulse_comment_unlike_cd">Unlike comment</string>
     <string name="pulse_comment_reply_mention">\@%1$s\u002</string>
+    <string name="pulse_comment_time_separator">" · "</string>
+    <string name="pulse_comment_time_just_now">now</string>
+    <string name="pulse_comment_time_seconds">%1$ds</string>
+    <string name="pulse_comment_time_minutes">%1$dm</string>
+    <string name="pulse_comment_time_hours">%1$dh</string>
+    <string name="pulse_comment_time_days">%1$dd</string>
+    <string name="pulse_comment_time_months">%1$dmo</string>
+    <string name="pulse_comment_time_years">%1$dy</string>
 </resources>

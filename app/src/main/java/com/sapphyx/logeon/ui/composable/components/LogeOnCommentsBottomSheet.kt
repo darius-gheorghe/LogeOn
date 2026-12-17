@@ -21,8 +21,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -50,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -80,10 +81,20 @@ import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.repository.VideoRepository
 import java.util.Locale
+import kotlinx.coroutines.delay
+import kotlin.time.Duration.Companion.milliseconds
 
 private const val EMPTY_STRING = ""
 private const val LOAD_MORE_THRESHOLD_ITEMS = 3
 private const val COMMENT_ITEM_KEY = "comments_loading_more"
+private const val RELATIVE_TIME_TICK_INTERVAL_MS = 30_000L
+private const val JUST_NOW_THRESHOLD_SECONDS = 5L
+private const val MILLIS_PER_SECOND = 1_000L
+private const val SECONDS_PER_MINUTE = 60L
+private const val SECONDS_PER_HOUR = 3_600L
+private const val SECONDS_PER_DAY = 86_400L
+private const val SECONDS_PER_MONTH = 2_592_000L
+private const val SECONDS_PER_YEAR = 31_536_000L
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -122,6 +133,14 @@ fun LogeOnCommentsBottomSheet(
     val context = LocalContext.current
     var draftText by remember(shortVideo.shortId) { mutableStateOf(commentInput) }
     val inputFocusRequester = remember { FocusRequester() }
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(RELATIVE_TIME_TICK_INTERVAL_MS.milliseconds)
+            nowMillis = System.currentTimeMillis()
+        }
+    }
 
     LaunchedEffect(commentInput) {
         if (commentInput.isEmpty() && draftText.isNotEmpty()) {
@@ -174,6 +193,7 @@ fun LogeOnCommentsBottomSheet(
                 val imm =
                     context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
                 imm?.hideSoftInputFromWindow(sheetView.windowToken, 0)
+                nowMillis = System.currentTimeMillis()
                 onInputChanged(draftText)
                 onSubmitClick()
             }
@@ -245,7 +265,10 @@ fun LogeOnCommentsBottomSheet(
                     }
 
                     else -> {
-                        val listState = rememberLazyListState()
+                        val listState = remember(shortVideo.shortId, sortOption) { LazyListState() }
+                        LaunchedEffect(shortVideo.shortId, sortOption) {
+                            listState.scrollToItem(0)
+                        }
                         val shouldLoadMore by remember {
                             derivedStateOf {
                                 val layoutInfo = listState.layoutInfo
@@ -282,6 +305,7 @@ fun LogeOnCommentsBottomSheet(
                                 ) {
                                     CommentItemRow(
                                         comment = comment,
+                                        nowMillis = nowMillis,
                                         isReply = false,
                                         isLiked = comment.commentId in likedCommentIds,
                                         isAuthor = currentUserUid.isNotBlank() && comment.authorUid == currentUserUid,
@@ -345,6 +369,7 @@ fun LogeOnCommentsBottomSheet(
                                             replies.forEach { reply ->
                                                 CommentItemRow(
                                                     comment = reply,
+                                                    nowMillis = nowMillis,
                                                     isReply = true,
                                                     parentCommentAuthorUid = comment.authorUid,
                                                     isLiked = reply.commentId in likedCommentIds,
@@ -461,6 +486,7 @@ fun LogeOnCommentsBottomSheet(
 @Composable
 private fun CommentItemRow(
     comment: ShortComment,
+    nowMillis: Long,
     isReply: Boolean,
     parentCommentAuthorUid: String? = null,
     isLiked: Boolean,
@@ -495,26 +521,42 @@ private fun CommentItemRow(
                 )
         )
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = stringResource(
-                    R.string.username_handle,
-                    comment.authorUsername
-                ),
-                style = MaterialTheme.typography.labelMedium.copy(
-                    platformStyle = PlatformTextStyle(includeFontPadding = false),
-                    lineHeightStyle = LineHeightStyle(
-                        alignment = LineHeightStyle.Alignment.Top,
-                        trim = LineHeightStyle.Trim.FirstLineTop
-                    )
-                ),
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = if (onAuthorClick != null) {
-                    Modifier.clickable { onAuthorClick(comment.authorUid) }
-                } else {
-                    Modifier
-                }
+            val usernameTextStyle = MaterialTheme.typography.labelMedium.copy(
+                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                lineHeightStyle = LineHeightStyle(
+                    alignment = LineHeightStyle.Alignment.Top,
+                    trim = LineHeightStyle.Trim.FirstLineTop
+                )
             )
+            Row(
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.username_handle,
+                        comment.authorUsername
+                    ),
+                    style = usernameTextStyle,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = if (onAuthorClick != null) {
+                        Modifier.clickable { onAuthorClick(comment.authorUid) }
+                    } else {
+                        Modifier
+                    }
+                )
+                if (comment.createdAt > 0L) {
+                    Text(
+                        text = stringResource(R.string.pulse_comment_time_separator) +
+                                formatRelativeTimeAgo(
+                                    timestampMillis = comment.createdAt,
+                                    nowMillis = nowMillis
+                                ),
+                        style = usernameTextStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(2.dp))
             val replyTarget = comment.replyToUsername
             val showThreadMention = isReply &&
@@ -608,6 +650,46 @@ private fun CommentItemRow(
                 )
             }
         }
+    }
+}
+
+@Composable
+fun formatRelativeTimeAgo(
+    timestampMillis: Long,
+    nowMillis: Long = System.currentTimeMillis()
+): String {
+    val elapsedSeconds = ((nowMillis - timestampMillis) / MILLIS_PER_SECOND).coerceAtLeast(0L)
+    return when {
+        elapsedSeconds < JUST_NOW_THRESHOLD_SECONDS -> stringResource(R.string.pulse_comment_time_just_now)
+        elapsedSeconds < SECONDS_PER_MINUTE -> stringResource(
+            R.string.pulse_comment_time_seconds,
+            elapsedSeconds
+        )
+
+        elapsedSeconds < SECONDS_PER_HOUR -> stringResource(
+            R.string.pulse_comment_time_minutes,
+            elapsedSeconds / SECONDS_PER_MINUTE
+        )
+
+        elapsedSeconds < SECONDS_PER_DAY -> stringResource(
+            R.string.pulse_comment_time_hours,
+            elapsedSeconds / SECONDS_PER_HOUR
+        )
+
+        elapsedSeconds < SECONDS_PER_MONTH -> stringResource(
+            R.string.pulse_comment_time_days,
+            elapsedSeconds / SECONDS_PER_DAY
+        )
+
+        elapsedSeconds < SECONDS_PER_YEAR -> stringResource(
+            R.string.pulse_comment_time_months,
+            elapsedSeconds / SECONDS_PER_MONTH
+        )
+
+        else -> stringResource(
+            R.string.pulse_comment_time_years,
+            elapsedSeconds / SECONDS_PER_YEAR
+        )
     }
 }
 
