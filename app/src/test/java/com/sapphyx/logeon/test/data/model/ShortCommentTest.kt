@@ -5,6 +5,7 @@ import com.sapphyx.logeon.data.model.ShortComment
 import junit.framework.TestCase.assertEquals
 import junit.framework.TestCase.assertFalse
 import junit.framework.TestCase.assertNull
+import junit.framework.TestCase.assertTrue
 import org.junit.Test
 
 class ShortCommentTest {
@@ -22,6 +23,7 @@ class ShortCommentTest {
         assertEquals(0L, defaultComment.createdAt)
         assertEquals(0L, defaultComment.likeCount)
         assertEquals(0L, defaultComment.replyCount)
+        assertFalse(defaultComment.isPinned)
         assertNull(defaultComment.parentCommentId)
         assertNull(defaultComment.replyToUid)
         assertNull(defaultComment.replyToUsername)
@@ -37,6 +39,7 @@ class ShortCommentTest {
             createdAt = 12345L,
             likeCount = 14L,
             replyCount = 3L,
+            isPinned = true,
             parentCommentId = "c-parent",
             replyToUid = "u-2",
             replyToUsername = "sam"
@@ -51,6 +54,7 @@ class ShortCommentTest {
         assertEquals(12345L, populated.createdAt)
         assertEquals(14L, populated.likeCount)
         assertEquals(3L, populated.replyCount)
+        assertTrue(populated.isPinned)
         assertEquals("c-parent", populated.parentCommentId)
         assertEquals("u-2", populated.replyToUid)
         assertEquals("sam", populated.replyToUsername)
@@ -66,12 +70,14 @@ class ShortCommentTest {
             text = "Original",
             createdAt = 100L,
             likeCount = 2L,
-            replyCount = 1L
+            replyCount = 1L,
+            isPinned = false
         )
 
         val updated = original.copy(
             likeCount = 3L,
             replyCount = 2L,
+            isPinned = true,
             parentCommentId = "c-root",
             replyToUid = "u-9",
             replyToUsername = "taylor"
@@ -81,6 +87,7 @@ class ShortCommentTest {
         assertEquals(original.text, updated.text)
         assertEquals(3L, updated.likeCount)
         assertEquals(2L, updated.replyCount)
+        assertTrue(updated.isPinned)
         assertEquals("c-root", updated.parentCommentId)
         assertEquals("u-9", updated.replyToUid)
         assertEquals("taylor", updated.replyToUsername)

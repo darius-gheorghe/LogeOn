@@ -1574,7 +1574,8 @@ class VideoRepositoryTest {
                 commentId = "c1",
                 shortId = "s1",
                 authorUid = "uid-1",
-                text = "Parent"
+                text = "Parent",
+                isPinned = true
             )
             // Non-owner cannot delete
             assertEquals(0, repository.deleteComment("other-user", "s1", topComment))
@@ -1594,6 +1595,157 @@ class VideoRepositoryTest {
             val deletedReplyCount = repository.deleteComment("uid-1", "s1", replyComment)
             assertEquals(1, deletedReplyCount)
             verify(exactly = 1) { writeBatch.update(topCommentDoc, "replyCount", any()) }
+        }
+
+    @Test
+    fun `togglePinComment allows creator to pin top-level comment, unpins previous, and rejects non-creators or replies`() =
+        runTest {
+            val shortsCollection: CollectionReference = mockk()
+            val shortDoc: DocumentReference = mockk()
+            val commentsCollection: CollectionReference = mockk()
+            val targetCommentDoc: DocumentReference = mockk()
+            val oldPinnedDoc: DocumentReference = mockk()
+            val pinnedQuery: Query = mockk()
+            val writeBatch: WriteBatch = mockk(relaxed = true)
+
+            every { firestore.collection("shorts") } returns shortsCollection
+            every { shortsCollection.document("s1") } returns shortDoc
+            every { shortDoc.collection("comments") } returns commentsCollection
+            every { commentsCollection.document("c2") } returns targetCommentDoc
+            every { commentsCollection.whereEqualTo("isPinned", true) } returns pinnedQuery
+            every { firestore.batch() } returns writeBatch
+            every { writeBatch.commit() } returns Tasks.forResult(null)
+
+            val short = ShortVideo(shortId = "s1", authorUid = "creator-1")
+            val topComment = ShortComment(
+                commentId = "c2",
+                shortId = "s1",
+                authorUid = "viewer-1",
+                text = "Awesome short!",
+                isPinned = false
+            )
+            val replyComment = topComment.copy(parentCommentId = "c1")
+
+            // Non-creator cannot pin
+            assertFalse(
+                repository.togglePinComment(
+                    uid = "viewer-1",
+                    short = short,
+                    comment = topComment,
+                    shouldPin = true
+                )
+            )
+            verify(exactly = 0) { firestore.batch() }
+
+            // Creator cannot pin a reply
+            assertFalse(
+                repository.togglePinComment(
+                    uid = "creator-1",
+                    short = short,
+                    comment = replyComment,
+                    shouldPin = true
+                )
+            )
+            verify(exactly = 0) { firestore.batch() }
+
+            // Creator pins top-level comment -> unpins previously pinned "c1" and pins "c2"
+            val oldPinnedSnap: DocumentSnapshot = mockk {
+                every { id } returns "c1"
+                every { reference } returns oldPinnedDoc
+            }
+            val previouslyPinnedQuerySnap: QuerySnapshot = mockk {
+                every { documents } returns listOf(oldPinnedSnap)
+            }
+            every { pinnedQuery.get() } returns Tasks.forResult(previouslyPinnedQuerySnap)
+
+            val pinnedResult = repository.togglePinComment(
+                uid = "creator-1",
+                short = short,
+                comment = topComment,
+                shouldPin = true
+            )
+            assertTrue(pinnedResult)
+            verify(exactly = 1) { writeBatch.update(oldPinnedDoc, "isPinned", false) }
+            verify(exactly = 1) { writeBatch.update(targetCommentDoc, "isPinned", true) }
+            verify(exactly = 1) { writeBatch.commit() }
+
+            // Creator unpins "c2"
+            val currentPinnedSnap: DocumentSnapshot = mockk {
+                every { id } returns "c2"
+                every { reference } returns targetCommentDoc
+            }
+            val currentPinnedQuerySnap: QuerySnapshot = mockk {
+                every { documents } returns listOf(currentPinnedSnap)
+            }
+            every { pinnedQuery.get() } returns Tasks.forResult(currentPinnedQuerySnap)
+
+            val unpinnedResult = repository.togglePinComment(
+                uid = "creator-1",
+                short = short,
+                comment = topComment.copy(isPinned = true),
+                shouldPin = false
+            )
+            assertFalse(unpinnedResult)
+            verify(exactly = 1) { writeBatch.update(targetCommentDoc, "isPinned", false) }
+        }
+
+    @Test
+    fun `observeShortComments places pinned top-level comment first regardless of sort option`() =
+        runTest(testDispatcher) {
+            val shortsCollection: CollectionReference = mockk()
+            val shortDoc: DocumentReference = mockk()
+            val commentsCollection: CollectionReference = mockk()
+            val topLevelQuery: Query = mockk()
+            val byLikesQuery: Query = mockk()
+            val orderedQuery: Query = mockk()
+            val limitedQuery: Query = mockk()
+            val registration: ListenerRegistration = mockk(relaxed = true)
+            val listenerSlot = slot<EventListener<QuerySnapshot>>()
+
+            every { firestore.collection("shorts") } returns shortsCollection
+            every { shortsCollection.document("s1") } returns shortDoc
+            every { shortDoc.collection("comments") } returns commentsCollection
+            every { commentsCollection.whereEqualTo("parentCommentId", null) } returns topLevelQuery
+            every {
+                topLevelQuery.orderBy("likeCount", Query.Direction.DESCENDING)
+            } returns byLikesQuery
+            every {
+                byLikesQuery.orderBy("createdAt", Query.Direction.DESCENDING)
+            } returns orderedQuery
+            every { orderedQuery.limit(VideoRepository.COMMENTS_PAGE_SIZE) } returns limitedQuery
+            every { limitedQuery.addSnapshotListener(capture(listenerSlot)) } returns registration
+
+            repository.observeShortComments("s1", CommentSortOption.MOST_POPULAR).test {
+                testDispatcher.scheduler.runCurrent()
+                val popularDoc: DocumentSnapshot = mockk {
+                    every { id } returns "c-popular"
+                    every { toObject(ShortComment::class.java) } returns ShortComment(
+                        commentId = "c-popular",
+                        shortId = "s1",
+                        likeCount = 500L,
+                        createdAt = 200L,
+                        isPinned = false
+                    )
+                }
+                val pinnedDoc: DocumentSnapshot = mockk {
+                    every { id } returns "c-pinned"
+                    every { toObject(ShortComment::class.java) } returns ShortComment(
+                        commentId = "c-pinned",
+                        shortId = "s1",
+                        likeCount = 2L,
+                        createdAt = 100L,
+                        isPinned = true
+                    )
+                }
+                val snapshot: QuerySnapshot = mockk {
+                    every { documents } returns listOf(popularDoc, pinnedDoc)
+                }
+                listenerSlot.captured.onEvent(snapshot, null)
+
+                val items = awaitItem()
+                assertEquals(listOf("c-pinned", "c-popular"), items.map { it.commentId })
+                cancelAndIgnoreRemainingEvents()
+            }
         }
 
     private fun mockMetadataDuration(uri: Uri, durationStr: String) {
