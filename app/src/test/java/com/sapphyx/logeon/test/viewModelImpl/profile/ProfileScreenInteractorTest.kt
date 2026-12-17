@@ -1317,6 +1317,105 @@ class ProfileScreenInteractorTest {
             }
         }
 
+    @Test
+    fun `TogglePinCommentClick emits optimistic update, delegates to repository, rolls back on error, and guards non-creators or replies`() =
+        runTest {
+            val mockUser: FirebaseUser = mockk { every { uid } returns "uid-1" }
+            every { authRepository.currentUser } returns mockUser
+
+            val creatorShort = ShortVideo(shortId = "s1", authorUid = "uid-1")
+            val otherCreatorShort = ShortVideo(shortId = "s2", authorUid = "other-creator")
+            val topComment = ShortComment(
+                commentId = "c1",
+                shortId = "s1",
+                authorUid = "viewer-1",
+                text = "Awesome!",
+                isPinned = false
+            )
+            val replyComment = topComment.copy(parentCommentId = "root-1")
+
+            // 1. Creator pins top-level comment -> optimistic update + repository call
+            coEvery {
+                videoRepository.togglePinComment("uid-1", creatorShort, topComment, true)
+            } returns true
+            interactor.actionToResult(
+                ProfileScreenAction.TogglePinCommentClick(
+                    shortVideo = creatorShort,
+                    comment = topComment,
+                    shouldPin = true
+                )
+            ).test {
+                assertEquals(
+                    ProfileScreenResult.CommentPinUpdated(commentId = "c1", isPinned = true),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            coVerify(exactly = 1) {
+                videoRepository.togglePinComment("uid-1", creatorShort, topComment, true)
+            }
+
+            // 2. Repository failure rolls back optimistic state and emits CommentPinError
+            coEvery {
+                videoRepository.togglePinComment("uid-1", creatorShort, topComment, true)
+            } throws RuntimeException("Pin failed")
+            interactor.actionToResult(
+                ProfileScreenAction.TogglePinCommentClick(
+                    shortVideo = creatorShort,
+                    comment = topComment,
+                    shouldPin = true
+                )
+            ).test {
+                assertEquals(
+                    ProfileScreenResult.CommentPinUpdated(commentId = "c1", isPinned = true),
+                    awaitItem()
+                )
+                assertEquals(
+                    ProfileScreenResult.CommentPinUpdated(commentId = "c1", isPinned = false),
+                    awaitItem()
+                )
+                assertEquals(
+                    ProfileScreenResult.CommentPinError("Pin failed"),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+
+            // 3. Non-creator -> emits nothing
+            interactor.actionToResult(
+                ProfileScreenAction.TogglePinCommentClick(
+                    shortVideo = otherCreatorShort,
+                    comment = topComment,
+                    shouldPin = true
+                )
+            ).test {
+                awaitComplete()
+            }
+
+            // 4. Reply comment -> emits nothing
+            interactor.actionToResult(
+                ProfileScreenAction.TogglePinCommentClick(
+                    shortVideo = creatorShort,
+                    comment = replyComment,
+                    shouldPin = true
+                )
+            ).test {
+                awaitComplete()
+            }
+
+            // 5. Logged-out user -> emits nothing
+            every { authRepository.currentUser } returns null
+            interactor.actionToResult(
+                ProfileScreenAction.TogglePinCommentClick(
+                    shortVideo = creatorShort,
+                    comment = topComment,
+                    shouldPin = true
+                )
+            ).test {
+                awaitComplete()
+            }
+        }
+
     private fun utcMillis(year: Int, month: Int, day: Int): Long =
         Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
             clear()

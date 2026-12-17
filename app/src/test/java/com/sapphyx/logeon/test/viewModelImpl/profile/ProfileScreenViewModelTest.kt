@@ -1000,4 +1000,116 @@ class ProfileScreenViewModelTest {
             assertTrue(next.isCommentsLoading)
             assertFalse(next.hasMoreComments)
         }
+
+    @Test
+    fun `TogglePinCommentClick pins comment to top across sorts, unpins previous, and emits ShowErrorMessage on failure`() =
+        runTest {
+            val s1 = ShortVideo(shortId = "s1", authorUid = "uid-1", commentCount = 2L)
+            val c1Popular = ShortComment(
+                commentId = "c1",
+                shortId = "s1",
+                likeCount = 50L,
+                createdAt = 1_000L,
+                isPinned = true
+            )
+            val c2LessPopular = ShortComment(
+                commentId = "c2",
+                shortId = "s1",
+                likeCount = 2L,
+                createdAt = 2_000L,
+                isPinned = false
+            )
+
+            val viewModel = ProfileScreenViewModel(navigationManager, interactor)
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            every { interactor.actionToResult(ProfileScreenAction.OpenCommentsClick(s1)) } returns
+                    flowOf(
+                        ProfileScreenResult.CommentsSheetOpened(
+                            s1,
+                            CommentSortOption.MOST_POPULAR
+                        )
+                    )
+            viewModel.processUiAction(ProfileScreenAction.OpenCommentsClick(s1))
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            initFlow.emit(ProfileScreenResult.CommentsUpdated(listOf(c1Popular, c2LessPopular)))
+            testDispatcher.scheduler.advanceUntilIdle()
+            assertEquals(listOf("c1", "c2"), viewModel.uiState.value.comments.map { it.commentId })
+
+            // 1. Pin c2 -> c2 moves to top and c1 is unpinned
+            val pinC2Action = ProfileScreenAction.TogglePinCommentClick(
+                shortVideo = s1,
+                comment = c2LessPopular,
+                shouldPin = true
+            )
+            every { interactor.actionToResult(pinC2Action) } returns
+                    flowOf(ProfileScreenResult.CommentPinUpdated(commentId = "c2", isPinned = true))
+            viewModel.processUiAction(pinC2Action)
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            assertEquals(listOf("c2", "c1"), viewModel.uiState.value.comments.map { it.commentId })
+            assertTrue(viewModel.uiState.value.comments.first { it.commentId == "c2" }.isPinned)
+            assertFalse(viewModel.uiState.value.comments.first { it.commentId == "c1" }.isPinned)
+
+            // 2. Switching sort option keeps pinned c2 at the top
+            every {
+                interactor.actionToResult(
+                    ProfileScreenAction.ChangeCommentSortOption(CommentSortOption.NEWEST)
+                )
+            } returns flowOf(ProfileScreenResult.CommentSortOptionChanged(CommentSortOption.NEWEST))
+            viewModel.processUiAction(
+                ProfileScreenAction.ChangeCommentSortOption(CommentSortOption.NEWEST)
+            )
+            testDispatcher.scheduler.advanceUntilIdle()
+            assertEquals(listOf("c2", "c1"), viewModel.uiState.value.comments.map { it.commentId })
+
+            // 3. Unpin c2 -> re-sorts normally
+            every {
+                interactor.actionToResult(
+                    ProfileScreenAction.ChangeCommentSortOption(CommentSortOption.MOST_POPULAR)
+                )
+            } returns flowOf(
+                ProfileScreenResult.CommentSortOptionChanged(CommentSortOption.MOST_POPULAR)
+            )
+            viewModel.processUiAction(
+                ProfileScreenAction.ChangeCommentSortOption(CommentSortOption.MOST_POPULAR)
+            )
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            val unpinC2Action = ProfileScreenAction.TogglePinCommentClick(
+                shortVideo = s1,
+                comment = c2LessPopular.copy(isPinned = true),
+                shouldPin = false
+            )
+            every { interactor.actionToResult(unpinC2Action) } returns
+                    flowOf(
+                        ProfileScreenResult.CommentPinUpdated(
+                            commentId = "c2",
+                            isPinned = false
+                        )
+                    )
+            viewModel.processUiAction(unpinC2Action)
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            assertFalse(viewModel.uiState.value.comments.first { it.commentId == "c2" }.isPinned)
+            assertEquals(listOf("c1", "c2"), viewModel.uiState.value.comments.map { it.commentId })
+
+            // 4. Error emits ShowErrorMessage effect
+            val errorAction = ProfileScreenAction.TogglePinCommentClick(
+                shortVideo = s1,
+                comment = c1Popular,
+                shouldPin = false
+            )
+            every { interactor.actionToResult(errorAction) } returns
+                    flowOf(ProfileScreenResult.CommentPinError("Unable to update pinned comment."))
+            viewModel.uiEffect.test {
+                viewModel.processUiAction(errorAction)
+                testDispatcher.scheduler.advanceUntilIdle()
+                assertEquals(
+                    ProfileScreenEffect.ShowErrorMessage("Unable to update pinned comment."),
+                    awaitItem()
+                )
+            }
+        }
 }
