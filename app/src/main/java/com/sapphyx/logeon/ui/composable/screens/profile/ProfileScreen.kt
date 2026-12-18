@@ -1,5 +1,6 @@
 package com.sapphyx.logeon.ui.composable.screens.profile
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -98,6 +99,10 @@ object ProfileScreen :
         val updatedMessage = stringResource(R.string.profile_updated_message)
         val shortDeletedMessage = stringResource(R.string.profile_short_deleted_message)
         var showDeleteConfirm by remember(state.activeShort?.shortId) { mutableStateOf(false) }
+
+        BackHandler(enabled = state.isEditing && !state.isSaving) {
+            processUiAction(ProfileScreenAction.CancelEditClick)
+        }
 
         LaunchedEffect(Unit) {
             effect.collect { currentEffect ->

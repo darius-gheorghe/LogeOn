@@ -64,6 +64,7 @@ class UserProfileScreenViewModel @Inject constructor(
                     likedShortIds = result.likedShortIds,
                     activeShort = previousState.activeShort?.let { current ->
                         result.items.find { it.shortVideo.shortId == current.shortId }?.shortVideo
+                            ?: current
                     }
                 )
 
@@ -454,13 +455,7 @@ class UserProfileScreenViewModel @Inject constructor(
             is UserProfileScreenResult.FollowToggleCompleted ->
                 previousState.copy(
                     isFollowing = result.isFollowing,
-                    isFollowUpdating = false,
-                    profile = previousState.profile?.let { profile ->
-                        profile.copy(
-                            followerCount = (profile.followerCount + result.deltaFollowers)
-                                .coerceAtLeast(0L)
-                        )
-                    }
+                    isFollowUpdating = false
                 )
 
             is UserProfileScreenResult.FollowToggleError -> {
@@ -736,8 +731,7 @@ sealed interface UserProfileScreenResult {
 
     data class FollowStatusUpdated(val isFollowing: Boolean) : UserProfileScreenResult
     data object FollowUpdating : UserProfileScreenResult
-    data class FollowToggleCompleted(val isFollowing: Boolean, val deltaFollowers: Long) :
-        UserProfileScreenResult
+    data class FollowToggleCompleted(val isFollowing: Boolean) : UserProfileScreenResult
 
     data class FollowToggleError(val message: String) : UserProfileScreenResult
     data class ShortViewRecorded(val shortId: String) : UserProfileScreenResult

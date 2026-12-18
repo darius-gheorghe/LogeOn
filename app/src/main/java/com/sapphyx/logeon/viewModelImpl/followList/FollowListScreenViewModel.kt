@@ -91,38 +91,29 @@ class FollowListScreenViewModel @Inject constructor(
             is FollowListScreenResult.FollowerSetSynced ->
                 previousState.copy(followerUserIds = result.followerUserIds)
 
-            is FollowListScreenResult.FollowUpdated -> {
-                val updatedFollowingIds = if (result.isFollowing) {
-                    previousState.followingUserIds + result.targetUid
-                } else {
-                    previousState.followingUserIds - result.targetUid
-                }
+            is FollowListScreenResult.FollowUpdating ->
+                applyFollowState(
+                    previousState = previousState,
+                    targetUid = result.targetUid,
+                    isFollowing = result.isFollowing,
+                    updatingIds = previousState.updatingFollowUserIds + result.targetUid
+                )
 
-                val updatedFollowingUsers = if (previousState.isOwnList) {
-                    if (result.isFollowing) {
-                        val alreadyInList =
-                            previousState.followingUsers.any { it.uid == result.targetUid }
-                        val profile =
-                            previousState.followerUsers.firstOrNull { it.uid == result.targetUid }
-                        if (!alreadyInList && profile != null) {
-                            previousState.followingUsers + profile
-                        } else {
-                            previousState.followingUsers
-                        }
-                    } else {
-                        previousState.followingUsers.filterNot { it.uid == result.targetUid }
-                    }
-                } else {
-                    previousState.followingUsers
-                }
+            is FollowListScreenResult.FollowCompleted ->
+                applyFollowState(
+                    previousState = previousState,
+                    targetUid = result.targetUid,
+                    isFollowing = result.isFollowing,
+                    updatingIds = previousState.updatingFollowUserIds - result.targetUid
+                )
 
-                previousState.copy(
-                    followingUserIds = updatedFollowingIds,
-                    followingUsers = updatedFollowingUsers,
-                    filteredFollowingUsers = filterUsers(
-                        updatedFollowingUsers,
-                        previousState.searchQuery
-                    )
+            is FollowListScreenResult.FollowFailed -> {
+                emitEffect(FollowListScreenEffect.ShowSnackbar(result.message))
+                applyFollowState(
+                    previousState = previousState,
+                    targetUid = result.targetUid,
+                    isFollowing = result.isFollowing,
+                    updatingIds = previousState.updatingFollowUserIds - result.targetUid
                 )
             }
 
@@ -185,6 +176,47 @@ class FollowListScreenViewModel @Inject constructor(
                     user.displayName?.contains(query, ignoreCase = true) == true
         }
     }
+
+    private fun applyFollowState(
+        previousState: FollowListScreenState,
+        targetUid: String,
+        isFollowing: Boolean,
+        updatingIds: Set<String>
+    ): FollowListScreenState {
+        val updatedFollowingIds = if (isFollowing) {
+            previousState.followingUserIds + targetUid
+        } else {
+            previousState.followingUserIds - targetUid
+        }
+
+        val updatedFollowingUsers = if (previousState.isOwnList) {
+            if (isFollowing) {
+                val alreadyInList =
+                    previousState.followingUsers.any { it.uid == targetUid }
+                val profile =
+                    previousState.followerUsers.firstOrNull { it.uid == targetUid }
+                if (!alreadyInList && profile != null) {
+                    previousState.followingUsers + profile
+                } else {
+                    previousState.followingUsers
+                }
+            } else {
+                previousState.followingUsers.filterNot { it.uid == targetUid }
+            }
+        } else {
+            previousState.followingUsers
+        }
+
+        return previousState.copy(
+            followingUserIds = updatedFollowingIds,
+            followingUsers = updatedFollowingUsers,
+            filteredFollowingUsers = filterUsers(
+                updatedFollowingUsers,
+                previousState.searchQuery
+            ),
+            updatingFollowUserIds = updatingIds
+        )
+    }
 }
 
 data class FollowListScreenState(
@@ -203,7 +235,8 @@ data class FollowListScreenState(
     val followersError: String? = null,
     val followingUserIds: Set<String> = emptySet(),
     val followerUserIds: Set<String> = emptySet(),
-    val followerPendingRemoval: UserProfile? = null
+    val followerPendingRemoval: UserProfile? = null,
+    val updatingFollowUserIds: Set<String> = emptySet()
 ) {
     val isOwnList: Boolean
         get() = currentUid.isNotBlank() && currentUid == targetUid
@@ -249,7 +282,13 @@ sealed interface FollowListScreenResult {
 
     data class FollowingSetSynced(val followingUserIds: Set<String>) : FollowListScreenResult
     data class FollowerSetSynced(val followerUserIds: Set<String>) : FollowListScreenResult
-    data class FollowUpdated(val targetUid: String, val isFollowing: Boolean) :
+    data class FollowUpdating(val targetUid: String, val isFollowing: Boolean) :
+        FollowListScreenResult
+
+    data class FollowCompleted(val targetUid: String, val isFollowing: Boolean) :
+        FollowListScreenResult
+
+    data class FollowFailed(val targetUid: String, val isFollowing: Boolean, val message: String) :
         FollowListScreenResult
 
     data class RemoveFollowerPromptOpened(val user: UserProfile) : FollowListScreenResult

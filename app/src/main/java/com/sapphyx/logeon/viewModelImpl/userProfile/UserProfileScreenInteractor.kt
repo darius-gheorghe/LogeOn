@@ -15,11 +15,12 @@ import com.sapphyx.logeon.data.repository.VideoRepository
 import com.sapphyx.logeon.navigation.ParameterizedDestination
 import com.sapphyx.logeon.viewModel.BaseInteractor
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileShortItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
@@ -27,8 +28,9 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
-import kotlin.coroutines.cancellation.CancellationException
 
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
 @OptIn(UnstableApi::class)
@@ -45,21 +47,33 @@ class UserProfileScreenInteractor @Inject constructor(
     private val commentsQueryFlow =
         MutableStateFlow<Pair<String, CommentSortOption>?>(null)
 
+    private val inFlightLikeShortIds = Collections.synchronizedSet(mutableSetOf<String>())
+    private val inFlightCommentLikeIds = Collections.synchronizedSet(mutableSetOf<String>())
+    private val isFollowToggleInFlight = AtomicBoolean(false)
+
+    @Volatile
     private var latestIsFollowing = false
+
+    private val currentUidFlow: Flow<String> = authRepository.observeCurrentUserId()
+        .distinctUntilChanged()
 
     override fun initResults(): Flow<UserProfileScreenResult> {
         if (targetUid.isBlank()) {
             return flowOf(UserProfileScreenResult.ProfileError(DEFAULT_NOT_FOUND_ERROR))
         }
-        val currentUid = authRepository.currentUser?.uid.orEmpty()
+        val authScopedFlows = currentUidFlow.flatMapLatest { currentUid ->
+            merge(
+                flowOf(UserProfileScreenResult.CurrentUserReady(currentUid)),
+                observeTargetFollowStatus(currentUid),
+                observeTargetFollowerStatus(currentUid),
+                observeTargetShorts(currentUid)
+            )
+        }
         return merge(
             flowOf(UserProfileScreenResult.CacheFactoryReady(videoRepository.cacheDataSourceFactory)),
-            flowOf(UserProfileScreenResult.CurrentUserReady(currentUid)),
             observeTargetProfile(),
-            observeTargetShorts(),
-            observeActiveShortComments(),
-            observeTargetFollowStatus(),
-            observeTargetFollowerStatus(),
+            authScopedFlows,
+            observeActiveShortComments()
         )
     }
 
@@ -168,9 +182,9 @@ class UserProfileScreenInteractor @Inject constructor(
             }
         }
 
-    private fun observeTargetFollowStatus(): Flow<UserProfileScreenResult> {
-        val currentUid = authRepository.currentUser?.uid.orEmpty()
+    private fun observeTargetFollowStatus(currentUid: String): Flow<UserProfileScreenResult> {
         if (currentUid.isBlank() || currentUid == targetUid) {
+            latestIsFollowing = false
             return flowOf(UserProfileScreenResult.FollowStatusUpdated(false))
         }
         return userRepository.observeIsFollowing(currentUid, targetUid).map { following ->
@@ -179,12 +193,11 @@ class UserProfileScreenInteractor @Inject constructor(
         }
     }
 
-    private fun observeTargetShorts(): Flow<UserProfileScreenResult> =
+    private fun observeTargetShorts(currentUid: String): Flow<UserProfileScreenResult> =
         videoRepository.observeUserShorts(targetUid).map { state ->
             when (state) {
                 is UserShortsState.Loading -> UserProfileScreenResult.ShortsLoading
                 is UserShortsState.Success -> {
-                    val currentUid = authRepository.currentUser?.uid.orEmpty()
                     val likedIds = if (currentUid.isNotBlank() && state.shortVideos.isNotEmpty()) {
                         videoRepository.getLikedShortIds(
                             uid = currentUid,
@@ -211,7 +224,7 @@ class UserProfileScreenInteractor @Inject constructor(
     private fun observeActiveShortComments(): Flow<UserProfileScreenResult> =
         commentsQueryFlow.flatMapLatest { query ->
             if (query == null || query.first.isBlank()) {
-                flowOf(UserProfileScreenResult.CommentsUpdated(emptyList()))
+                emptyFlow()
             } else {
                 val (shortId, sortOption) = query
                 videoRepository.observeShortComments(shortId, sortOption)
@@ -231,7 +244,10 @@ class UserProfileScreenInteractor @Inject constructor(
                             likedCommentIds = likedIds
                         )
                     }
-                    .catch { emit(UserProfileScreenResult.CommentsUpdated(emptyList())) }
+                    .catch { throwable ->
+                        if (throwable is CancellationException) throw throwable
+                        emit(UserProfileScreenResult.CommentsUpdated(emptyList()))
+                    }
             }
         }
 
@@ -240,6 +256,7 @@ class UserProfileScreenInteractor @Inject constructor(
         currentlyLiked: Boolean
     ): Flow<UserProfileScreenResult> = flow {
         val uid = authRepository.currentUser?.uid ?: return@flow
+        if (!inFlightLikeShortIds.add(shortVideo.shortId)) return@flow
         val targetLiked = !currentlyLiked
         val delta = if (targetLiked) 1L else -1L
         emit(
@@ -261,6 +278,8 @@ class UserProfileScreenInteractor @Inject constructor(
                     deltaCount = -delta
                 )
             )
+        } finally {
+            inFlightLikeShortIds.remove(shortVideo.shortId)
         }
     }
 
@@ -309,6 +328,7 @@ class UserProfileScreenInteractor @Inject constructor(
         currentlyLiked: Boolean
     ): Flow<UserProfileScreenResult> = flow {
         val uid = authRepository.currentUser?.uid ?: return@flow
+        if (!inFlightCommentLikeIds.add(comment.commentId)) return@flow
         val targetLiked = !currentlyLiked
         val delta = if (targetLiked) 1L else -1L
         emit(
@@ -337,6 +357,8 @@ class UserProfileScreenInteractor @Inject constructor(
                     deltaCount = -delta
                 )
             )
+        } finally {
+            inFlightCommentLikeIds.remove(comment.commentId)
         }
     }
 
@@ -424,6 +446,7 @@ class UserProfileScreenInteractor @Inject constructor(
         shortVideo: ShortVideo,
         watchedMs: Long
     ): Flow<UserProfileScreenResult> {
+        if (watchedMs < MIN_WATCH_PROGRESS_MS) return emptyFlow()
         val uid = authRepository.currentUser?.uid ?: return emptyFlow()
         return flow {
             videoRepository.recordWatchProgress(uid, shortVideo, watchedMs)
@@ -457,33 +480,46 @@ class UserProfileScreenInteractor @Inject constructor(
         lastComment: ShortComment
     ): Flow<UserProfileScreenResult> = flow {
         emit(UserProfileScreenResult.CommentsLoadingMore)
-        val nextPage = videoRepository.loadMoreComments(
-            shortId = shortId,
-            sortOption = sortOption,
-            lastComment = lastComment
-        )
-        val uid = authRepository.currentUser?.uid
-        val likedIds = if (uid != null && nextPage.isNotEmpty()) {
-            videoRepository.getLikedCommentIds(
-                uid = uid,
+        try {
+            val nextPage = videoRepository.loadMoreComments(
                 shortId = shortId,
-                commentIds = nextPage.map { it.commentId }
+                sortOption = sortOption,
+                lastComment = lastComment
             )
-        } else {
-            emptySet()
+            val uid = authRepository.currentUser?.uid
+            val likedIds = if (uid != null && nextPage.isNotEmpty()) {
+                videoRepository.getLikedCommentIds(
+                    uid = uid,
+                    shortId = shortId,
+                    commentIds = nextPage.map { it.commentId }
+                )
+            } else {
+                emptySet()
+            }
+            emit(
+                UserProfileScreenResult.CommentsPageLoaded(
+                    newComments = nextPage,
+                    likedCommentIds = likedIds,
+                    hasMore = nextPage.size >= VideoRepository.COMMENTS_PAGE_SIZE
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emit(
+                UserProfileScreenResult.CommentsPageLoaded(
+                    newComments = emptyList(),
+                    likedCommentIds = emptySet(),
+                    hasMore = true
+                )
+            )
         }
-        emit(
-            UserProfileScreenResult.CommentsPageLoaded(
-                newComments = nextPage,
-                likedCommentIds = likedIds,
-                hasMore = nextPage.size >= VideoRepository.COMMENTS_PAGE_SIZE
-            )
-        )
     }
 
     private fun handleToggleFollow(): Flow<UserProfileScreenResult> = flow {
         val currentUid = authRepository.currentUser?.uid ?: return@flow
         if (currentUid == targetUid) return@flow
+        if (!isFollowToggleInFlight.compareAndSet(false, true)) return@flow
         val previousFollowing = latestIsFollowing
         emit(UserProfileScreenResult.FollowUpdating)
         try {
@@ -493,15 +529,7 @@ class UserProfileScreenInteractor @Inject constructor(
                 currentlyFollowing = previousFollowing
             )
             latestIsFollowing = updatedFollowing
-            val delta = if (updatedFollowing && !previousFollowing) 1L
-            else if (!updatedFollowing && previousFollowing) -1L
-            else 0L
-            emit(
-                UserProfileScreenResult.FollowToggleCompleted(
-                    isFollowing = updatedFollowing,
-                    deltaFollowers = delta
-                )
-            )
+            emit(UserProfileScreenResult.FollowToggleCompleted(isFollowing = updatedFollowing))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -510,6 +538,8 @@ class UserProfileScreenInteractor @Inject constructor(
                     e.message ?: DEFAULT_FOLLOW_ERROR
                 )
             )
+        } finally {
+            isFollowToggleInFlight.set(false)
         }
     }
 
@@ -525,18 +555,12 @@ class UserProfileScreenInteractor @Inject constructor(
         }
     }
 
-    private fun observeTargetFollowerStatus(): Flow<UserProfileScreenResult> {
-        val currentUid = authRepository.currentUser?.uid.orEmpty()
+    private fun observeTargetFollowerStatus(currentUid: String): Flow<UserProfileScreenResult> {
         if (currentUid.isBlank() || currentUid == targetUid) {
             return flowOf(UserProfileScreenResult.FollowerStatusUpdated(false))
         }
-        return flow {
-            userRepository.ensureFollowerIdsLoaded(currentUid)
-            emitAll(
-                userRepository.followerUidsFlow.map { followerIds ->
-                    UserProfileScreenResult.FollowerStatusUpdated(targetUid in followerIds)
-                }
-            )
+        return userRepository.observeFollowerUids(currentUid).map { followerIds ->
+            UserProfileScreenResult.FollowerStatusUpdated(targetUid in followerIds)
         }
     }
 
@@ -586,5 +610,6 @@ class UserProfileScreenInteractor @Inject constructor(
         const val DISPLAY_NAME_NULL_STRING = "user"
         const val DEFAULT_FOLLOW_ERROR = "Unable to update follow status."
         const val DEFAULT_COMMENT_PIN_ERROR = "Unable to update pinned comment."
+        const val MIN_WATCH_PROGRESS_MS = 500L
     }
 }

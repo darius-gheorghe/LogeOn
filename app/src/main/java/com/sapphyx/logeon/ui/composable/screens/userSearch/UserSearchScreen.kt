@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -20,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -68,9 +70,16 @@ object UserSearchScreen :
     ) {
         val focusRequester = remember { FocusRequester() }
         val focusManager = LocalFocusManager.current
+        val listState = rememberLazyListState()
 
         LaunchedEffect(Unit) {
             focusRequester.requestFocus()
+        }
+
+        LaunchedEffect(listState.isScrollInProgress) {
+            if (listState.isScrollInProgress) {
+                focusManager.clearFocus()
+            }
         }
 
         Scaffold(
@@ -119,7 +128,10 @@ object UserSearchScreen :
                     shape = RoundedCornerShape(16.dp),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(
-                        onSearch = { focusManager.clearFocus() }
+                        onSearch = {
+                            focusManager.clearFocus()
+                            processUiAction(UserSearchScreenAction.RetrySearchClick)
+                        }
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -153,15 +165,27 @@ object UserSearchScreen :
                         }
 
                         state.errorMessage != null && state.results.isEmpty() -> {
-                            Text(
-                                text = state.errorMessage,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error,
-                                textAlign = TextAlign.Center,
+                            Column(
                                 modifier = Modifier
                                     .align(Alignment.Center)
-                                    .padding(24.dp)
-                            )
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text(
+                                    text = state.errorMessage,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.error,
+                                    textAlign = TextAlign.Center
+                                )
+                                Button(
+                                    onClick = {
+                                        processUiAction(UserSearchScreenAction.RetrySearchClick)
+                                    }
+                                ) {
+                                    Text(text = stringResource(R.string.follow_list_retry))
+                                }
+                            }
                         }
 
                         state.results.isEmpty() -> {
@@ -181,6 +205,7 @@ object UserSearchScreen :
 
                         else -> {
                             LazyColumn(
+                                state = listState,
                                 contentPadding = PaddingValues(vertical = 8.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
@@ -234,23 +259,24 @@ object UserSearchScreen :
                 size = 48.dp
             )
             Column(modifier = Modifier.weight(1f)) {
-                if (!user.displayName.isNullOrBlank()) {
-                    Text(
-                        text = user.displayName,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                }
+                val primaryLabel = user.displayName?.takeIf { it.isNotBlank() } ?: user.username
                 Text(
-                    text = stringResource(R.string.username_handle, user.username),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary,
+                    text = primaryLabel,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (user.username.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.username_handle, user.username),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 if (!user.bio.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(

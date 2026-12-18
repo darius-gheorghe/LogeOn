@@ -16,13 +16,18 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
+import java.util.Collections
 import javax.inject.Inject
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -37,11 +42,28 @@ class PulseScreenInteractor @Inject constructor(
     private val feedRefreshTrigger = MutableSharedFlow<Boolean>(extraBufferCapacity = 1)
     private val activeCommentsSession = MutableStateFlow<Pair<String, CommentSortOption>?>(null)
 
+    private val precachedUrls = Collections.synchronizedSet(mutableSetOf<String>())
+    private val inFlightFollowUids = Collections.synchronizedSet(mutableSetOf<String>())
+    private val inFlightLikeShortIds = Collections.synchronizedSet(mutableSetOf<String>())
+    private val inFlightCommentLikeIds = Collections.synchronizedSet(mutableSetOf<String>())
+
+    @Volatile
+    private var lastObservedUid: String? = null
+
+    private val currentUidFlow: Flow<String> = authRepository.observeCurrentUserId()
+        .onEach { uid ->
+            val prev = lastObservedUid
+            if (prev != null && prev != uid) {
+                userRepository.clearUserCaches()
+                precachedUrls.clear()
+            }
+            lastObservedUid = uid
+        }
+        .distinctUntilChanged()
+
     override fun initResults(): Flow<PulseScreenResult> = merge(
-        flowOf(
-            PulseScreenResult.CacheFactoryReady(videoRepository.cacheDataSourceFactory),
-            PulseScreenResult.CurrentUserReady(authRepository.currentUser?.uid.orEmpty()),
-        ),
+        flowOf(PulseScreenResult.CacheFactoryReady(videoRepository.cacheDataSourceFactory)),
+        currentUidFlow.map { uid -> PulseScreenResult.CurrentUserReady(uid) },
         observeRecommendedFeed(),
         observeActiveShortComments(),
         observeFollowingUids(),
@@ -144,8 +166,11 @@ class PulseScreenInteractor @Inject constructor(
             is PulseScreenAction.RecordWatchProgress ->
                 recordWatch(action.shortVideo, action.watchedMs)
 
-            is PulseScreenAction.PrecacheShort ->
-                flow { videoRepository.precacheShort(action.videoUrl) }
+            is PulseScreenAction.PrecacheShort -> flow {
+                if (action.videoUrl.isNotBlank() && precachedUrls.add(action.videoUrl)) {
+                    videoRepository.precacheShort(action.videoUrl)
+                }
+            }
 
             is PulseScreenAction.LoadMoreComments ->
                 loadMoreComments(
@@ -175,68 +200,73 @@ class PulseScreenInteractor @Inject constructor(
         }
 
     private fun observeRecommendedFeed(): Flow<PulseScreenResult> =
-        merge(
-            feedRefreshTrigger.onStart { emit(false) },
-            videoRepository.feedInvalidated.map { false }
-        ).flatMapLatest { forceRefresh ->
-            flow {
-                if (!forceRefresh) {
-                    emit(PulseScreenResult.FeedLoading)
-                }
-                val uid = authRepository.currentUser?.uid.orEmpty()
-                val shorts = videoRepository.getRecommendedShorts(
-                    uid = uid,
-                    forceRefresh = forceRefresh
-                )
-                val likedIds = videoRepository.getLikedShortIds(
-                    uid = uid,
-                    shortIds = shorts.map { it.shortId }
-                )
-                val followingIds = userRepository.getFollowingUserIds(
-                    currentUid = uid,
-                    targetUids = shorts.map { it.authorUid }.distinct()
-                )
-                emit(
-                    PulseScreenResult.FeedLoaded(
-                        shorts = shorts,
-                        likedShortIds = likedIds,
-                        followingUserIds = followingIds
+        combine(
+            currentUidFlow,
+            merge(
+                feedRefreshTrigger.onStart { emit(false) },
+                videoRepository.feedInvalidated.map { false }
+            )
+        ) { uid, forceRefresh -> uid to forceRefresh }
+            .flatMapLatest { (uid, forceRefresh) ->
+                flow {
+                    if (!forceRefresh) {
+                        emit(PulseScreenResult.FeedLoading)
+                    }
+                    val shorts = videoRepository.getRecommendedShorts(
+                        uid = uid,
+                        forceRefresh = forceRefresh
                     )
-                )
-            }.catch { throwable ->
-                emit(PulseScreenResult.FeedError(throwable.message ?: DEFAULT_FEED_ERROR))
+                    val likedIds = if (uid.isNotBlank() && shorts.isNotEmpty()) {
+                        videoRepository.getLikedShortIds(
+                            uid = uid,
+                            shortIds = shorts.map { it.shortId }
+                        )
+                    } else {
+                        emptySet()
+                    }
+                    emit(
+                        PulseScreenResult.FeedLoaded(
+                            shorts = shorts,
+                            likedShortIds = likedIds
+                        )
+                    )
+                }.catch { throwable ->
+                    if (throwable is CancellationException) throw throwable
+                    emit(PulseScreenResult.FeedError(throwable.message ?: DEFAULT_FEED_ERROR))
+                }
             }
-        }
 
     private fun observeActiveShortComments(): Flow<PulseScreenResult> =
-        activeCommentsSession.flatMapLatest { session ->
-            val shortId = session?.first
-            val sortOption = session?.second ?: CommentSortOption.MOST_POPULAR
-            if (shortId.isNullOrBlank()) {
-                flowOf(PulseScreenResult.CommentsUpdated(emptyList(), emptySet()))
-            } else {
-                val uid = authRepository.currentUser?.uid.orEmpty()
-                videoRepository.observeShortComments(shortId, sortOption)
-                    .map<List<ShortComment>, PulseScreenResult> { comments ->
-                        val likedIds = if (uid.isNotBlank() && comments.isNotEmpty()) {
-                            videoRepository.getLikedCommentIds(
-                                uid = uid,
-                                shortId = shortId,
-                                commentIds = comments.map { it.commentId }
+        activeCommentsSession
+            .flatMapLatest { session ->
+                val shortId = session?.first
+                val sortOption = session?.second ?: CommentSortOption.MOST_POPULAR
+                if (shortId.isNullOrBlank()) {
+                    emptyFlow()
+                } else {
+                    val uid = authRepository.currentUser?.uid.orEmpty()
+                    videoRepository.observeShortComments(shortId, sortOption)
+                        .map<List<ShortComment>, PulseScreenResult> { comments ->
+                            val likedIds = if (uid.isNotBlank() && comments.isNotEmpty()) {
+                                videoRepository.getLikedCommentIds(
+                                    uid = uid,
+                                    shortId = shortId,
+                                    commentIds = comments.map { it.commentId }
+                                )
+                            } else {
+                                emptySet()
+                            }
+                            PulseScreenResult.CommentsUpdated(
+                                comments = comments,
+                                likedCommentIds = likedIds
                             )
-                        } else {
-                            emptySet()
                         }
-                        PulseScreenResult.CommentsUpdated(
-                            comments = comments,
-                            likedCommentIds = likedIds
-                        )
-                    }
-                    .catch {
-                        emit(PulseScreenResult.CommentsUpdated(emptyList(), emptySet()))
-                    }
+                        .catch { throwable ->
+                            if (throwable is CancellationException) throw throwable
+                            emit(PulseScreenResult.CommentsUpdated(emptyList(), emptySet()))
+                        }
+                }
             }
-        }
 
     private fun loadMoreComments(
         shortId: String,
@@ -244,28 +274,40 @@ class PulseScreenInteractor @Inject constructor(
         lastComment: ShortComment
     ): Flow<PulseScreenResult> = flow {
         emit(PulseScreenResult.CommentsLoadingMore)
-        val nextPage = videoRepository.loadMoreComments(
-            shortId = shortId,
-            sortOption = sortOption,
-            lastComment = lastComment
-        )
-        val uid = authRepository.currentUser?.uid.orEmpty()
-        val likedIds = if (uid.isNotBlank() && nextPage.isNotEmpty()) {
-            videoRepository.getLikedCommentIds(
-                uid = uid,
+        try {
+            val nextPage = videoRepository.loadMoreComments(
                 shortId = shortId,
-                commentIds = nextPage.map { it.commentId }
+                sortOption = sortOption,
+                lastComment = lastComment
             )
-        } else {
-            emptySet()
+            val uid = authRepository.currentUser?.uid.orEmpty()
+            val likedIds = if (uid.isNotBlank() && nextPage.isNotEmpty()) {
+                videoRepository.getLikedCommentIds(
+                    uid = uid,
+                    shortId = shortId,
+                    commentIds = nextPage.map { it.commentId }
+                )
+            } else {
+                emptySet()
+            }
+            emit(
+                PulseScreenResult.CommentsPageLoaded(
+                    newComments = nextPage,
+                    likedCommentIds = likedIds,
+                    hasMore = nextPage.size >= VideoRepository.COMMENTS_PAGE_SIZE
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emit(
+                PulseScreenResult.CommentsPageLoaded(
+                    newComments = emptyList(),
+                    likedCommentIds = emptySet(),
+                    hasMore = true
+                )
+            )
         }
-        emit(
-            PulseScreenResult.CommentsPageLoaded(
-                newComments = nextPage,
-                likedCommentIds = likedIds,
-                hasMore = nextPage.size >= VideoRepository.COMMENTS_PAGE_SIZE
-            )
-        )
     }
 
     private fun toggleLike(
@@ -273,6 +315,7 @@ class PulseScreenInteractor @Inject constructor(
         currentlyLiked: Boolean
     ): Flow<PulseScreenResult> = flow {
         val uid = authRepository.currentUser?.uid ?: return@flow
+        if (!inFlightLikeShortIds.add(shortVideo.shortId)) return@flow
         val optimisticLiked = !currentlyLiked
         emit(
             PulseScreenResult.LikeUpdated(
@@ -287,6 +330,8 @@ class PulseScreenInteractor @Inject constructor(
                 short = shortVideo,
                 currentlyLiked = currentlyLiked
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             emit(
                 PulseScreenResult.LikeUpdated(
@@ -295,6 +340,8 @@ class PulseScreenInteractor @Inject constructor(
                     deltaCount = if (currentlyLiked) DELTA_COUNT_ADD else DELTA_COUNT_SUBTRACT
                 )
             )
+        } finally {
+            inFlightLikeShortIds.remove(shortVideo.shortId)
         }
     }
 
@@ -337,6 +384,8 @@ class PulseScreenInteractor @Inject constructor(
                     createdComment = createdComment
                 )
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             emit(PulseScreenResult.CommentSubmitError(e.message ?: DEFAULT_COMMENT_ERROR))
         }
@@ -348,6 +397,7 @@ class PulseScreenInteractor @Inject constructor(
         currentlyLiked: Boolean
     ): Flow<PulseScreenResult> = flow {
         val uid = authRepository.currentUser?.uid ?: return@flow
+        if (!inFlightCommentLikeIds.add(comment.commentId)) return@flow
         val optimisticLiked = !currentlyLiked
         emit(
             PulseScreenResult.CommentLikeUpdated(
@@ -375,6 +425,8 @@ class PulseScreenInteractor @Inject constructor(
                     deltaCount = if (currentlyLiked) DELTA_COUNT_ADD else DELTA_COUNT_SUBTRACT
                 )
             )
+        } finally {
+            inFlightCommentLikeIds.remove(comment.commentId)
         }
     }
 
@@ -462,6 +514,7 @@ class PulseScreenInteractor @Inject constructor(
         shortVideo: ShortVideo,
         watchedMs: Long
     ): Flow<PulseScreenResult> = flow {
+        if (watchedMs < MIN_WATCH_PROGRESS_MS) return@flow
         val uid = authRepository.currentUser?.uid ?: return@flow
         videoRepository.recordWatchProgress(
             uid = uid,
@@ -476,6 +529,7 @@ class PulseScreenInteractor @Inject constructor(
     ): Flow<PulseScreenResult> = flow {
         val currentUid = authRepository.currentUser?.uid ?: return@flow
         if (currentUid == authorUid || authorUid.isBlank()) return@flow
+        if (!inFlightFollowUids.add(authorUid)) return@flow
         val optimisticFollowing = !currentlyFollowing
         emit(
             PulseScreenResult.FollowUpdated(
@@ -498,28 +552,32 @@ class PulseScreenInteractor @Inject constructor(
                     isFollowing = currentlyFollowing
                 )
             )
+        } finally {
+            inFlightFollowUids.remove(authorUid)
         }
     }
 
-    private fun observeFollowingUids(): Flow<PulseScreenResult> {
-        val currentUid = authRepository.currentUser?.uid.orEmpty()
-        if (currentUid.isBlank()) {
-            return flowOf(PulseScreenResult.FollowingSetSynced(emptySet()))
+    private fun observeFollowingUids(): Flow<PulseScreenResult> =
+        currentUidFlow.flatMapLatest { currentUid ->
+            if (currentUid.isBlank()) {
+                flowOf(PulseScreenResult.FollowingSetSynced(emptySet()))
+            } else {
+                userRepository.observeFollowingUids(currentUid).map { followingIds ->
+                    PulseScreenResult.FollowingSetSynced(followingIds)
+                }
+            }
         }
-        return userRepository.observeFollowingUids(currentUid).map { followingIds ->
-            PulseScreenResult.FollowingSetSynced(followingIds)
-        }
-    }
 
-    private fun observeFollowerUids(): Flow<PulseScreenResult> {
-        val currentUid = authRepository.currentUser?.uid.orEmpty()
-        if (currentUid.isBlank()) {
-            return flowOf(PulseScreenResult.FollowerSetSynced(emptySet()))
+    private fun observeFollowerUids(): Flow<PulseScreenResult> =
+        currentUidFlow.flatMapLatest { currentUid ->
+            if (currentUid.isBlank()) {
+                flowOf(PulseScreenResult.FollowerSetSynced(emptySet()))
+            } else {
+                userRepository.observeFollowerUids(currentUid).map { followerIds ->
+                    PulseScreenResult.FollowerSetSynced(followerIds)
+                }
+            }
         }
-        return userRepository.observeFollowerUids(currentUid).map { followerIds ->
-            PulseScreenResult.FollowerSetSynced(followerIds)
-        }
-    }
 
     private fun togglePinComment(
         shortVideo: ShortVideo,
@@ -570,5 +628,6 @@ class PulseScreenInteractor @Inject constructor(
         const val DELTA_COUNT_ADD = 1L
         const val DELTA_COUNT_SUBTRACT = -1L
         const val DEFAULT_COMMENT_PIN_ERROR = "Unable to update pinned comment."
+        const val MIN_WATCH_PROGRESS_MS = 500L
     }
 }

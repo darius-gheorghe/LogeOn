@@ -53,8 +53,7 @@ class PulseScreenViewModel @Inject constructor(
                     isRefreshing = false,
                     loadError = null,
                     shorts = visibleShorts,
-                    likedShortIds = result.likedShortIds,
-                    followingUserIds = result.followingUserIds
+                    likedShortIds = result.likedShortIds
                 )
             }
 
@@ -168,7 +167,7 @@ class PulseScreenViewModel @Inject constructor(
             }
 
             is PulseScreenResult.CommentsUpdated -> {
-                val activeId = previousState.activeCommentsShort?.shortId
+                val activeId = previousState.activeCommentsShort?.shortId ?: return previousState
                 val mergedComments = if (previousState.comments.size > result.comments.size) {
                     (result.comments + previousState.comments)
                         .distinctBy { it.commentId }
@@ -176,17 +175,15 @@ class PulseScreenViewModel @Inject constructor(
                 } else {
                     result.comments
                 }
-                val liveCount = mergedComments.size.toLong()
+                val loadedRepliesCount =
+                    previousState.repliesByParentId.values.sumOf { it.size }.toLong()
+                val liveCount = mergedComments.size.toLong() + loadedRepliesCount
                 val targetCount = maxOf(previousState.commentsSheetBaseCount, liveCount)
-                val updatedShorts = if (activeId != null) {
-                    previousState.shorts.map { item ->
-                        if (item.shortId == activeId) item.copy(commentCount = targetCount) else item
-                    }
-                } else {
-                    previousState.shorts
+                val updatedShorts = previousState.shorts.map { item ->
+                    if (item.shortId == activeId) item.copy(commentCount = targetCount) else item
                 }
                 val updatedActive =
-                    previousState.activeCommentsShort?.copy(commentCount = targetCount)
+                    previousState.activeCommentsShort.copy(commentCount = targetCount)
                 val hasMore = if (previousState.comments.isEmpty()) {
                     result.comments.size >= VideoRepository.COMMENTS_PAGE_SIZE
                 } else {
@@ -206,6 +203,7 @@ class PulseScreenViewModel @Inject constructor(
                 previousState.copy(isLoadingMoreComments = true)
 
             is PulseScreenResult.CommentsPageLoaded -> {
+                if (previousState.activeCommentsShort == null) return previousState
                 val mergedComments =
                     (previousState.comments + result.newComments).distinctBy { it.commentId }
                 previousState.copy(
@@ -229,7 +227,22 @@ class PulseScreenViewModel @Inject constructor(
 
             is PulseScreenResult.CommentSubmitted -> {
                 val newBase = previousState.commentsSheetBaseCount + 1L
-                val liveCount = previousState.comments.size.toLong()
+                val parentId = result.createdComment.parentCommentId
+                val updatedRepliesMap = if (parentId != null) {
+                    val existing = previousState.repliesByParentId[parentId].orEmpty()
+                    previousState.repliesByParentId + (
+                            parentId to (existing + result.createdComment).distinctBy { it.commentId }
+                            )
+                } else {
+                    previousState.repliesByParentId
+                }
+                val updatedExpandedParents = if (parentId != null) {
+                    previousState.expandedReplyParentIds + parentId
+                } else {
+                    previousState.expandedReplyParentIds
+                }
+                val loadedRepliesCount = updatedRepliesMap.values.sumOf { it.size }.toLong()
+                val liveCount = previousState.comments.size.toLong() + loadedRepliesCount
                 val targetCount = maxOf(newBase, liveCount)
                 val updatedShorts = previousState.shorts.map { item ->
                     if (item.shortId == result.shortId) {
@@ -244,20 +257,6 @@ class PulseScreenViewModel @Inject constructor(
                     } else {
                         active
                     }
-                }
-                val parentId = result.createdComment.parentCommentId
-                val updatedRepliesMap = if (parentId != null) {
-                    val existing = previousState.repliesByParentId[parentId].orEmpty()
-                    previousState.repliesByParentId + (
-                            parentId to (existing + result.createdComment).distinctBy { it.commentId }
-                            )
-                } else {
-                    previousState.repliesByParentId
-                }
-                val updatedExpandedParents = if (parentId != null) {
-                    previousState.expandedReplyParentIds + parentId
-                } else {
-                    previousState.expandedReplyParentIds
                 }
                 previousState.copy(
                     isSubmittingComment = false,
@@ -327,13 +326,15 @@ class PulseScreenViewModel @Inject constructor(
                     loadingRepliesParentIds = previousState.loadingRepliesParentIds + result.parentCommentId
                 )
 
-            is PulseScreenResult.CommentRepliesLoaded ->
+            is PulseScreenResult.CommentRepliesLoaded -> {
+                if (previousState.activeCommentsShort == null) return previousState
                 previousState.copy(
                     loadingRepliesParentIds = previousState.loadingRepliesParentIds - result.parentCommentId,
                     expandedReplyParentIds = previousState.expandedReplyParentIds + result.parentCommentId,
                     repliesByParentId = previousState.repliesByParentId + (result.parentCommentId to result.replies),
                     likedCommentIds = previousState.likedCommentIds + result.likedCommentIds
                 )
+            }
 
             is PulseScreenResult.CommentRepliesVisibilityChanged -> {
                 val updatedExpanded = if (result.isExpanded) {
@@ -380,7 +381,9 @@ class PulseScreenViewModel @Inject constructor(
                         .filterNot { it.commentId == deletedComment.commentId }
                     previousState.repliesByParentId + (parentId to remainingReplies)
                 }
-                val targetCount = maxOf(newBase, updatedTopComments.size.toLong())
+                val loadedRepliesCount = updatedRepliesMap.values.sumOf { it.size }.toLong()
+                val targetCount =
+                    maxOf(newBase, updatedTopComments.size.toLong() + loadedRepliesCount)
                 val updatedShorts = previousState.shorts.map { item ->
                     if (item.shortId == result.shortId) {
                         item.copy(commentCount = targetCount)
@@ -414,7 +417,17 @@ class PulseScreenViewModel @Inject constructor(
             }
 
             is PulseScreenResult.CurrentUserReady ->
-                previousState.copy(currentUid = result.uid)
+                if (previousState.currentUid == result.uid) {
+                    previousState
+                } else {
+                    previousState.copy(
+                        currentUid = result.uid,
+                        likedShortIds = emptySet(),
+                        followingUserIds = emptySet(),
+                        followerUserIds = emptySet(),
+                        hiddenShortIds = emptySet()
+                    )
+                }
 
             is PulseScreenResult.FollowingSetSynced ->
                 previousState.copy(followingUserIds = result.followingUserIds)
@@ -568,8 +581,7 @@ sealed interface PulseScreenResult {
     data object FeedRefreshing : PulseScreenResult
     data class FeedLoaded(
         val shorts: List<ShortVideo>,
-        val likedShortIds: Set<String>,
-        val followingUserIds: Set<String> = emptySet()
+        val likedShortIds: Set<String>
     ) : PulseScreenResult
 
     data class FeedError(val message: String) : PulseScreenResult

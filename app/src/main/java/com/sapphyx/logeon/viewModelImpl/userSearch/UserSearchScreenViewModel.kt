@@ -23,11 +23,15 @@ class UserSearchScreenViewModel @Inject constructor(
     ): UserSearchScreenState {
         return when (result) {
             is UserSearchScreenResult.QueryUpdated -> {
-                val hasSearchTerm = result.query.trim().removePrefix(AT_SYMBOL_STRING).isNotEmpty()
+                val previousNormalized = previousState.query.trim().removePrefix(AT_SYMBOL_STRING)
+                val nextNormalized = result.query.trim().removePrefix(AT_SYMBOL_STRING)
+                val hasSearchTerm = nextNormalized.isNotEmpty()
+                val queryChanged = nextNormalized != previousNormalized
                 previousState.copy(
                     query = result.query,
-                    isSearching = hasSearchTerm,
-                    errorMessage = null
+                    isSearching = hasSearchTerm && (queryChanged || previousState.isSearching),
+                    results = if (hasSearchTerm) previousState.results else emptyList(),
+                    errorMessage = if (queryChanged) null else previousState.errorMessage
                 )
             }
 
@@ -88,6 +92,7 @@ data class UserSearchScreenState(
 sealed interface UserSearchScreenAction {
     data class QueryChanged(val query: String) : UserSearchScreenAction
     data object ClearQueryClick : UserSearchScreenAction
+    data object RetrySearchClick : UserSearchScreenAction
     data class UserClick(val uid: String) : UserSearchScreenAction
     data object BackClick : UserSearchScreenAction
 }

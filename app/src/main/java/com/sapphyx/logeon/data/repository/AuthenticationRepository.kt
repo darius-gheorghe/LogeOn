@@ -65,6 +65,15 @@ class AuthenticationRepository @Inject constructor(
     private val _isAccountDeletionInProgress = MutableStateFlow(false)
     val isAccountDeletionInProgress: StateFlow<Boolean> = _isAccountDeletionInProgress.asStateFlow()
 
+    fun observeCurrentUserId(): Flow<String> = callbackFlow {
+        trySend(auth.currentUser?.uid.orEmpty())
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            trySend(auth.currentUser?.uid.orEmpty())
+        }
+        auth.addAuthStateListener(listener)
+        awaitClose { auth.removeAuthStateListener(listener) }
+    }.distinctUntilChanged()
+
     fun observeAuthState(): Flow<AuthStatus> {
         val firebaseAuthFlow = callbackFlow {
             val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->

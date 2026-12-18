@@ -4,9 +4,15 @@ import android.app.Activity
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -89,11 +95,13 @@ import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenAction
 import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenEffect
 import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenState
 import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlin.time.Duration.Companion.milliseconds
 
 private const val ACCUMULATED_TIME = 0L
 private const val DELAY_TIME = 200L
+private const val DOUBLE_TAP_HEART_DURATION_MS = 650L
 
 object PulseScreen :
     BaseScreen<PulseScreenState, PulseScreenAction, PulseScreenEffect, PulseScreenViewModel>() {
@@ -190,7 +198,6 @@ object PulseScreen :
                     }
                 }
 
-                // Top Header Bar (Pulse title + Refresh + User Search icon)
                 PulseTopBar(
                     isRefreshing = state.isRefreshing,
                     onRefreshClick = { processUiAction(PulseScreenAction.RefreshFeed) },
@@ -272,7 +279,7 @@ object PulseScreen :
                 },
                 onLoadMore = {
                     val lastComment = state.comments.lastOrNull()
-                    if (lastComment != null) {
+                    if (lastComment != null && !state.isLoadingMoreComments && state.hasMoreComments) {
                         processUiAction(
                             PulseScreenAction.LoadMoreComments(
                                 shortId = targetShort.shortId,
@@ -375,10 +382,13 @@ object PulseScreen :
         processUiAction: (action: PulseScreenAction) -> Unit
     ) {
         val context = LocalContext.current
+        val view = LocalView.current
         val lifecycleOwner = LocalLifecycleOwner.current
         val pagerState = rememberPagerState(pageCount = { state.shorts.size })
         var isUserPaused by remember { mutableStateOf(false) }
-        val exoPlayer = remember(state.cacheDataSourceFactory) {
+        var isLifecycleResumed by remember { mutableStateOf(true) }
+        var lastPreparedShortId by remember { mutableStateOf<String?>(null) }
+        val exoPlayer = remember {
             ExoPlayer.Builder(context).build().apply {
                 repeatMode = Player.REPEAT_MODE_ONE
             }
@@ -394,8 +404,16 @@ object PulseScreen :
         DisposableEffect(lifecycleOwner, exoPlayer) {
             val observer = LifecycleEventObserver { _, event ->
                 when (event) {
-                    Lifecycle.Event.ON_PAUSE -> exoPlayer.pause()
-                    Lifecycle.Event.ON_RESUME -> if (!isUserPaused) exoPlayer.play()
+                    Lifecycle.Event.ON_PAUSE -> {
+                        isLifecycleResumed = false
+                        exoPlayer.pause()
+                    }
+
+                    Lifecycle.Event.ON_RESUME -> {
+                        isLifecycleResumed = true
+                        if (!isUserPaused) exoPlayer.play()
+                    }
+
                     else -> Unit
                 }
             }
@@ -407,10 +425,20 @@ object PulseScreen :
         val settledIndex =
             pagerState.settledPage.coerceIn(0, (state.shorts.size - 1).coerceAtLeast(0))
         val activeShort = state.shorts.getOrNull(settledIndex)
-
-        // Attach ExoPlayer to settled Short cleanly without black-frame or paused stalls
+        val shouldKeepScreenOn = activeShort != null && !isUserPaused && isLifecycleResumed
+        DisposableEffect(view, shouldKeepScreenOn) {
+            view.keepScreenOn = shouldKeepScreenOn
+            onDispose {
+                view.keepScreenOn = false
+            }
+        }
+        // Attach ExoPlayer to settled Short without restarting if only cache factory settles
         LaunchedEffect(activeShort?.shortId, state.cacheDataSourceFactory) {
             val short = activeShort ?: return@LaunchedEffect
+            if (lastPreparedShortId == short.shortId && exoPlayer.playbackState != Player.STATE_IDLE) {
+                return@LaunchedEffect
+            }
+            lastPreparedShortId = short.shortId
             isUserPaused = false
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
@@ -424,9 +452,10 @@ object PulseScreen :
                 exoPlayer.setMediaItem(mediaItem)
             }
             exoPlayer.prepare()
-            exoPlayer.play()
+            if (isLifecycleResumed) {
+                exoPlayer.play()
+            }
         }
-
         DisposableEffect(activeShort?.shortId) {
             onDispose {
                 if (activeShort != null) {
@@ -435,13 +464,13 @@ object PulseScreen :
                 }
             }
         }
-
-        LaunchedEffect(activeShort?.shortId) {
+        LaunchedEffect(activeShort?.shortId, isLifecycleResumed) {
             val short = activeShort ?: return@LaunchedEffect
+            if (!isLifecycleResumed) return@LaunchedEffect
             var accumulatedActiveMs = ACCUMULATED_TIME
             var lastTickMs = System.currentTimeMillis()
             while (accumulatedActiveMs < VideoRepository.SHORT_VIEW_THRESHOLD_MS) {
-                kotlinx.coroutines.delay(DELAY_TIME.milliseconds)
+                delay(DELAY_TIME.milliseconds)
                 val nowMs = System.currentTimeMillis()
                 if (exoPlayer.isPlaying) {
                     accumulatedActiveMs += (nowMs - lastTickMs).coerceAtLeast(ACCUMULATED_TIME)
@@ -450,16 +479,17 @@ object PulseScreen :
             }
             processUiAction(PulseScreenAction.ShortViewed(short, accumulatedActiveMs))
         }
-
-        // Pre-cache first 512 KB of next Short for instant swipe playback
+        // Pre-cache first 512 KB of next 2 Shorts for instant rapid-swipe playback
         val nextShort = state.shorts.getOrNull(settledIndex + 1)
-        LaunchedEffect(nextShort?.shortId) {
-            val upcomingUrl = nextShort?.videoUrl ?: return@LaunchedEffect
-            if (upcomingUrl.isNotBlank()) {
+        val secondNextShort = state.shorts.getOrNull(settledIndex + 2)
+        LaunchedEffect(nextShort?.shortId, secondNextShort?.shortId) {
+            nextShort?.videoUrl?.takeIf { it.isNotBlank() }?.let { upcomingUrl ->
+                processUiAction(PulseScreenAction.PrecacheShort(upcomingUrl))
+            }
+            secondNextShort?.videoUrl?.takeIf { it.isNotBlank() }?.let { upcomingUrl ->
                 processUiAction(PulseScreenAction.PrecacheShort(upcomingUrl))
             }
         }
-
         VerticalPager(
             state = pagerState,
             beyondViewportPageCount = 1,
@@ -537,6 +567,7 @@ object PulseScreen :
     ) {
         var captionExpanded by remember(shortVideo.shortId) { mutableStateOf(false) }
         var showMoreMenu by remember(shortVideo.shortId) { mutableStateOf(false) }
+        var showDoubleTapHeart by remember(shortVideo.shortId) { mutableStateOf(false) }
         var hasRenderedFirstFrame by remember(shortVideo.shortId, isCurrentPage) {
             mutableStateOf(false)
         }
@@ -544,7 +575,12 @@ object PulseScreen :
             shortId = shortVideo.shortId,
             videoUrl = shortVideo.videoUrl
         )
-
+        LaunchedEffect(showDoubleTapHeart) {
+            if (showDoubleTapHeart) {
+                delay(DOUBLE_TAP_HEART_DURATION_MS.milliseconds)
+                showDoubleTapHeart = false
+            }
+        }
         if (isCurrentPage) {
             DisposableEffect(exoPlayer, shortVideo.shortId) {
                 val listener = object : Player.Listener {
@@ -558,12 +594,19 @@ object PulseScreen :
                 }
             }
         }
-
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
-                .clickable(onClick = onTogglePlayPause)
+                .combinedClickable(
+                    onClick = onTogglePlayPause,
+                    onDoubleClick = {
+                        showDoubleTapHeart = true
+                        if (!isLiked) {
+                            onLikeClick()
+                        }
+                    }
+                )
         ) {
             if (isCurrentPage) {
                 AndroidView(
@@ -590,13 +633,30 @@ object PulseScreen :
                     modifier = Modifier.fillMaxSize()
                 )
             }
-            // Keep thumbnail visible over PlayerView until the first video frame renders
             if (!isCurrentPage || !hasRenderedFirstFrame) {
                 AsyncImage(
                     model = thumbnailRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
+                )
+            }
+            AnimatedVisibility(
+                visible = showDoubleTapHeart,
+                enter = scaleIn(
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessLow
+                    )
+                ),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Favorite,
+                    contentDescription = null,
+                    tint = Color(0xFFFF3B5C),
+                    modifier = Modifier.size(96.dp)
                 )
             }
             if (isCurrentPage && isUserPaused) {
@@ -617,13 +677,11 @@ object PulseScreen :
                     }
                 }
             }
-            // Bottom gradient for readable text & icons
             LogeOnBottomVideoScrim(
                 height = 240.dp,
                 endAlpha = 0.85f,
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
-            // Bottom-left author info + follow pill + caption
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -678,7 +736,6 @@ object PulseScreen :
                             )
                         }
                     }
-
                     if (showFollowButton) {
                         Surface(
                             onClick = onFollowClick,
@@ -725,7 +782,6 @@ object PulseScreen :
                     )
                 }
             }
-            // Right-side vertical social action rail
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)

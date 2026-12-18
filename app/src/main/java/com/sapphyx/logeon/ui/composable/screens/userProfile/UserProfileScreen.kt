@@ -133,31 +133,33 @@ object UserProfileScreen :
                                 processUiAction(UserProfileScreenAction.ShortClicked(shortVideo))
                             },
                             actionContent = {
-                                if (state.isFollowing) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            processUiAction(UserProfileScreenAction.ToggleFollowClick)
-                                        },
-                                        enabled = !state.isFollowUpdating,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(stringResource(R.string.user_profile_following_button))
-                                    }
-                                } else {
-                                    Button(
-                                        onClick = {
-                                            processUiAction(UserProfileScreenAction.ToggleFollowClick)
-                                        },
-                                        enabled = !state.isFollowUpdating,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = if (state.isFollower) {
-                                                stringResource(R.string.follow_back_action)
-                                            } else {
-                                                stringResource(R.string.user_profile_follow_button)
-                                            }
-                                        )
+                                if (state.currentUid.isNotBlank() && state.currentUid != profile.uid) {
+                                    if (state.isFollowing) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                processUiAction(UserProfileScreenAction.ToggleFollowClick)
+                                            },
+                                            enabled = !state.isFollowUpdating,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(stringResource(R.string.user_profile_following_button))
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = {
+                                                processUiAction(UserProfileScreenAction.ToggleFollowClick)
+                                            },
+                                            enabled = !state.isFollowUpdating,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = if (state.isFollower) {
+                                                    stringResource(R.string.follow_back_action)
+                                                } else {
+                                                    stringResource(R.string.user_profile_follow_button)
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             },

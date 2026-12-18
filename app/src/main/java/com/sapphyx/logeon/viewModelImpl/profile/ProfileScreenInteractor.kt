@@ -19,6 +19,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.firstOrNull
@@ -27,6 +28,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import java.util.Collections
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -43,64 +45,78 @@ class ProfileScreenInteractor @Inject constructor(
     private val commentsQueryFlow =
         MutableStateFlow<Pair<String, CommentSortOption>?>(null)
 
-    override fun initResults(): Flow<ProfileScreenResult> {
-        val uid = authRepository.currentUser?.uid
-            ?: return flowOf(ProfileScreenResult.LoadError(SESSION_EXPIRED_ERROR))
+    private val inFlightLikeShortIds = Collections.synchronizedSet(mutableSetOf<String>())
+    private val inFlightCommentLikeIds = Collections.synchronizedSet(mutableSetOf<String>())
 
+    private val currentUidFlow: Flow<String> = authRepository.observeCurrentUserId()
+        .distinctUntilChanged()
+
+    override fun initResults(): Flow<ProfileScreenResult> {
         val cacheReadyFlow = flowOf(
             ProfileScreenResult.VideoCacheReady(videoRepository.cacheDataSourceFactory)
         )
 
-        val currentUidFlow = flowOf(ProfileScreenResult.CurrentUserReady(uid))
-
-        val profileFlow = userRepository.observeUserProfile(uid).map { profileState ->
-            when (profileState) {
-                is UserProfileState.Loading -> ProfileScreenResult.Loading
-                is UserProfileState.Success -> ProfileScreenResult.ProfileLoaded(
-                    profile = profileState.profile,
-                    age = profileState.profile.calculateAge()
+        val userScopedFlows = currentUidFlow.flatMapLatest { uid ->
+            if (uid.isBlank()) {
+                flowOf(
+                    ProfileScreenResult.CurrentUserReady(EMPTY_STRING),
+                    ProfileScreenResult.LoadError(SESSION_EXPIRED_ERROR)
                 )
+            } else {
+                val currentUidEmission = flowOf(ProfileScreenResult.CurrentUserReady(uid))
 
-                is UserProfileState.NotFound -> ProfileScreenResult.LoadError(
-                    PROFILE_NOT_FOUND_ERROR
-                )
-
-                is UserProfileState.Error -> ProfileScreenResult.LoadError(profileState.message)
-            }
-        }
-
-        val shortsFlow = videoRepository.observeUserShorts(uid).map { shortsState ->
-            when (shortsState) {
-                is UserShortsState.Loading -> ProfileScreenResult.ShortsLoading
-                is UserShortsState.Success -> {
-                    val likedIds = if (shortsState.shortVideos.isNotEmpty()) {
-                        videoRepository.getLikedShortIds(
-                            uid = uid,
-                            shortIds = shortsState.shortVideos.map { it.shortId }
+                val profileFlow = userRepository.observeUserProfile(uid).map { profileState ->
+                    when (profileState) {
+                        is UserProfileState.Loading -> ProfileScreenResult.Loading
+                        is UserProfileState.Success -> ProfileScreenResult.ProfileLoaded(
+                            profile = profileState.profile,
+                            age = profileState.profile.calculateAge()
                         )
-                    } else {
-                        emptySet()
+
+                        is UserProfileState.NotFound -> ProfileScreenResult.LoadError(
+                            PROFILE_NOT_FOUND_ERROR
+                        )
+
+                        is UserProfileState.Error -> ProfileScreenResult.LoadError(profileState.message)
                     }
-                    ProfileScreenResult.ShortsLoaded(
-                        shortItems = shortsState.shortVideos.map { video ->
-                            ProfileShortItem(
-                                shortVideo = video,
-                                formattedDuration = videoRepository.formatDurationSeconds(video.durationMs)
-                            )
-                        },
-                        likedShortIds = likedIds
-                    )
                 }
 
-                is UserShortsState.Error -> ProfileScreenResult.ShortsLoadError(shortsState.message)
+                val shortsFlow = videoRepository.observeUserShorts(uid).map { shortsState ->
+                    when (shortsState) {
+                        is UserShortsState.Loading -> ProfileScreenResult.ShortsLoading
+                        is UserShortsState.Success -> {
+                            val likedIds = if (shortsState.shortVideos.isNotEmpty()) {
+                                videoRepository.getLikedShortIds(
+                                    uid = uid,
+                                    shortIds = shortsState.shortVideos.map { it.shortId }
+                                )
+                            } else {
+                                emptySet()
+                            }
+                            ProfileScreenResult.ShortsLoaded(
+                                shortItems = shortsState.shortVideos.map { video ->
+                                    ProfileShortItem(
+                                        shortVideo = video,
+                                        formattedDuration = videoRepository.formatDurationSeconds(
+                                            video.durationMs
+                                        )
+                                    )
+                                },
+                                likedShortIds = likedIds
+                            )
+                        }
+
+                        is UserShortsState.Error -> ProfileScreenResult.ShortsLoadError(shortsState.message)
+                    }
+                }
+
+                merge(currentUidEmission, profileFlow, shortsFlow)
             }
         }
 
         return merge(
             cacheReadyFlow,
-            currentUidFlow,
-            profileFlow,
-            shortsFlow,
+            userScopedFlows,
             observeActiveShortComments()
         )
     }
@@ -229,7 +245,7 @@ class ProfileScreenInteractor @Inject constructor(
     private fun observeActiveShortComments(): Flow<ProfileScreenResult> =
         commentsQueryFlow.flatMapLatest { query ->
             if (query == null || query.first.isBlank()) {
-                flowOf(ProfileScreenResult.CommentsUpdated(emptyList()))
+                emptyFlow()
             } else {
                 val (shortId, sortOption) = query
                 videoRepository.observeShortComments(shortId, sortOption)
@@ -249,7 +265,10 @@ class ProfileScreenInteractor @Inject constructor(
                             likedCommentIds = likedIds
                         )
                     }
-                    .catch { emit(ProfileScreenResult.CommentsUpdated(emptyList())) }
+                    .catch { throwable ->
+                        if (throwable is CancellationException) throw throwable
+                        emit(ProfileScreenResult.CommentsUpdated(emptyList()))
+                    }
             }
         }
 
@@ -258,6 +277,7 @@ class ProfileScreenInteractor @Inject constructor(
         currentlyLiked: Boolean
     ): Flow<ProfileScreenResult> = flow {
         val uid = authRepository.currentUser?.uid ?: return@flow
+        if (!inFlightLikeShortIds.add(shortVideo.shortId)) return@flow
         val targetLiked = !currentlyLiked
         val delta = if (targetLiked) 1L else -1L
         emit(
@@ -279,6 +299,8 @@ class ProfileScreenInteractor @Inject constructor(
                     deltaCount = -delta
                 )
             )
+        } finally {
+            inFlightLikeShortIds.remove(shortVideo.shortId)
         }
     }
 
@@ -327,6 +349,7 @@ class ProfileScreenInteractor @Inject constructor(
         currentlyLiked: Boolean
     ): Flow<ProfileScreenResult> = flow {
         val uid = authRepository.currentUser?.uid ?: return@flow
+        if (!inFlightCommentLikeIds.add(comment.commentId)) return@flow
         val targetLiked = !currentlyLiked
         val delta = if (targetLiked) 1L else -1L
         emit(
@@ -355,6 +378,8 @@ class ProfileScreenInteractor @Inject constructor(
                     deltaCount = -delta
                 )
             )
+        } finally {
+            inFlightCommentLikeIds.remove(comment.commentId)
         }
     }
 
@@ -442,6 +467,7 @@ class ProfileScreenInteractor @Inject constructor(
         shortVideo: ShortVideo,
         watchedMs: Long
     ): Flow<ProfileScreenResult> {
+        if (watchedMs < MIN_WATCH_PROGRESS_MS) return emptyFlow()
         val uid = authRepository.currentUser?.uid ?: return emptyFlow()
         return flow {
             videoRepository.recordWatchProgress(uid, shortVideo, watchedMs)
@@ -502,7 +528,11 @@ class ProfileScreenInteractor @Inject constructor(
                 )
             } else if (trimmed.isNotEmpty()) {
                 delay(USERNAME_CHECK_DEBOUNCE_MS.milliseconds)
-                val availability = userRepository.checkUsernameAvailable(trimmed)
+                val uid = authRepository.currentUser?.uid.orEmpty()
+                val availability = userRepository.checkUsernameAvailable(
+                    username = trimmed,
+                    currentUid = uid
+                )
                 emit(
                     ProfileScreenResult.EditUsernameChecked(
                         checkedUsername = normalized,
@@ -552,12 +582,17 @@ class ProfileScreenInteractor @Inject constructor(
                     when (response) {
                         is UpdateProfileResponse.Loading -> ProfileScreenResult.Saving
                         is UpdateProfileResponse.Success -> {
-                            videoRepository.syncAuthorProfileOnShorts(
-                                authorUid = uid,
-                                username = action.newUsername.trim(),
-                                displayName = action.displayName.trim(),
-                                photoUrl = resolvedPhotoUrl
-                            )
+                            try {
+                                videoRepository.syncAuthorProfileOnShorts(
+                                    authorUid = uid,
+                                    username = action.newUsername.trim(),
+                                    displayName = action.displayName.trim(),
+                                    photoUrl = resolvedPhotoUrl
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                            }
                             ProfileScreenResult.SaveSuccess
                         }
 
@@ -580,28 +615,40 @@ class ProfileScreenInteractor @Inject constructor(
         lastComment: ShortComment
     ): Flow<ProfileScreenResult> = flow {
         emit(ProfileScreenResult.CommentsLoadingMore)
-        val nextPage = videoRepository.loadMoreComments(
-            shortId = shortId,
-            sortOption = sortOption,
-            lastComment = lastComment
-        )
-        val uid = authRepository.currentUser?.uid
-        val likedIds = if (uid != null && nextPage.isNotEmpty()) {
-            videoRepository.getLikedCommentIds(
-                uid = uid,
+        try {
+            val nextPage = videoRepository.loadMoreComments(
                 shortId = shortId,
-                commentIds = nextPage.map { it.commentId }
+                sortOption = sortOption,
+                lastComment = lastComment
             )
-        } else {
-            emptySet()
+            val uid = authRepository.currentUser?.uid
+            val likedIds = if (uid != null && nextPage.isNotEmpty()) {
+                videoRepository.getLikedCommentIds(
+                    uid = uid,
+                    shortId = shortId,
+                    commentIds = nextPage.map { it.commentId }
+                )
+            } else {
+                emptySet()
+            }
+            emit(
+                ProfileScreenResult.CommentsPageLoaded(
+                    newComments = nextPage,
+                    likedCommentIds = likedIds,
+                    hasMore = nextPage.size >= VideoRepository.COMMENTS_PAGE_SIZE
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emit(
+                ProfileScreenResult.CommentsPageLoaded(
+                    newComments = emptyList(),
+                    likedCommentIds = emptySet(),
+                    hasMore = true
+                )
+            )
         }
-        emit(
-            ProfileScreenResult.CommentsPageLoaded(
-                newComments = nextPage,
-                likedCommentIds = likedIds,
-                hasMore = nextPage.size >= VideoRepository.COMMENTS_PAGE_SIZE
-            )
-        )
     }
 
     private fun handleShortViewed(
@@ -665,5 +712,7 @@ class ProfileScreenInteractor @Inject constructor(
         const val DISPLAY_NAME_REPLACEMENT_STRING = "_"
         const val DISPLAY_NAME_NULL_STRING = "user"
         const val DEFAULT_COMMENT_PIN_ERROR = "Unable to update pinned comment."
+        const val MIN_WATCH_PROGRESS_MS = 500L
+        const val EMPTY_STRING = ""
     }
 }

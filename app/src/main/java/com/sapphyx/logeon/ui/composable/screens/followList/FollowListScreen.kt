@@ -195,6 +195,7 @@ object FollowListScreen :
                             currentUid = state.currentUid,
                             followingUserIds = state.followingUserIds,
                             followerUserIds = state.followerUserIds,
+                            updatingFollowUserIds = state.updatingFollowUserIds,
                             canRemoveFollowers = false,
                             onRetryClick = {
                                 processUiAction(FollowListScreenAction.RetryFollowingClick)
@@ -225,6 +226,7 @@ object FollowListScreen :
                             currentUid = state.currentUid,
                             followingUserIds = state.followingUserIds,
                             followerUserIds = state.followerUserIds,
+                            updatingFollowUserIds = state.updatingFollowUserIds,
                             canRemoveFollowers = state.isOwnList,
                             onRetryClick = {
                                 processUiAction(FollowListScreenAction.RetryFollowersClick)
@@ -341,6 +343,7 @@ object FollowListScreen :
         currentUid: String,
         followingUserIds: Set<String>,
         followerUserIds: Set<String>,
+        updatingFollowUserIds: Set<String>,
         canRemoveFollowers: Boolean,
         onRetryClick: () -> Unit,
         onUserClick: (String) -> Unit,
@@ -408,11 +411,13 @@ object FollowListScreen :
                             val isSelf = user.uid == currentUid
                             val isFollowing = user.uid in followingUserIds
                             val isFollower = user.uid in followerUserIds
+                            val isFollowUpdating = user.uid in updatingFollowUserIds
                             FollowUserRow(
                                 user = user,
                                 showFollowButton = currentUid.isNotBlank() && !isSelf,
                                 isFollowing = isFollowing,
                                 isFollower = isFollower,
+                                isFollowUpdating = isFollowUpdating,
                                 showRemoveButton = canRemoveFollowers && !isSelf,
                                 onRowClick = { onUserClick(user.uid) },
                                 onFollowClick = { onToggleFollowClick(user.uid, isFollowing) },
@@ -431,6 +436,7 @@ object FollowListScreen :
         showFollowButton: Boolean,
         isFollowing: Boolean,
         isFollower: Boolean,
+        isFollowUpdating: Boolean,
         showRemoveButton: Boolean,
         onRowClick: () -> Unit,
         onFollowClick: () -> Unit,
@@ -475,6 +481,7 @@ object FollowListScreen :
                 if (isFollowing) {
                     OutlinedButton(
                         onClick = onFollowClick,
+                        enabled = !isFollowUpdating,
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
                     ) {
                         Text(
@@ -485,6 +492,7 @@ object FollowListScreen :
                 } else {
                     Button(
                         onClick = onFollowClick,
+                        enabled = !isFollowUpdating,
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
                     ) {
                         Text(

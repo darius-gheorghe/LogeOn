@@ -68,6 +68,7 @@ class ProfileScreenViewModel @Inject constructor(
                 likedShortIds = result.likedShortIds,
                 activeShort = previousState.activeShort?.let { current ->
                     result.shortItems.find { it.shortVideo.shortId == current.shortId }?.shortVideo
+                        ?: current
                 }
             )
 
