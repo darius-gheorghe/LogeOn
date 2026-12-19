@@ -1,5 +1,6 @@
 package com.sapphyx.logeon.viewModelImpl.onboarding
 
+import com.sapphyx.logeon.data.repository.util.user.BioValidationResult
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
 import com.sapphyx.logeon.viewModel.BaseViewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -48,6 +49,7 @@ class OnboardingScreenViewModel @Inject constructor(
 
             is OnboardingScreenResult.BioUpdated -> previousState.copy(
                 bio = result.bio,
+                bioError = result.bioError,
                 generalError = null
             )
 
@@ -76,6 +78,11 @@ class OnboardingScreenViewModel @Inject constructor(
                 isLoading = false,
                 usernameError = result.error,
                 isUsernameAvailable = false
+            )
+
+            is OnboardingScreenResult.BioError -> previousState.copy(
+                isLoading = false,
+                bioError = result.error
             )
 
             is OnboardingScreenResult.DateOfBirthError -> previousState.copy(
@@ -107,6 +114,7 @@ data class OnboardingScreenState(
     val isLoading: Boolean = false,
     val isUsernameAvailable: Boolean = false,
     val usernameError: UsernameValidationResult? = null,
+    val bioError: BioValidationResult? = null,
     val dateOfBirthError: Boolean = false,
     val countryError: Boolean = false,
     val generalError: String? = null
@@ -139,12 +147,17 @@ sealed interface OnboardingScreenResult {
     ) : OnboardingScreenResult
 
     data class DisplayNameUpdated(val displayName: String) : OnboardingScreenResult
-    data class BioUpdated(val bio: String) : OnboardingScreenResult
+    data class BioUpdated(
+        val bio: String,
+        val bioError: BioValidationResult?
+    ) : OnboardingScreenResult
+
     data class DateOfBirthUpdated(val millis: Long) : OnboardingScreenResult
     data class CountryUpdated(val country: String) : OnboardingScreenResult
     data object Loading : OnboardingScreenResult
     data object Success : OnboardingScreenResult
     data class UsernameError(val error: UsernameValidationResult) : OnboardingScreenResult
+    data class BioError(val error: BioValidationResult) : OnboardingScreenResult
     data object DateOfBirthError : OnboardingScreenResult
     data object CountryError : OnboardingScreenResult
     data class Error(val message: String) : OnboardingScreenResult

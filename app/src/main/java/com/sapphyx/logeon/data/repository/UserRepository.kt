@@ -17,6 +17,8 @@ import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageException
 import com.google.firebase.storage.storageMetadata
 import com.sapphyx.logeon.data.model.UserProfile
+import com.sapphyx.logeon.data.repository.util.user.BioValidationResult
+import com.sapphyx.logeon.data.repository.util.user.BioValidator
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidator
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -53,7 +55,8 @@ class UserRepository @Inject constructor(
     private val externalScope: CoroutineScope,
     private val firestore: FirebaseFirestore,
     private val storage: FirebaseStorage,
-    private val usernameValidator: UsernameValidator
+    private val usernameValidator: UsernameValidator,
+    private val bioValidator: BioValidator,
 ) {
 
     internal var currentTimeMillisProvider: () -> Long = System::currentTimeMillis
@@ -289,6 +292,10 @@ class UserRepository @Inject constructor(
         }
     }
 
+    fun checkBioValidation(bio: String): BioValidationResult {
+        return bioValidator(bio)
+    }
+
     fun completeOnboarding(
         uid: String,
         email: String,
@@ -301,8 +308,14 @@ class UserRepository @Inject constructor(
         val trimmedUsername = username.trim()
         val trimmedCountry = country.trim()
         val usernameResult = usernameValidator(trimmedUsername)
+        val bioResult = bioValidator(bio)
+
         if (usernameResult != UsernameValidationResult.CORRECT) {
             emit(OnboardingResponse.UsernameError(usernameResult))
+            return@flow
+        }
+        if (bioResult != BioValidationResult.CORRECT) {
+            emit(OnboardingResponse.BioError(bioResult))
             return@flow
         }
         if (dateOfBirthMillis == null || dateOfBirthMillis <= 0L) {
@@ -318,12 +331,13 @@ class UserRepository @Inject constructor(
         val usernameDocRef = firestore.collection(USERNAMES_COLLECTION).document(normalizedUsername)
         val userDocRef = firestore.collection(USERS_COLLECTION).document(uid)
         val response = try {
+            val bioSanitized = bioValidator.sanitize(bio)?.trim()?.takeIf { it.isNotEmpty() }
             val userProfile = UserProfile(
                 uid = uid,
                 email = email,
                 username = trimmedUsername,
                 displayName = displayName?.trim()?.takeIf { it.isNotEmpty() },
-                bio = bio?.trim()?.takeIf { it.isNotEmpty() },
+                bio = bioSanitized,
                 dateOfBirthMillis = dateOfBirthMillis,
                 country = trimmedCountry,
                 onboardingCompleted = true
@@ -398,8 +412,14 @@ class UserRepository @Inject constructor(
         val trimmedOldUsername = oldUsername.trim()
         val trimmedCountry = country.trim()
         val usernameResult = usernameValidator(trimmedNewUsername)
+        val bioResult = bioValidator(bio)
+
         if (usernameResult != UsernameValidationResult.CORRECT) {
             emit(UpdateProfileResponse.UsernameError(usernameResult))
+            return@flow
+        }
+        if (bioResult != BioValidationResult.CORRECT) {
+            emit(UpdateProfileResponse.BioError(bioResult))
             return@flow
         }
         if (trimmedCountry.isEmpty()) {
@@ -414,7 +434,7 @@ class UserRepository @Inject constructor(
         val oldUsernameDocRef = firestore.collection(USERNAMES_COLLECTION).document(normalizedOld)
         val userDocRef = firestore.collection(USERS_COLLECTION).document(uid)
         val sanitizedDisplayName = displayName?.trim()?.takeIf { it.isNotEmpty() }
-        val sanitizedBio = bio?.trim()?.takeIf { it.isNotEmpty() }
+        val sanitizedBio = bioValidator.sanitize(bio)?.trim()?.takeIf { it.isNotEmpty() }
         val response = try {
             firestore.runTransaction { transaction ->
                 if (isUsernameChanged) {
@@ -1195,6 +1215,7 @@ sealed interface OnboardingResponse {
     data object Loading : OnboardingResponse
     data object Success : OnboardingResponse
     data class UsernameError(val error: UsernameValidationResult) : OnboardingResponse
+    data class BioError(val error: BioValidationResult) : OnboardingResponse
     data object DateOfBirthRequired : OnboardingResponse
     data object CountryRequired : OnboardingResponse
     data class Error(val message: String) : OnboardingResponse
@@ -1204,6 +1225,7 @@ sealed interface UpdateProfileResponse {
     data object Loading : UpdateProfileResponse
     data object Success : UpdateProfileResponse
     data class UsernameError(val error: UsernameValidationResult) : UpdateProfileResponse
+    data class BioError(val error: BioValidationResult) : UpdateProfileResponse
     data object CountryRequired : UpdateProfileResponse
     data class Error(val message: String) : UpdateProfileResponse
 }

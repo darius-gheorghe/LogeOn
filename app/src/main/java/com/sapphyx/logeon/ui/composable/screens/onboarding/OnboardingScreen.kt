@@ -19,6 +19,8 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.sapphyx.logeon.R
+import com.sapphyx.logeon.data.repository.util.user.BioValidationResult
+import com.sapphyx.logeon.data.repository.util.user.BioValidator
 import com.sapphyx.logeon.ui.composable.baseScreen.BaseScreen
 import com.sapphyx.logeon.ui.util.toErrorMessage
 import com.sapphyx.logeon.util.CountryProvider
@@ -32,6 +34,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import androidx.compose.ui.platform.LocalLocale
 
 private const val UTC_TIMEZONE = "UTC"
 private const val EMPTY_STRING = ""
@@ -83,6 +86,7 @@ object OnboardingScreen :
 
             BioField(
                 bio = state.bio,
+                bioError = state.bioError,
                 isLoading = state.isLoading,
                 processUiAction = processUiAction
             )
@@ -220,6 +224,7 @@ object OnboardingScreen :
     @Composable
     private fun BioField(
         bio: String,
+        bioError: BioValidationResult?,
         isLoading: Boolean,
         processUiAction: (action: OnboardingScreenAction) -> Unit
     ) {
@@ -227,6 +232,34 @@ object OnboardingScreen :
             value = bio,
             onValueChange = { processUiAction(OnboardingScreenAction.BioChanged(it)) },
             label = { Text(stringResource(R.string.onboarding_bio_label)) },
+            isError = bioError != null,
+            supportingText = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = bioError?.toErrorMessage().orEmpty(),
+                        color = if (bioError != null) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.bio_character_count,
+                            bio.length,
+                            BioValidator.MAX_LENGTH
+                        ),
+                        color = if (bioError != null) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+            },
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.Sentences,
                 imeAction = ImeAction.Next
@@ -256,7 +289,6 @@ object OnboardingScreen :
                 formatter.format(Date(millis))
             }.orEmpty()
         }
-
         Box(modifier = Modifier.fillMaxWidth()) {
             OutlinedTextField(
                 value = formattedDate,
@@ -330,7 +362,8 @@ object OnboardingScreen :
     ) {
         var expanded by remember { mutableStateOf(false) }
         var filterQuery by remember(selectedCountry) { mutableStateOf(selectedCountry) }
-        val currentLocale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+        val currentLocale =
+            LocalConfiguration.current.locales[0] ?: LocalLocale.current.platformLocale
         val countries by produceState(
             initialValue = CountryProvider.getCachedCountries(currentLocale).orEmpty(),
             key1 = currentLocale

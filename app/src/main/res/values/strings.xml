@@ -78,6 +78,12 @@
     <string name="error_username_invalid_chars">Only lowercase letters, numbers, ., _, and - are allowed</string>
     <string name="error_username_taken">This username is already taken</string>
 
+    <!-- Bio Validation -->
+    <string name="error_bio_too_long">Bio must be 300 characters or fewer</string>
+    <string name="error_bio_too_many_lines">Bio cannot exceed 8 lines</string>
+    <string name="bio_character_count">%1$d/%2$d</string>
+    <string name="bio_inline_more">… more</string>
+
     <!-- Profile Screen -->
     <string name="profile_screen_title">Profile</string>
     <string name="profile_edit_content_description">Edit profile</string>

@@ -11,9 +11,9 @@ import androidx.media3.datasource.cache.SimpleCache
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.storage.FirebaseStorage
-import com.sapphyx.logeon.data.repository.AuthenticationRepository
 import com.sapphyx.logeon.data.repository.util.authentication.EmailValidator
 import com.sapphyx.logeon.data.repository.util.authentication.PasswordValidator
+import com.sapphyx.logeon.data.repository.util.user.BioValidator
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidator
 import com.sapphyx.logeon.navigation.NavigationManager
 import dagger.Module
@@ -54,27 +54,15 @@ class AppModule {
 
     @Provides
     @Singleton
-    fun provideAuthenticationRepository(
-        @ApplicationContext appContext: Context,
-        externalScope: CoroutineScope,
-        firebaseAuth: FirebaseAuth,
-        emailValidator: EmailValidator,
-        passwordValidator: PasswordValidator
-    ) = AuthenticationRepository(
-        appContext = appContext,
-        externalScope = externalScope,
-        auth = firebaseAuth,
-        emailValidator = emailValidator,
-        passwordValidator = passwordValidator
-    )
-
-    @Provides
-    @Singleton
     fun provideFirebaseFirestore(): FirebaseFirestore = FirebaseFirestore.getInstance()
 
     @Provides
     @Singleton
     fun provideUsernameValidator(): UsernameValidator = UsernameValidator()
+
+    @Provides
+    @Singleton
+    fun provideBioValidator(): BioValidator = BioValidator()
 
     @Provides
     @Singleton

@@ -11,6 +11,7 @@ import com.sapphyx.logeon.data.repository.UserProfileState
 import com.sapphyx.logeon.data.repository.UserRepository
 import com.sapphyx.logeon.data.repository.UserShortsState
 import com.sapphyx.logeon.data.repository.VideoRepository
+import com.sapphyx.logeon.data.repository.util.user.BioValidationResult
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
 import com.sapphyx.logeon.viewModel.BaseInteractor
 import kotlinx.coroutines.CancellationException
@@ -134,8 +135,15 @@ class ProfileScreenInteractor @Inject constructor(
             is ProfileScreenAction.DisplayNameChanged ->
                 flowOf(ProfileScreenResult.EditDisplayNameUpdated(action.displayName))
 
-            is ProfileScreenAction.BioChanged ->
-                flowOf(ProfileScreenResult.EditBioUpdated(action.bio))
+            is ProfileScreenAction.BioChanged -> {
+                val result = userRepository.checkBioValidation(action.bio)
+                flowOf(
+                    ProfileScreenResult.EditBioUpdated(
+                        bio = action.bio,
+                        bioError = result.takeIf { it != BioValidationResult.CORRECT }
+                    )
+                )
+            }
 
             is ProfileScreenAction.CountrySelected ->
                 flowOf(ProfileScreenResult.EditCountryUpdated(action.country))
@@ -643,6 +651,9 @@ class ProfileScreenInteractor @Inject constructor(
 
                         is UpdateProfileResponse.Error ->
                             ProfileScreenResult.SaveError(response.message)
+
+                        is UpdateProfileResponse.BioError ->
+                            ProfileScreenResult.SaveBioError(response.error)
                     }
                 }
             )

@@ -3,6 +3,7 @@ package com.sapphyx.logeon.viewModelImpl.onboarding
 import com.sapphyx.logeon.data.repository.AuthenticationRepository
 import com.sapphyx.logeon.data.repository.OnboardingResponse
 import com.sapphyx.logeon.data.repository.UserRepository
+import com.sapphyx.logeon.data.repository.util.user.BioValidationResult
 import com.sapphyx.logeon.viewModel.BaseInteractor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -35,8 +36,15 @@ class OnboardingScreenInteractor @Inject constructor(
             is OnboardingScreenAction.DisplayNameChanged ->
                 flowOf(OnboardingScreenResult.DisplayNameUpdated(action.displayName))
 
-            is OnboardingScreenAction.BioChanged ->
-                flowOf(OnboardingScreenResult.BioUpdated(action.bio))
+            is OnboardingScreenAction.BioChanged -> {
+                val result = userRepository.checkBioValidation(action.bio)
+                flowOf(
+                    OnboardingScreenResult.BioUpdated(
+                        bio = action.bio,
+                        bioError = result.takeIf { it != BioValidationResult.CORRECT }
+                    )
+                )
+            }
 
             is OnboardingScreenAction.DateOfBirthSelected ->
                 flowOf(OnboardingScreenResult.DateOfBirthUpdated(action.millis))
@@ -84,6 +92,8 @@ class OnboardingScreenInteractor @Inject constructor(
 
                 is OnboardingResponse.Error ->
                     OnboardingScreenResult.Error(response.message)
+
+                is OnboardingResponse.BioError -> OnboardingScreenResult.BioError(response.error)
             }
         }
 

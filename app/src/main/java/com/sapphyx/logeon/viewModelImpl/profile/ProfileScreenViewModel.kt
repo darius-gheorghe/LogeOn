@@ -8,6 +8,7 @@ import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
 import com.sapphyx.logeon.data.repository.VideoRepository
+import com.sapphyx.logeon.data.repository.util.user.BioValidationResult
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
 import com.sapphyx.logeon.navigation.LogeOnDestinations
 import com.sapphyx.logeon.navigation.NavigationManager
@@ -483,6 +484,7 @@ class ProfileScreenViewModel @Inject constructor(
                     isPhotoRemoved = false,
                     isUsernameAvailable = false,
                     usernameError = null,
+                    bioError = null,
                     countryError = false,
                     saveError = null
                 )
@@ -493,6 +495,7 @@ class ProfileScreenViewModel @Inject constructor(
                 selectedPhotoUri = null,
                 isPhotoRemoved = false,
                 usernameError = null,
+                bioError = null,
                 countryError = false,
                 saveError = null
             )
@@ -527,6 +530,7 @@ class ProfileScreenViewModel @Inject constructor(
 
             is ProfileScreenResult.EditBioUpdated -> previousState.copy(
                 editBio = result.bio,
+                bioError = result.bioError,
                 saveError = null
             )
 
@@ -561,6 +565,7 @@ class ProfileScreenViewModel @Inject constructor(
                     selectedPhotoUri = null,
                     isPhotoRemoved = false,
                     usernameError = null,
+                    bioError = null,
                     countryError = false,
                     saveError = null
                 )
@@ -570,6 +575,11 @@ class ProfileScreenViewModel @Inject constructor(
                 isSaving = false,
                 usernameError = result.error,
                 isUsernameAvailable = false
+            )
+
+            is ProfileScreenResult.SaveBioError -> previousState.copy(
+                isSaving = false,
+                bioError = result.error
             )
 
             is ProfileScreenResult.SaveCountryError -> previousState.copy(
@@ -710,6 +720,7 @@ data class ProfileScreenState(
     val isPhotoRemoved: Boolean = false,
     val isUsernameAvailable: Boolean = false,
     val usernameError: UsernameValidationResult? = null,
+    val bioError: BioValidationResult? = null,
     val countryError: Boolean = false,
     val saveError: String? = null,
     val hasMoreComments: Boolean = false,
@@ -900,13 +911,16 @@ sealed interface ProfileScreenResult {
     ) : ProfileScreenResult
 
     data class EditDisplayNameUpdated(val displayName: String) : ProfileScreenResult
-    data class EditBioUpdated(val bio: String) : ProfileScreenResult
+    data class EditBioUpdated(val bio: String, val bioError: BioValidationResult?) :
+        ProfileScreenResult
+
     data class EditCountryUpdated(val country: String) : ProfileScreenResult
     data class EditPhotoUpdated(val uri: Uri) : ProfileScreenResult
     data object EditPhotoRemoved : ProfileScreenResult
     data object Saving : ProfileScreenResult
     data object SaveSuccess : ProfileScreenResult
     data class SaveUsernameError(val error: UsernameValidationResult) : ProfileScreenResult
+    data class SaveBioError(val error: BioValidationResult) : ProfileScreenResult
     data object SaveCountryError : ProfileScreenResult
     data class SaveError(val message: String) : ProfileScreenResult
     data class ShortViewRecorded(val shortId: String) : ProfileScreenResult

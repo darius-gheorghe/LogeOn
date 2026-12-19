@@ -61,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -71,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
 import com.sapphyx.logeon.R
 import com.sapphyx.logeon.data.model.UserProfile
+import com.sapphyx.logeon.data.repository.util.user.BioValidator
 import com.sapphyx.logeon.ui.composable.baseScreen.BaseScreen
 import com.sapphyx.logeon.ui.composable.components.LogeOnFullScreenShortPlayerDialog
 import com.sapphyx.logeon.ui.composable.components.LogeOnProfileDetailsSection
@@ -82,7 +84,6 @@ import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenEffect
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenState
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenViewModel
 import kotlinx.coroutines.flow.SharedFlow
-import androidx.compose.ui.platform.LocalLocale
 
 object ProfileScreen :
     BaseScreen<ProfileScreenState, ProfileScreenAction, ProfileScreenEffect, ProfileScreenViewModel>() {
@@ -215,7 +216,6 @@ object ProfileScreen :
                 }
             }
         }
-
         state.activeShort?.let { activeShort ->
             val shortsList = remember(state.userShorts) {
                 state.userShorts.map { it.shortVideo }
@@ -604,6 +604,34 @@ object ProfileScreen :
                 value = state.editBio,
                 onValueChange = { processUiAction(ProfileScreenAction.BioChanged(it)) },
                 label = { Text(stringResource(R.string.onboarding_bio_label)) },
+                isError = state.bioError != null,
+                supportingText = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = state.bioError?.toErrorMessage().orEmpty(),
+                            color = if (state.bioError != null) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.bio_character_count,
+                                state.editBio.length,
+                                BioValidator.MAX_LENGTH
+                            ),
+                            color = if (state.bioError != null) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                },
                 keyboardOptions = KeyboardOptions(
                     capitalization = KeyboardCapitalization.Sentences,
                     imeAction = ImeAction.Next
