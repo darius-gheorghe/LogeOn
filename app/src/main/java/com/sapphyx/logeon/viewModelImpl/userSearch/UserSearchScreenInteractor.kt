@@ -46,6 +46,7 @@ class UserSearchScreenInteractor @Inject constructor(
                     flow {
                         emit(UserSearchScreenResult.Searching)
                         val users = userRepository.searchUsers(query = normalizedQuery)
+                        users.forEach { userRepository.seedProfile(it) }
                         emit(UserSearchScreenResult.SearchLoaded(users))
                     }.catch { throwable ->
                         if (throwable is CancellationException) throw throwable

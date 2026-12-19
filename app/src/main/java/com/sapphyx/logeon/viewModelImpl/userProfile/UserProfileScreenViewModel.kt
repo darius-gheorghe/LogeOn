@@ -1,14 +1,12 @@
 package com.sapphyx.logeon.viewModelImpl.userProfile
 
 import androidx.annotation.OptIn
-import androidx.lifecycle.SavedStateHandle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.cache.CacheDataSource
 import com.sapphyx.logeon.data.model.CommentSortOption
 import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
-import com.sapphyx.logeon.data.repository.UserRepository
 import com.sapphyx.logeon.data.repository.VideoRepository
 import com.sapphyx.logeon.navigation.NavigationManager
 import com.sapphyx.logeon.navigation.ParameterizedDestination
@@ -20,13 +18,11 @@ import javax.inject.Inject
 @OptIn(UnstableApi::class)
 @HiltViewModel
 class UserProfileScreenViewModel @Inject constructor(
-    savedStateHandle: SavedStateHandle,
-    userRepository: UserRepository,
     interactor: UserProfileScreenInteractor,
     private val navigationManager: NavigationManager
 ) : BaseViewModel<UserProfileScreenState, UserProfileScreenAction, UserProfileScreenEffect, UserProfileScreenResult>(
     interactor = interactor,
-    initialUiState = createInitialState(savedStateHandle, userRepository)
+    initialUiState = interactor.createInitialState()
 ) {
 
     override suspend fun handleResult(
@@ -57,6 +53,7 @@ class UserProfileScreenViewModel @Inject constructor(
             is UserProfileScreenResult.ProfileError ->
                 previousState.copy(
                     isLoading = false,
+                    profile = previousState.profile?.takeIf { it.username.isNotBlank() },
                     loadError = result.message
                 )
 
@@ -546,29 +543,6 @@ class UserProfileScreenViewModel @Inject constructor(
 
     private companion object {
         const val INPUT_COMMENT_EMPTY_STRING = ""
-
-        fun createInitialState(
-            savedStateHandle: SavedStateHandle,
-            userRepository: UserRepository
-        ): UserProfileScreenState {
-            val targetUid = savedStateHandle
-                .get<String>(ParameterizedDestination.UserProfile.ARG_UID)
-                .orEmpty()
-            val cachedProfile = if (targetUid.isNotBlank()) {
-                userRepository.getCachedUserProfile(targetUid)
-            } else {
-                null
-            }
-            return if (cachedProfile != null) {
-                UserProfileScreenState(
-                    isLoading = false,
-                    profile = cachedProfile,
-                    age = cachedProfile.calculateAge()
-                )
-            } else {
-                UserProfileScreenState()
-            }
-        }
     }
 }
 

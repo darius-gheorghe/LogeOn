@@ -939,6 +939,30 @@ class UserRepository @Inject constructor(
         }
     }
 
+    fun seedProfile(profile: UserProfile) {
+        if (profile.uid.isBlank() || profileSnapshotCache.containsKey(profile.uid)) return
+        profileSnapshotCache.putIfAbsent(profile.uid, profile)
+    }
+
+    fun seedProfileSummary(
+        uid: String,
+        username: String,
+        displayName: String?,
+        photoUrl: String?
+    ) {
+        if (uid.isBlank() || profileSnapshotCache.containsKey(uid)) return
+        profileSnapshotCache.putIfAbsent(
+            uid,
+            UserProfile(
+                uid = uid,
+                username = username,
+                displayName = displayName,
+                photoUrl = photoUrl,
+                onboardingCompleted = true
+            )
+        )
+    }
+
     private fun updateCachedFollowListsOnToggle(
         currentUid: String,
         targetUid: String,

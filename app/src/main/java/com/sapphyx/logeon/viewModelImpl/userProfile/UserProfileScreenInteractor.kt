@@ -170,6 +170,19 @@ class UserProfileScreenInteractor @Inject constructor(
                 )
         }
 
+    fun createInitialState(): UserProfileScreenState {
+        if (targetUid.isBlank()) return UserProfileScreenState()
+
+        val initialProfile = userRepository.getCachedUserProfile(targetUid)
+            ?: UserProfile(uid = targetUid)
+
+        return UserProfileScreenState(
+            isLoading = false,
+            profile = initialProfile,
+            age = initialProfile.calculateAge()
+        )
+    }
+
     private fun observeTargetProfile(): Flow<UserProfileScreenResult> =
         userRepository.observeUserProfile(targetUid).map { state ->
             when (state) {
@@ -229,6 +242,15 @@ class UserProfileScreenInteractor @Inject constructor(
                 val (shortId, sortOption) = query
                 videoRepository.observeShortComments(shortId, sortOption)
                     .map<List<ShortComment>, UserProfileScreenResult> { comments ->
+                        comments.forEach { comment ->
+                            userRepository.seedProfileSummary(
+                                uid = comment.authorUid,
+                                username = comment.authorUsername,
+                                displayName = comment.authorDisplayName,
+                                photoUrl = comment.authorPhotoUrl
+                            )
+                        }
+
                         val uid = authRepository.currentUser?.uid
                         val likedIds = if (uid != null && comments.isNotEmpty()) {
                             videoRepository.getLikedCommentIds(
@@ -382,6 +404,15 @@ class UserProfileScreenInteractor @Inject constructor(
                 shortId = shortId,
                 parentCommentId = parentCommentId
             )
+            replies.forEach { comment ->
+                userRepository.seedProfileSummary(
+                    uid = comment.authorUid,
+                    username = comment.authorUsername,
+                    displayName = comment.authorDisplayName,
+                    photoUrl = comment.authorPhotoUrl
+                )
+            }
+
             val uid = authRepository.currentUser?.uid
             val likedReplyIds = if (uid != null && replies.isNotEmpty()) {
                 videoRepository.getLikedCommentIds(
@@ -486,6 +517,15 @@ class UserProfileScreenInteractor @Inject constructor(
                 sortOption = sortOption,
                 lastComment = lastComment
             )
+            nextPage.forEach { comment ->
+                userRepository.seedProfileSummary(
+                    uid = comment.authorUid,
+                    username = comment.authorUsername,
+                    displayName = comment.authorDisplayName,
+                    photoUrl = comment.authorPhotoUrl
+                )
+            }
+
             val uid = authRepository.currentUser?.uid
             val likedIds = if (uid != null && nextPage.isNotEmpty()) {
                 videoRepository.getLikedCommentIds(

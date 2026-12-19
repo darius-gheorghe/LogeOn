@@ -216,6 +216,15 @@ class PulseScreenInteractor @Inject constructor(
                         uid = uid,
                         forceRefresh = forceRefresh
                     )
+                    shorts.forEach { short ->
+                        userRepository.seedProfileSummary(
+                            uid = short.authorUid,
+                            username = short.authorUsername,
+                            displayName = short.authorDisplayName,
+                            photoUrl = short.authorPhotoUrl
+                        )
+                    }
+
                     val likedIds = if (uid.isNotBlank() && shorts.isNotEmpty()) {
                         videoRepository.getLikedShortIds(
                             uid = uid,
@@ -247,6 +256,15 @@ class PulseScreenInteractor @Inject constructor(
                     val uid = authRepository.currentUser?.uid.orEmpty()
                     videoRepository.observeShortComments(shortId, sortOption)
                         .map<List<ShortComment>, PulseScreenResult> { comments ->
+                            comments.forEach { comment ->
+                                userRepository.seedProfileSummary(
+                                    uid = comment.authorUid,
+                                    username = comment.authorUsername,
+                                    displayName = comment.authorDisplayName,
+                                    photoUrl = comment.authorPhotoUrl
+                                )
+                            }
+
                             val likedIds = if (uid.isNotBlank() && comments.isNotEmpty()) {
                                 videoRepository.getLikedCommentIds(
                                     uid = uid,
@@ -280,6 +298,15 @@ class PulseScreenInteractor @Inject constructor(
                 sortOption = sortOption,
                 lastComment = lastComment
             )
+            nextPage.forEach { comment ->
+                userRepository.seedProfileSummary(
+                    uid = comment.authorUid,
+                    username = comment.authorUsername,
+                    displayName = comment.authorDisplayName,
+                    photoUrl = comment.authorPhotoUrl
+                )
+            }
+
             val uid = authRepository.currentUser?.uid.orEmpty()
             val likedIds = if (uid.isNotBlank() && nextPage.isNotEmpty()) {
                 videoRepository.getLikedCommentIds(
@@ -450,6 +477,15 @@ class PulseScreenInteractor @Inject constructor(
                 shortId = shortId,
                 parentCommentId = parentCommentId
             )
+            replies.forEach { comment ->
+                userRepository.seedProfileSummary(
+                    uid = comment.authorUid,
+                    username = comment.authorUsername,
+                    displayName = comment.authorDisplayName,
+                    photoUrl = comment.authorPhotoUrl
+                )
+            }
+
             val uid = authRepository.currentUser?.uid.orEmpty()
             val likedReplyIds = if (uid.isNotBlank() && replies.isNotEmpty()) {
                 videoRepository.getLikedCommentIds(

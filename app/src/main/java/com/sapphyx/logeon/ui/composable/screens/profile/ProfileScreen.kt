@@ -153,11 +153,11 @@ object ProfileScreen :
                     .padding(innerPadding)
             ) {
                 when {
-                    state.isLoading -> {
+                    state.isLoading && state.profile == null -> {
                         CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                     }
 
-                    state.loadError != null -> {
+                    state.loadError != null && state.profile == null -> {
                         Text(
                             text = state.loadError,
                             color = MaterialTheme.colorScheme.error,
@@ -178,18 +178,17 @@ object ProfileScreen :
                     }
 
                     state.profile != null -> {
-                        val profile = state.profile
                         val totalViews = remember(state.userShorts) {
                             state.userShorts.sumOf { it.shortVideo.viewCount }
                         }
                         LogeOnProfileDetailsSection(
-                            username = profile.username,
-                            displayName = profile.displayName,
-                            bio = profile.bio,
-                            country = profile.country,
+                            username = state.profile.username,
+                            displayName = state.profile.displayName,
+                            bio = state.profile.bio,
+                            country = state.profile.country,
                             age = state.age,
-                            followingCount = profile.followingCount,
-                            followerCount = profile.followerCount,
+                            followingCount = state.profile.followingCount,
+                            followerCount = state.profile.followerCount,
                             totalViews = totalViews,
                             userShorts = state.userShorts,
                             isShortsLoading = state.isShortsLoading,
@@ -200,9 +199,9 @@ object ProfileScreen :
                             },
                             avatarContent = {
                                 LogeOnUserAvatar(
-                                    photoModel = profile.photoUrl,
-                                    username = profile.username,
-                                    displayName = profile.displayName,
+                                    photoModel = state.profile.photoUrl,
+                                    username = state.profile.username,
+                                    displayName = state.profile.displayName,
                                     size = 84.dp,
                                     borderWidth = 2.dp,
                                     initialStyle = MaterialTheme.typography.headlineMedium,

@@ -169,6 +169,7 @@ class FollowListScreenInteractor @Inject constructor(
             flow {
                 emit(FollowListScreenResult.FollowingLoading)
                 val users = userRepository.getFollowingUsers(targetUid)
+                users.forEach { userRepository.seedProfile(it) }
                 emit(FollowListScreenResult.FollowingLoaded(users))
             }.catch { throwable ->
                 if (throwable is CancellationException) throw throwable
@@ -199,6 +200,7 @@ class FollowListScreenInteractor @Inject constructor(
             flow {
                 emit(FollowListScreenResult.FollowersLoading)
                 val users = userRepository.getFollowerUsers(targetUid)
+                users.forEach { userRepository.seedProfile(it) }
                 emit(FollowListScreenResult.FollowersLoaded(users))
             }.catch { throwable ->
                 if (throwable is CancellationException) throw throwable

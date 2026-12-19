@@ -22,7 +22,7 @@ class ProfileScreenViewModel @Inject constructor(
     private val navigationManager: NavigationManager,
     interactor: ProfileScreenInteractor
 ) : BaseViewModel<ProfileScreenState, ProfileScreenAction, ProfileScreenEffect, ProfileScreenResult>(
-    initialUiState = ProfileScreenState(),
+    initialUiState = interactor.createInitialState(),
     interactor = interactor
 ) {
 
@@ -40,7 +40,7 @@ class ProfileScreenViewModel @Inject constructor(
             )
 
             is ProfileScreenResult.Loading -> previousState.copy(
-                isLoading = true,
+                isLoading = previousState.profile == null,
                 loadError = null
             )
 
