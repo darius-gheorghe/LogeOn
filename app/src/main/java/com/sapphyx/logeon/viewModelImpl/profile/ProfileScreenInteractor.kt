@@ -597,7 +597,33 @@ class ProfileScreenInteractor @Inject constructor(
                 emit(ProfileScreenResult.SaveError(SESSION_EXPIRED_ERROR))
                 return@flow
             }
+
+            // 1. Synchronous local checks/validations (no network/storage calls)
+            val bioResult = userRepository.checkBioValidation(action.bio)
+            if (bioResult != BioValidationResult.CORRECT) {
+                emit(ProfileScreenResult.SaveBioError(bioResult))
+                return@flow
+            }
+
+            if (action.country.trim().isEmpty()) {
+                emit(ProfileScreenResult.SaveCountryError)
+                return@flow
+            }
+
             emit(ProfileScreenResult.Saving)
+
+            // 2. Validates username format locally first, then checks Firestore availability
+            val normalizedNewUsername = action.newUsername.trim().lowercase()
+            val usernameCheck = userRepository.checkUsernameAvailable(
+                username = normalizedNewUsername,
+                currentUid = uid
+            )
+            if (usernameCheck != UsernameValidationResult.CORRECT) {
+                emit(ProfileScreenResult.SaveUsernameError(usernameCheck))
+                return@flow
+            }
+
+            // 3. Safe to upload or delete the photo in Firebase Storage
             val resolvedPhotoUrl = try {
                 when {
                     action.selectedPhotoUri != null ->
@@ -616,6 +642,8 @@ class ProfileScreenInteractor @Inject constructor(
                 emit(ProfileScreenResult.SaveError(e.message ?: DEFAULT_PHOTO_UPLOAD_ERROR))
                 return@flow
             }
+
+            // 4. Commit profile update in Firestore
             emitAll(
                 userRepository.updateUserProfile(
                     uid = uid,
@@ -632,7 +660,7 @@ class ProfileScreenInteractor @Inject constructor(
                             try {
                                 videoRepository.syncAuthorProfileOnShorts(
                                     authorUid = uid,
-                                    username = action.newUsername.trim(),
+                                    username = normalizedNewUsername,
                                     displayName = action.displayName.trim(),
                                     photoUrl = resolvedPhotoUrl
                                 )
@@ -646,14 +674,14 @@ class ProfileScreenInteractor @Inject constructor(
                         is UpdateProfileResponse.UsernameError ->
                             ProfileScreenResult.SaveUsernameError(response.error)
 
+                        is UpdateProfileResponse.BioError ->
+                            ProfileScreenResult.SaveBioError(response.error)
+
                         is UpdateProfileResponse.CountryRequired ->
                             ProfileScreenResult.SaveCountryError
 
                         is UpdateProfileResponse.Error ->
                             ProfileScreenResult.SaveError(response.message)
-
-                        is UpdateProfileResponse.BioError ->
-                            ProfileScreenResult.SaveBioError(response.error)
                     }
                 }
             )
