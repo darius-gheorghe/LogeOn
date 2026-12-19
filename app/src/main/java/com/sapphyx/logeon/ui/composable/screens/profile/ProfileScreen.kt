@@ -218,17 +218,23 @@ object ProfileScreen :
         }
 
         state.activeShort?.let { activeShort ->
-            val isLiked = activeShort.shortId in state.likedShortIds
+            val shortsList = remember(state.userShorts) {
+                state.userShorts.map { it.shortVideo }
+            }
             LogeOnFullScreenShortPlayerDialog(
-                shortVideo = activeShort,
+                shorts = shortsList,
+                initialShort = activeShort,
                 cacheDataSourceFactory = state.cacheDataSourceFactory,
                 dismissEnabled = !state.isDeletingShort,
-                isLiked = isLiked,
-                onLikeClick = {
-                    processUiAction(ProfileScreenAction.ToggleLikeClick(activeShort, isLiked))
+                likedShortIds = state.likedShortIds,
+                onActiveShortChanged = { nextShort ->
+                    processUiAction(ProfileScreenAction.ShortClicked(nextShort))
                 },
-                onCommentClick = {
-                    processUiAction(ProfileScreenAction.OpenCommentsClick(activeShort))
+                onLikeClick = { short, currentlyLiked ->
+                    processUiAction(ProfileScreenAction.ToggleLikeClick(short, currentlyLiked))
+                },
+                onCommentClick = { short ->
+                    processUiAction(ProfileScreenAction.OpenCommentsClick(short))
                 },
                 onWatchProgress = { short, watchedMs ->
                     processUiAction(ProfileScreenAction.RecordWatchProgress(short, watchedMs))

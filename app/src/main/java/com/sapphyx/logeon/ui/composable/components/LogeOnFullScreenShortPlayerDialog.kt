@@ -4,7 +4,14 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,26 +22,39 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,6 +73,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
 import com.sapphyx.logeon.R
 import com.sapphyx.logeon.data.model.CommentSortOption
 import com.sapphyx.logeon.data.model.ShortComment
@@ -63,16 +84,19 @@ import kotlin.time.Duration.Companion.milliseconds
 
 private const val ACCUMULATED_TIME = 0L
 private const val DELAY_TIME = 200L
+private const val DOUBLE_TAP_HEART_DURATION_MS = 650L
 
 @OptIn(UnstableApi::class)
 @Composable
 fun LogeOnFullScreenShortPlayerDialog(
-    shortVideo: ShortVideo,
+    shorts: List<ShortVideo>,
+    initialShort: ShortVideo,
     cacheDataSourceFactory: CacheDataSource.Factory?,
     dismissEnabled: Boolean = true,
-    isLiked: Boolean = false,
-    onLikeClick: (() -> Unit)? = null,
-    onCommentClick: (() -> Unit)? = null,
+    likedShortIds: Set<String> = emptySet(),
+    onActiveShortChanged: (ShortVideo) -> Unit = {},
+    onLikeClick: ((ShortVideo, Boolean) -> Unit)? = null,
+    onCommentClick: ((ShortVideo) -> Unit)? = null,
     onWatchProgress: ((ShortVideo, Long) -> Unit)? = null,
     isCommentsSheetOpen: Boolean = false,
     comments: List<ShortComment> = emptyList(),
@@ -109,30 +133,125 @@ fun LogeOnFullScreenShortPlayerDialog(
     trailingTopAction: (@Composable RowScope.() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val latestShort by rememberUpdatedState(shortVideo)
-    val latestOnWatchProgress by rememberUpdatedState(onWatchProgress)
 
-    val exoPlayer = remember(shortVideo.videoUrl, cacheDataSourceFactory) {
+    val effectiveShorts = remember(shorts, initialShort) {
+        if (shorts.any { it.shortId == initialShort.shortId }) {
+            shorts
+        } else {
+            listOf(initialShort) + shorts
+        }
+    }
+    val initialIndex = remember(initialShort.shortId) {
+        effectiveShorts.indexOfFirst { it.shortId == initialShort.shortId }.coerceAtLeast(0)
+    }
+
+    val pagerState = rememberPagerState(
+        initialPage = initialIndex,
+        pageCount = { effectiveShorts.size }
+    )
+    var isMuted by rememberSaveable { mutableStateOf(false) }
+    var isUserPaused by remember { mutableStateOf(false) }
+    var isLifecycleResumed by remember { mutableStateOf(true) }
+    var lastPreparedShortId by remember { mutableStateOf<String?>(null) }
+
+    val latestOnWatchProgress by rememberUpdatedState(onWatchProgress)
+    val latestOnShortViewed by rememberUpdatedState(onShortViewed)
+    val latestOnActiveShortChanged by rememberUpdatedState(onActiveShortChanged)
+    val latestOnDismissComments by rememberUpdatedState(onDismissComments)
+
+    val exoPlayer = remember {
         ExoPlayer.Builder(context).build().apply {
-            val mediaItem = MediaItem.fromUri(shortVideo.videoUrl)
-            if (cacheDataSourceFactory != null) {
-                setMediaSource(
-                    ProgressiveMediaSource.Factory(cacheDataSourceFactory)
-                        .createMediaSource(mediaItem)
-                )
-            } else {
-                setMediaItem(mediaItem)
-            }
             repeatMode = Player.REPEAT_MODE_ONE
-            playWhenReady = true
-            prepare()
         }
     }
 
-    val latestOnShortViewed by rememberUpdatedState(onShortViewed)
+    DisposableEffect(exoPlayer) {
+        onDispose {
+            exoPlayer.release()
+        }
+    }
 
-    LaunchedEffect(exoPlayer, shortVideo.shortId) {
+    LaunchedEffect(isMuted) {
+        exoPlayer.volume = if (isMuted) 0f else 1f
+    }
+
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    isLifecycleResumed = false
+                    exoPlayer.pause()
+                }
+
+                Lifecycle.Event.ON_RESUME -> {
+                    isLifecycleResumed = true
+                    if (!isUserPaused) exoPlayer.play()
+                }
+
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    val settledIndex =
+        pagerState.settledPage.coerceIn(0, (effectiveShorts.size - 1).coerceAtLeast(0))
+    val settledShort = effectiveShorts.getOrNull(settledIndex) ?: initialShort
+
+    LaunchedEffect(settledShort.shortId) {
+        if (settledShort.shortId != initialShort.shortId) {
+            if (isCommentsSheetOpen) {
+                latestOnDismissComments()
+            }
+            latestOnActiveShortChanged(settledShort)
+        }
+    }
+
+    val shouldKeepScreenOn = !isUserPaused && isLifecycleResumed
+    DisposableEffect(view, shouldKeepScreenOn) {
+        view.keepScreenOn = shouldKeepScreenOn
+        onDispose {
+            view.keepScreenOn = false
+        }
+    }
+
+    LaunchedEffect(settledShort.shortId, cacheDataSourceFactory) {
+        if (lastPreparedShortId == settledShort.shortId && exoPlayer.playbackState != Player.STATE_IDLE) {
+            return@LaunchedEffect
+        }
+        lastPreparedShortId = settledShort.shortId
+        isUserPaused = false
+        exoPlayer.stop()
+        exoPlayer.clearMediaItems()
+        val mediaItem = MediaItem.fromUri(settledShort.videoUrl)
+        if (cacheDataSourceFactory != null) {
+            exoPlayer.setMediaSource(
+                ProgressiveMediaSource.Factory(cacheDataSourceFactory)
+                    .createMediaSource(mediaItem)
+            )
+        } else {
+            exoPlayer.setMediaItem(mediaItem)
+        }
+        exoPlayer.prepare()
+        if (isLifecycleResumed) {
+            exoPlayer.play()
+        }
+    }
+
+    val latestSettledShort by rememberUpdatedState(settledShort)
+    DisposableEffect(settledShort.shortId) {
+        onDispose {
+            val watchedMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            latestOnWatchProgress?.invoke(latestSettledShort, watchedMs)
+        }
+    }
+    LaunchedEffect(settledShort.shortId, isLifecycleResumed) {
+        if (!isLifecycleResumed) return@LaunchedEffect
         var accumulatedActiveMs = ACCUMULATED_TIME
         var lastTickMs = System.currentTimeMillis()
         while (accumulatedActiveMs < VideoRepository.SHORT_VIEW_THRESHOLD_MS) {
@@ -143,31 +262,8 @@ fun LogeOnFullScreenShortPlayerDialog(
             }
             lastTickMs = nowMs
         }
-        latestOnShortViewed?.invoke(latestShort, accumulatedActiveMs)
+        latestOnShortViewed?.invoke(latestSettledShort, accumulatedActiveMs)
     }
-
-    DisposableEffect(lifecycleOwner, exoPlayer) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_PAUSE -> exoPlayer.pause()
-                Lifecycle.Event.ON_RESUME -> exoPlayer.play()
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
-
-    DisposableEffect(exoPlayer, shortVideo.shortId) {
-        onDispose {
-            val watchedMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-            latestOnWatchProgress?.invoke(latestShort, watchedMs)
-            exoPlayer.release()
-        }
-    }
-
     Dialog(
         onDismissRequest = { if (dismissEnabled) onDismiss() },
         properties = DialogProperties(
@@ -188,23 +284,50 @@ fun LogeOnFullScreenShortPlayerDialog(
                 .fillMaxSize()
                 .background(Color.Black)
         ) {
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        player = exoPlayer
-                        useController = true
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        layoutParams = FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                    }
-                },
+            VerticalPager(
+                state = pagerState,
+                beyondViewportPageCount = 1,
+                key = { index -> effectiveShorts.getOrNull(index)?.shortId ?: index },
                 modifier = Modifier.fillMaxSize()
-            )
+            ) { page ->
+                val short = effectiveShorts.getOrNull(page) ?: return@VerticalPager
+                val isCurrentPage = page == settledIndex
+                val isLiked = short.shortId in likedShortIds
+                FullScreenShortPage(
+                    shortVideo = short,
+                    isCurrentPage = isCurrentPage,
+                    exoPlayer = exoPlayer,
+                    isUserPaused = isUserPaused,
+                    isLiked = isLiked,
+                    isMuted = isMuted,
+                    onTogglePlayPause = {
+                        if (isCurrentPage) {
+                            if (exoPlayer.isPlaying) {
+                                exoPlayer.pause()
+                                isUserPaused = true
+                            } else {
+                                exoPlayer.play()
+                                isUserPaused = false
+                            }
+                        }
+                    },
+                    onLikeClick = onLikeClick?.let { callback ->
+                        { callback(short, isLiked) }
+                    },
+                    onCommentClick = onCommentClick?.let { callback ->
+                        { callback(short) }
+                    },
+                    onMuteClick = { isMuted = !isMuted }
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)
+                        )
+                    )
                     .statusBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 8.dp)
                     .align(Alignment.TopCenter),
@@ -223,71 +346,9 @@ fun LogeOnFullScreenShortPlayerDialog(
                 }
                 trailingTopAction?.invoke(this)
             }
-
-            if (shortVideo.caption.isNotBlank() || onLikeClick != null || onCommentClick != null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomCenter)
-                ) {
-                    LogeOnBottomVideoScrim(
-                        endAlpha = 0.78f,
-                        modifier = Modifier.matchParentSize()
-                    )
-                    if (shortVideo.caption.isNotBlank()) {
-                        Text(
-                            text = shortVideo.caption,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .fillMaxWidth(0.78f)
-                                .padding(
-                                    start = 16.dp,
-                                    end = 16.dp,
-                                    top = 24.dp,
-                                    bottom = 96.dp
-                                )
-                        )
-                    }
-                    if (onLikeClick != null || onCommentClick != null) {
-                        Column(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(end = 12.dp, bottom = 96.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            if (onLikeClick != null) {
-                                ShortPlayerActionButton(
-                                    icon = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                    contentDescription = stringResource(
-                                        if (isLiked) R.string.pulse_unlike_short_cd
-                                        else R.string.pulse_like_short_cd
-                                    ),
-                                    label = formatCompactCount(shortVideo.likeCount),
-                                    tint = if (isLiked) Color(0xFFFF3B5C) else Color.White,
-                                    onClick = onLikeClick
-                                )
-                            }
-                            if (onCommentClick != null) {
-                                ShortPlayerActionButton(
-                                    icon = Icons.Outlined.ChatBubbleOutline,
-                                    contentDescription = stringResource(R.string.pulse_comments_cd),
-                                    label = formatCompactCount(shortVideo.commentCount),
-                                    tint = Color.White,
-                                    onClick = onCommentClick
-                                )
-                            }
-                        }
-                    }
-                }
-            }
             if (isCommentsSheetOpen) {
                 LogeOnCommentsBottomSheet(
-                    shortVideo = shortVideo,
+                    shortVideo = settledShort,
                     comments = comments,
                     isLoading = isCommentsLoading,
                     commentInput = commentInput,
@@ -319,6 +380,199 @@ fun LogeOnFullScreenShortPlayerDialog(
                     onLoadMore = onLoadMore,
                 )
             }
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun FullScreenShortPage(
+    shortVideo: ShortVideo,
+    isCurrentPage: Boolean,
+    exoPlayer: ExoPlayer,
+    isUserPaused: Boolean,
+    isLiked: Boolean,
+    isMuted: Boolean,
+    onTogglePlayPause: () -> Unit,
+    onLikeClick: (() -> Unit)?,
+    onCommentClick: (() -> Unit)?,
+    onMuteClick: () -> Unit
+) {
+    var captionExpanded by remember(shortVideo.shortId) { mutableStateOf(false) }
+    var showDoubleTapHeart by remember(shortVideo.shortId) { mutableStateOf(false) }
+    var hasRenderedFirstFrame by remember(shortVideo.shortId, isCurrentPage) {
+        mutableStateOf(false)
+    }
+    val thumbnailRequest = rememberShortThumbnailRequest(
+        shortId = shortVideo.shortId,
+        videoUrl = shortVideo.videoUrl
+    )
+    LaunchedEffect(showDoubleTapHeart) {
+        if (showDoubleTapHeart) {
+            delay(DOUBLE_TAP_HEART_DURATION_MS.milliseconds)
+            showDoubleTapHeart = false
+        }
+    }
+    if (isCurrentPage) {
+        DisposableEffect(exoPlayer, shortVideo.shortId) {
+            val listener = object : Player.Listener {
+                override fun onRenderedFirstFrame() {
+                    hasRenderedFirstFrame = true
+                }
+            }
+            exoPlayer.addListener(listener)
+            onDispose {
+                exoPlayer.removeListener(listener)
+            }
+        }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .combinedClickable(
+                onClick = onTogglePlayPause,
+                onDoubleClick = {
+                    if (onLikeClick != null) {
+                        showDoubleTapHeart = true
+                        if (!isLiked) {
+                            onLikeClick()
+                        }
+                    }
+                }
+            )
+    ) {
+        if (isCurrentPage) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        player = exoPlayer
+                        useController = false
+                        setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    }
+                },
+                update = { view ->
+                    if (view.player !== exoPlayer) {
+                        view.player = exoPlayer
+                    }
+                },
+                onRelease = { view ->
+                    view.player = null
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        if (!isCurrentPage || !hasRenderedFirstFrame) {
+            AsyncImage(
+                model = thumbnailRequest,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        AnimatedVisibility(
+            visible = showDoubleTapHeart,
+            enter = scaleIn(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessLow
+                )
+            ),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Favorite,
+                contentDescription = null,
+                tint = Color(0xFFFF3B5C),
+                modifier = Modifier.size(96.dp)
+            )
+        }
+        if (isCurrentPage && isUserPaused) {
+            Surface(
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.55f),
+                modifier = Modifier
+                    .size(64.dp)
+                    .align(Alignment.Center)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Filled.Pause,
+                        contentDescription = stringResource(R.string.pulse_paused_cd),
+                        tint = Color.White,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+            }
+        }
+        LogeOnBottomVideoScrim(
+            height = 240.dp,
+            endAlpha = 0.85f,
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
+        if (shortVideo.caption.isNotBlank()) {
+            Text(
+                text = shortVideo.caption,
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color.White,
+                maxLines = if (captionExpanded) 8 else 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth(0.78f)
+                    .padding(start = 16.dp, bottom = 28.dp)
+                    .clickable { captionExpanded = !captionExpanded }
+            )
+        }
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 12.dp, bottom = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            if (onLikeClick != null) {
+                ShortPlayerActionButton(
+                    icon = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                    contentDescription = stringResource(
+                        if (isLiked) R.string.pulse_unlike_short_cd
+                        else R.string.pulse_like_short_cd
+                    ),
+                    label = formatCompactCount(shortVideo.likeCount),
+                    tint = if (isLiked) Color(0xFFFF3B5C) else Color.White,
+                    onClick = onLikeClick
+                )
+            }
+            if (onCommentClick != null) {
+                ShortPlayerActionButton(
+                    icon = Icons.Outlined.ChatBubbleOutline,
+                    contentDescription = stringResource(R.string.pulse_comments_cd),
+                    label = formatCompactCount(shortVideo.commentCount),
+                    tint = Color.White,
+                    onClick = onCommentClick
+                )
+            }
+            ShortPlayerActionButton(
+                icon = if (isMuted) {
+                    Icons.AutoMirrored.Outlined.VolumeOff
+                } else {
+                    Icons.AutoMirrored.Outlined.VolumeUp
+                },
+                contentDescription = stringResource(
+                    if (isMuted) R.string.pulse_unmute_cd else R.string.pulse_mute_cd
+                ),
+                label = stringResource(
+                    if (isMuted) R.string.pulse_muted_label else R.string.pulse_sound_label
+                ),
+                tint = Color.White,
+                onClick = onMuteClick
+            )
         }
     }
 }
