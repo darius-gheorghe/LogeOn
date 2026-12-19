@@ -26,7 +26,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.sapphyx.logeon.R
+
+private const val AVATAR_CACHE_PIXEL_SIZE = 256
 
 @Composable
 fun LogeOnUserAvatar(
@@ -69,13 +72,16 @@ fun LogeOnUserAvatar(
             val imageRequest = remember(photoModel, context) {
                 ImageRequest.Builder(context)
                     .data(photoModel)
+                    .size(AVATAR_CACHE_PIXEL_SIZE)
+                    .precision(Precision.INEXACT)
                     .apply {
                         if (photoModel is String) {
                             memoryCacheKey(photoModel)
                             diskCacheKey(photoModel)
+                            placeholderMemoryCacheKey(photoModel)
                         }
                     }
-                    .crossfade(true)
+                    .crossfade(false)
                     .build()
             }
             AsyncImage(

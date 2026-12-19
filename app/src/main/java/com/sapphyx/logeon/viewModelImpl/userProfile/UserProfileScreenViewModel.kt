@@ -1,12 +1,14 @@
 package com.sapphyx.logeon.viewModelImpl.userProfile
 
 import androidx.annotation.OptIn
+import androidx.lifecycle.SavedStateHandle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.cache.CacheDataSource
 import com.sapphyx.logeon.data.model.CommentSortOption
 import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
+import com.sapphyx.logeon.data.repository.UserRepository
 import com.sapphyx.logeon.data.repository.VideoRepository
 import com.sapphyx.logeon.navigation.NavigationManager
 import com.sapphyx.logeon.navigation.ParameterizedDestination
@@ -18,11 +20,13 @@ import javax.inject.Inject
 @OptIn(UnstableApi::class)
 @HiltViewModel
 class UserProfileScreenViewModel @Inject constructor(
+    savedStateHandle: SavedStateHandle,
+    userRepository: UserRepository,
     interactor: UserProfileScreenInteractor,
     private val navigationManager: NavigationManager
 ) : BaseViewModel<UserProfileScreenState, UserProfileScreenAction, UserProfileScreenEffect, UserProfileScreenResult>(
     interactor = interactor,
-    initialUiState = UserProfileScreenState()
+    initialUiState = createInitialState(savedStateHandle, userRepository)
 ) {
 
     override suspend fun handleResult(
@@ -37,7 +41,10 @@ class UserProfileScreenViewModel @Inject constructor(
                 previousState.copy(currentUid = result.uid)
 
             is UserProfileScreenResult.ProfileLoading ->
-                previousState.copy(isLoading = true, loadError = null)
+                previousState.copy(
+                    isLoading = previousState.profile == null,
+                    loadError = null
+                )
 
             is UserProfileScreenResult.ProfileLoaded ->
                 previousState.copy(
@@ -232,7 +239,6 @@ class UserProfileScreenViewModel @Inject constructor(
                 )
             }
 
-
             is UserProfileScreenResult.CommentsLoadingMore ->
                 previousState.copy(isLoadingMoreComments = true)
 
@@ -315,9 +321,7 @@ class UserProfileScreenViewModel @Inject constructor(
                     previousState.comments.map { item ->
                         if (item.commentId == result.commentId) {
                             item.copy(
-                                likeCount = (item.likeCount + result.deltaCount).coerceAtLeast(
-                                    0L
-                                )
+                                likeCount = (item.likeCount + result.deltaCount).coerceAtLeast(0L)
                             )
                         } else {
                             item
@@ -331,9 +335,7 @@ class UserProfileScreenViewModel @Inject constructor(
                     val nextReplies = currentReplies.map { reply ->
                         if (reply.commentId == result.commentId) {
                             reply.copy(
-                                likeCount = (reply.likeCount + result.deltaCount).coerceAtLeast(
-                                    0L
-                                )
+                                likeCount = (reply.likeCount + result.deltaCount).coerceAtLeast(0L)
                             )
                         } else {
                             reply
@@ -463,26 +465,27 @@ class UserProfileScreenViewModel @Inject constructor(
                 previousState.copy(isFollowUpdating = false)
             }
 
-            is UserProfileScreenResult.ShortViewRecorded -> previousState.copy(
-                userShorts = previousState.userShorts.map { item ->
-                    if (item.shortVideo.shortId == result.shortId) {
-                        item.copy(
-                            shortVideo = item.shortVideo.copy(
-                                viewCount = item.shortVideo.viewCount + 1L
+            is UserProfileScreenResult.ShortViewRecorded ->
+                previousState.copy(
+                    userShorts = previousState.userShorts.map { item ->
+                        if (item.shortVideo.shortId == result.shortId) {
+                            item.copy(
+                                shortVideo = item.shortVideo.copy(
+                                    viewCount = item.shortVideo.viewCount + 1L
+                                )
                             )
-                        )
-                    } else {
-                        item
+                        } else {
+                            item
+                        }
+                    },
+                    activeShort = previousState.activeShort?.let { active ->
+                        if (active.shortId == result.shortId) {
+                            active.copy(viewCount = active.viewCount + 1L)
+                        } else {
+                            active
+                        }
                     }
-                },
-                activeShort = previousState.activeShort?.let { active ->
-                    if (active.shortId == result.shortId) {
-                        active.copy(viewCount = active.viewCount + 1L)
-                    } else {
-                        active
-                    }
-                }
-            )
+                )
 
             is UserProfileScreenResult.FollowerStatusUpdated ->
                 previousState.copy(isFollower = result.isFollower)
@@ -543,6 +546,29 @@ class UserProfileScreenViewModel @Inject constructor(
 
     private companion object {
         const val INPUT_COMMENT_EMPTY_STRING = ""
+
+        fun createInitialState(
+            savedStateHandle: SavedStateHandle,
+            userRepository: UserRepository
+        ): UserProfileScreenState {
+            val targetUid = savedStateHandle
+                .get<String>(ParameterizedDestination.UserProfile.ARG_UID)
+                .orEmpty()
+            val cachedProfile = if (targetUid.isNotBlank()) {
+                userRepository.getCachedUserProfile(targetUid)
+            } else {
+                null
+            }
+            return if (cachedProfile != null) {
+                UserProfileScreenState(
+                    isLoading = false,
+                    profile = cachedProfile,
+                    age = cachedProfile.calculateAge()
+                )
+            } else {
+                UserProfileScreenState()
+            }
+        }
     }
 }
 

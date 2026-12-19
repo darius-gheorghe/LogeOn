@@ -95,11 +95,11 @@ object UserProfileScreen :
                     .padding(innerPadding)
             ) {
                 when {
-                    state.isLoading -> {
+                    state.isLoading && state.profile == null -> {
                         CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                     }
 
-                    state.loadError != null -> {
+                    state.loadError != null && state.profile == null -> {
                         Text(
                             text = state.loadError,
                             color = MaterialTheme.colorScheme.error,
