@@ -229,7 +229,12 @@ class VideoRepository @OptIn(UnstableApi::class)
                 contentType = VIDEO_CONTENT_TYPE
             }
             storageRef.putFile(Uri.fromFile(compressedFile), metadata).await()
-            val downloadUrl = storageRef.downloadUrl.await().toString()
+            val downloadUrl = try {
+                storageRef.downloadUrl.await().toString()
+            } catch (e: Exception) {
+                runCatching { storageRef.delete().await() }
+                throw e
+            }
 
             val sanitizedCaption = caption.trim().take(MAX_CAPTION_LENGTH)
 
@@ -248,10 +253,16 @@ class VideoRepository @OptIn(UnstableApi::class)
                 clubPlaceId = clubPlaceId,
                 tags = shortVideoRecommender.extractHashtags(sanitizedCaption)
             )
-            firestore.collection(SHORTS_COLLECTION)
-                .document(shortId)
-                .set(shortVideo)
-                .await()
+            try {
+                firestore.collection(SHORTS_COLLECTION)
+                    .document(shortId)
+                    .set(shortVideo)
+                    .await()
+            } catch (e: Exception) {
+                runCatching { storageRef.delete().await() }
+                throw e
+            }
+
             invalidateFeedCache()
             emit(UploadShortResponse.Success(shortVideo))
         } catch (e: CancellationException) {
@@ -1061,39 +1072,53 @@ class VideoRepository @OptIn(UnstableApi::class)
 
     private suspend fun deleteCommentLikesSubcollection(
         commentRef: DocumentReference
-    ) {
+    ) = coroutineScope {
         val likesSnap = commentRef.collection(LIKES_SUBCOLLECTION).get().await()
         if (!likesSnap.isEmpty) {
-            likesSnap.documents.chunked(BATCH_UPDATE_LIMIT).forEach { chunk ->
-                val batch = firestore.batch()
-                chunk.forEach { batch.delete(it.reference) }
-                batch.commit().await()
-            }
+            likesSnap.documents.chunked(BATCH_UPDATE_LIMIT).map { chunk ->
+                async {
+                    val batch = firestore.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                }
+            }.awaitAll()
         }
     }
 
     private suspend fun deleteShortSubcollections(
         shortRef: DocumentReference
-    ) {
-        val likesSnap = shortRef.collection(LIKES_SUBCOLLECTION).get().await()
-        if (!likesSnap.isEmpty) {
-            likesSnap.documents.chunked(BATCH_UPDATE_LIMIT).forEach { chunk ->
-                val batch = firestore.batch()
-                chunk.forEach { batch.delete(it.reference) }
-                batch.commit().await()
+    ) = coroutineScope {
+        val likesJob = async {
+            val likesSnap = shortRef.collection(LIKES_SUBCOLLECTION).get().await()
+            if (!likesSnap.isEmpty) {
+                likesSnap.documents.chunked(BATCH_UPDATE_LIMIT).map { chunk ->
+                    async {
+                        val batch = firestore.batch()
+                        chunk.forEach { batch.delete(it.reference) }
+                        batch.commit().await()
+                    }
+                }.awaitAll()
             }
         }
-        val commentsSnap = shortRef.collection(COMMENTS_SUBCOLLECTION).get().await()
-        if (!commentsSnap.isEmpty) {
-            for (commentDoc in commentsSnap.documents) {
-                deleteCommentLikesSubcollection(commentDoc.reference)
-            }
-            commentsSnap.documents.chunked(BATCH_UPDATE_LIMIT).forEach { chunk ->
-                val batch = firestore.batch()
-                chunk.forEach { batch.delete(it.reference) }
-                batch.commit().await()
+
+        val commentsJob = async {
+            val commentsSnap = shortRef.collection(COMMENTS_SUBCOLLECTION).get().await()
+            if (!commentsSnap.isEmpty) {
+                commentsSnap.documents.map { commentDoc ->
+                    async { deleteCommentLikesSubcollection(commentDoc.reference) }
+                }.awaitAll()
+
+                commentsSnap.documents.chunked(BATCH_UPDATE_LIMIT).map { chunk ->
+                    async {
+                        val batch = firestore.batch()
+                        chunk.forEach { batch.delete(it.reference) }
+                        batch.commit().await()
+                    }
+                }.awaitAll()
             }
         }
+
+        awaitAll(likesJob, commentsJob)
     }
 
     private suspend fun recordShortSignal(

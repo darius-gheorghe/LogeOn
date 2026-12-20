@@ -217,8 +217,12 @@ object ProfileScreen :
             }
         }
         state.activeShort?.let { activeShort ->
-            val shortsList = remember(state.userShorts) {
-                state.userShorts.map { it.shortVideo }
+            val shortsList = remember(state.userShorts, state.isDeletingShort) {
+                if (state.isDeletingShort) {
+                    listOf(activeShort)
+                } else {
+                    state.userShorts.map { it.shortVideo }
+                }
             }
             LogeOnFullScreenShortPlayerDialog(
                 shorts = shortsList,

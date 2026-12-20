@@ -42,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -136,13 +137,23 @@ fun LogeOnFullScreenShortPlayerDialog(
     val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    var lastKnownIndex by remember(initialShort.shortId) {
+        mutableIntStateOf(
+            shorts.indexOfFirst { it.shortId == initialShort.shortId }.coerceAtLeast(0)
+        )
+    }
+
     val effectiveShorts = remember(shorts, initialShort) {
-        if (shorts.any { it.shortId == initialShort.shortId }) {
+        val currentIndex = shorts.indexOfFirst { it.shortId == initialShort.shortId }
+        if (currentIndex >= 0) {
+            lastKnownIndex = currentIndex
             shorts
         } else {
-            listOf(initialShort) + shorts
+            val insertIndex = lastKnownIndex.coerceIn(0, shorts.size)
+            shorts.toMutableList().apply { add(insertIndex, initialShort) }
         }
     }
+
     val initialIndex = remember(initialShort.shortId) {
         effectiveShorts.indexOfFirst { it.shortId == initialShort.shortId }.coerceAtLeast(0)
     }
@@ -151,6 +162,7 @@ fun LogeOnFullScreenShortPlayerDialog(
         initialPage = initialIndex,
         pageCount = { effectiveShorts.size }
     )
+
     var isMuted by rememberSaveable { mutableStateOf(false) }
     var isUserPaused by remember { mutableStateOf(false) }
     var isLifecycleResumed by remember { mutableStateOf(true) }
@@ -286,6 +298,7 @@ fun LogeOnFullScreenShortPlayerDialog(
         ) {
             VerticalPager(
                 state = pagerState,
+                userScrollEnabled = dismissEnabled,
                 beyondViewportPageCount = 1,
                 key = { index -> effectiveShorts.getOrNull(index)?.shortId ?: index },
                 modifier = Modifier.fillMaxSize()
