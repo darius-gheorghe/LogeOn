@@ -285,6 +285,7 @@ class VideoRepository @OptIn(UnstableApi::class)
             deleteShortSubcollections(shortRef)
             shortRef.delete().await()
             deleteShortStorageFile(uid = uid, shortId = shortId)
+
             feedCache.clear()
             commentsFlowCache.keys.removeAll { it.startsWith("$shortId$LIKE_CACHE_KEY_SEPARATOR") }
             likedShortsCache.keys.removeAll { it.endsWith("$LIKE_CACHE_KEY_SEPARATOR$shortId") }
