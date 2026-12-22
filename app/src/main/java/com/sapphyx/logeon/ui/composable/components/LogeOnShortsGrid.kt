@@ -38,7 +38,7 @@ import coil.request.ImageRequest
 import coil.request.videoFrameMillis
 import com.sapphyx.logeon.R
 import com.sapphyx.logeon.data.model.ShortVideo
-import com.sapphyx.logeon.viewModelImpl.profile.ProfileShortItem
+import com.sapphyx.logeon.ui.model.ProfileShortItem
 
 private const val SHORT_THUMB_CACHE_PREFIX = "short_thumb_"
 

@@ -53,7 +53,8 @@ class PulseScreenViewModel @Inject constructor(
                     isRefreshing = false,
                     loadError = null,
                     shorts = visibleShorts,
-                    likedShortIds = result.likedShortIds
+                    likedShortIds = result.likedShortIds,
+                    repostedShortIds = result.repostedShortIds
                 )
             }
 
@@ -113,6 +114,27 @@ class PulseScreenViewModel @Inject constructor(
                 }
                 previousState.copy(
                     likedShortIds = updatedLiked,
+                    shorts = updatedShorts
+                )
+            }
+
+            is PulseScreenResult.RepostUpdated -> {
+                val updatedReposted = if (result.isReposted) {
+                    previousState.repostedShortIds + result.shortId
+                } else {
+                    previousState.repostedShortIds - result.shortId
+                }
+                val updatedShorts = previousState.shorts.map { item ->
+                    if (item.shortId == result.shortId) {
+                        item.copy(
+                            repostCount = (item.repostCount + result.deltaCount).coerceAtLeast(0L)
+                        )
+                    } else {
+                        item
+                    }
+                }
+                previousState.copy(
+                    repostedShortIds = updatedReposted,
                     shorts = updatedShorts
                 )
             }
@@ -423,6 +445,7 @@ class PulseScreenViewModel @Inject constructor(
                     previousState.copy(
                         currentUid = result.uid,
                         likedShortIds = emptySet(),
+                        repostedShortIds = emptySet(),
                         followingUserIds = emptySet(),
                         followerUserIds = emptySet(),
                         hiddenShortIds = emptySet()
@@ -481,6 +504,7 @@ data class PulseScreenState(
     val loadError: String? = null,
     val shorts: List<ShortVideo> = emptyList(),
     val likedShortIds: Set<String> = emptySet(),
+    val repostedShortIds: Set<String> = emptySet(),
     val hiddenShortIds: Set<String> = emptySet(),
     val isMuted: Boolean = false,
     val cacheDataSourceFactory: CacheDataSource.Factory? = null,
@@ -513,6 +537,9 @@ sealed interface PulseScreenAction {
     data object ToggleMuteClick : PulseScreenAction
     data class HideShortClick(val shortId: String) : PulseScreenAction
     data class ToggleLikeClick(val shortVideo: ShortVideo, val currentlyLiked: Boolean) :
+        PulseScreenAction
+
+    data class ToggleRepostClick(val shortVideo: ShortVideo, val currentlyReposted: Boolean) :
         PulseScreenAction
 
     data class OpenCommentsClick(val shortVideo: ShortVideo) : PulseScreenAction
@@ -581,7 +608,8 @@ sealed interface PulseScreenResult {
     data object FeedRefreshing : PulseScreenResult
     data class FeedLoaded(
         val shorts: List<ShortVideo>,
-        val likedShortIds: Set<String>
+        val likedShortIds: Set<String>,
+        val repostedShortIds: Set<String>
     ) : PulseScreenResult
 
     data class FeedError(val message: String) : PulseScreenResult
@@ -592,6 +620,12 @@ sealed interface PulseScreenResult {
     data class LikeUpdated(
         val shortId: String,
         val isLiked: Boolean,
+        val deltaCount: Long
+    ) : PulseScreenResult
+
+    data class RepostUpdated(
+        val shortId: String,
+        val isReposted: Boolean,
         val deltaCount: Long
     ) : PulseScreenResult
 

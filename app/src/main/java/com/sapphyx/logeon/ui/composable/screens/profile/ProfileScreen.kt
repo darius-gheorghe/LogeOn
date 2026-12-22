@@ -94,6 +94,7 @@ import com.sapphyx.logeon.ui.composable.baseScreen.BaseScreen
 import com.sapphyx.logeon.ui.composable.components.LogeOnFullScreenShortPlayerDialog
 import com.sapphyx.logeon.ui.composable.components.LogeOnProfileDetailsSection
 import com.sapphyx.logeon.ui.composable.components.LogeOnUserAvatar
+import com.sapphyx.logeon.ui.composable.components.ProfileMediaTab
 import com.sapphyx.logeon.ui.util.toErrorMessage
 import com.sapphyx.logeon.util.CountryProvider
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenAction
@@ -101,6 +102,8 @@ import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenEffect
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenState
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenViewModel
 import kotlinx.coroutines.flow.SharedFlow
+
+private const val TOP_BAR_COLOR_LABEL = "profileTopBarColor"
 
 object ProfileScreen :
     BaseScreen<ProfileScreenState, ProfileScreenAction, ProfileScreenEffect, ProfileScreenViewModel>() {
@@ -156,7 +159,7 @@ object ProfileScreen :
             } else {
                 Color.Transparent
             },
-            label = "profileTopBarColor"
+            label = TOP_BAR_COLOR_LABEL
         )
 
         Scaffold(
@@ -290,6 +293,14 @@ object ProfileScreen :
                             isShortsLoading = state.isShortsLoading,
                             shortsLoadError = state.shortsLoadError,
                             emptyShortsText = stringResource(R.string.profile_shorts_empty),
+                            selectedMediaTab = state.selectedMediaTab,
+                            onSelectMediaTab = { tab ->
+                                processUiAction(ProfileScreenAction.SelectMediaTab(tab))
+                            },
+                            repostedShorts = state.repostedShorts,
+                            isRepostsLoading = state.isRepostsLoading,
+                            repostsLoadError = state.repostsLoadError,
+                            emptyRepostsText = stringResource(R.string.profile_reposts_empty),
                             scrollState = scrollState,
                             topBarPadding = topPadding,
                             topBarBottomPx = topBarBottomPx,
@@ -362,24 +373,40 @@ object ProfileScreen :
             }
         }
         state.activeShort?.let { activeShort ->
-            val shortsList = remember(state.userShorts, state.isDeletingShort) {
+            val shortsList = remember(
+                state.selectedMediaTab,
+                state.userShorts,
+                state.repostedShorts,
+                state.isDeletingShort
+            ) {
                 if (state.isDeletingShort) {
                     listOf(activeShort)
                 } else {
-                    state.userShorts.map { it.shortVideo }
+                    val sourceItems = when (state.selectedMediaTab) {
+                        ProfileMediaTab.SHORTS -> state.userShorts
+                        ProfileMediaTab.REPOSTS -> state.repostedShorts
+                    }
+                    sourceItems.map { it.shortVideo }.ifEmpty { listOf(activeShort) }
                 }
             }
+            val isOwnShort = activeShort.authorUid == state.currentUid
             LogeOnFullScreenShortPlayerDialog(
                 shorts = shortsList,
                 initialShort = activeShort,
                 cacheDataSourceFactory = state.cacheDataSourceFactory,
                 dismissEnabled = !state.isDeletingShort,
                 likedShortIds = state.likedShortIds,
+                repostedShortIds = state.repostedShortIds,
                 onActiveShortChanged = { nextShort ->
                     processUiAction(ProfileScreenAction.ShortClicked(nextShort))
                 },
                 onLikeClick = { short, currentlyLiked ->
                     processUiAction(ProfileScreenAction.ToggleLikeClick(short, currentlyLiked))
+                },
+                onRepostClick = { short, currentlyReposted ->
+                    processUiAction(
+                        ProfileScreenAction.ToggleRepostClick(short, currentlyReposted)
+                    )
                 },
                 onCommentClick = { short ->
                     processUiAction(ProfileScreenAction.OpenCommentsClick(short))
@@ -484,28 +511,32 @@ object ProfileScreen :
                 onShortViewed = { short, watchedMs ->
                     processUiAction(ProfileScreenAction.ShortViewed(short, watchedMs))
                 },
-                trailingTopAction = {
-                    IconButton(
-                        onClick = { showDeleteConfirm = true },
-                        enabled = !state.isDeletingShort
-                    ) {
-                        if (state.isDeletingShort) {
-                            CircularProgressIndicator(
-                                color = Color.White,
-                                modifier = Modifier.size(22.dp),
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Outlined.DeleteOutline,
-                                contentDescription = stringResource(R.string.profile_delete_short_cd),
-                                tint = Color.White
-                            )
+                trailingTopAction = if (isOwnShort) {
+                    {
+                        IconButton(
+                            onClick = { showDeleteConfirm = true },
+                            enabled = !state.isDeletingShort
+                        ) {
+                            if (state.isDeletingShort) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    modifier = Modifier.size(22.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = stringResource(R.string.profile_delete_short_cd),
+                                    tint = Color.White
+                                )
+                            }
                         }
                     }
+                } else {
+                    null
                 }
             )
-            if (showDeleteConfirm) {
+            if (showDeleteConfirm && isOwnShort) {
                 AlertDialog(
                     onDismissRequest = { showDeleteConfirm = false },
                     title = { Text(stringResource(R.string.profile_delete_short_dialog_title)) },

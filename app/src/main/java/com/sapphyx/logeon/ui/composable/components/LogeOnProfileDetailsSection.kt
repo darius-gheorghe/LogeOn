@@ -23,11 +23,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Cake
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
@@ -54,10 +57,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sapphyx.logeon.R
 import com.sapphyx.logeon.data.model.ShortVideo
-import com.sapphyx.logeon.viewModelImpl.profile.ProfileShortItem
+import com.sapphyx.logeon.ui.model.ProfileShortItem
 
 private const val COLLAPSED_BIO_LINES = 3
 private const val MAX_EXPANDED_BIO_LINES = 8
+
+enum class ProfileMediaTab {
+    SHORTS,
+    REPOSTS
+}
 
 @Composable
 fun LogeOnProfileDetailsSection(
@@ -75,6 +83,12 @@ fun LogeOnProfileDetailsSection(
     emptyShortsText: String,
     onShortClick: (ShortVideo) -> Unit,
     modifier: Modifier = Modifier,
+    repostedShorts: List<ProfileShortItem> = emptyList(),
+    isRepostsLoading: Boolean = false,
+    repostsLoadError: String? = null,
+    emptyRepostsText: String = "",
+    selectedMediaTab: ProfileMediaTab = ProfileMediaTab.SHORTS,
+    onSelectMediaTab: (ProfileMediaTab) -> Unit = {},
     scrollState: ScrollState = rememberScrollState(),
     topBarPadding: Dp = 0.dp,
     topBarBottomPx: Float = 0f,
@@ -230,7 +244,6 @@ fun LogeOnProfileDetailsSection(
                 )
             }
         }
-
         // Body Content
         Column(
             modifier = Modifier
@@ -243,7 +256,7 @@ fun LogeOnProfileDetailsSection(
                 actionContent()
                 Spacer(modifier = Modifier.height(16.dp))
             }
-// 5. Left-Aligned Metadata & Elevated Bio Card
+            // 5. Left-Aligned Metadata & Elevated Bio Card
             var isBioExpanded by rememberSaveable(bio) { mutableStateOf(false) }
             var isBioOverflowing by remember(bio) { mutableStateOf(false) }
             val canExpandBio = !bio.isNullOrBlank() && (isBioOverflowing || isBioExpanded)
@@ -251,7 +264,7 @@ fun LogeOnProfileDetailsSection(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-// Fixed 20.dp Age row (prevents layout jump while Firestore loads)
+                // Fixed 20.dp Age row (prevents layout jump while Firestore loads)
                 Row(
                     modifier = Modifier.height(20.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -271,7 +284,7 @@ fun LogeOnProfileDetailsSection(
                         )
                     }
                 }
-// Fixed 20.dp Country row (prevents layout jump while Firestore loads)
+                // Fixed 20.dp Country row (prevents layout jump while Firestore loads)
                 Row(
                     modifier = Modifier.height(20.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -291,7 +304,7 @@ fun LogeOnProfileDetailsSection(
                         )
                     }
                 }
-// Slightly elevated Bio card (only rendered when bio is present)
+                // Slightly elevated Bio card (only rendered when bio is present)
                 if (!bio.isNullOrBlank()) {
                     val cardSurfaceColor = MaterialTheme.colorScheme.surfaceContainerLow
                     Surface(
@@ -359,27 +372,91 @@ fun LogeOnProfileDetailsSection(
             }
             Spacer(modifier = Modifier.height(16.dp))
             HorizontalDivider()
-            Spacer(modifier = Modifier.height(16.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Spacer(modifier = Modifier.height(8.dp))
+            // 6. Shorts / Reposts Tab Switcher
+            PrimaryTabRow(
+                selectedTabIndex = selectedMediaTab.ordinal,
+                containerColor = Color.Transparent,
+                divider = {}
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.VideoLibrary,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
+                Tab(
+                    selected = selectedMediaTab == ProfileMediaTab.SHORTS,
+                    onClick = { onSelectMediaTab(ProfileMediaTab.SHORTS) },
+                    text = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.VideoLibrary,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.profile_shorts_tab_title,
+                                    userShorts.size
+                                ),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = if (selectedMediaTab == ProfileMediaTab.SHORTS) {
+                                    FontWeight.SemiBold
+                                } else {
+                                    FontWeight.Normal
+                                }
+                            )
+                        }
+                    }
                 )
-                Text(
-                    text = stringResource(R.string.profile_shorts_section_title, userShorts.size),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
+                Tab(
+                    selected = selectedMediaTab == ProfileMediaTab.REPOSTS,
+                    onClick = { onSelectMediaTab(ProfileMediaTab.REPOSTS) },
+                    text = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Repeat,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.profile_reposts_tab_title,
+                                    repostedShorts.size
+                                ),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = if (selectedMediaTab == ProfileMediaTab.REPOSTS) {
+                                    FontWeight.SemiBold
+                                } else {
+                                    FontWeight.Normal
+                                }
+                            )
+                        }
+                    }
                 )
             }
             Spacer(modifier = Modifier.height(12.dp))
+            val activeItems = when (selectedMediaTab) {
+                ProfileMediaTab.SHORTS -> userShorts
+                ProfileMediaTab.REPOSTS -> repostedShorts
+            }
+            val activeLoading = when (selectedMediaTab) {
+                ProfileMediaTab.SHORTS -> isShortsLoading
+                ProfileMediaTab.REPOSTS -> isRepostsLoading
+            }
+            val activeError = when (selectedMediaTab) {
+                ProfileMediaTab.SHORTS -> shortsLoadError
+                ProfileMediaTab.REPOSTS -> repostsLoadError
+            }
+            val activeEmptyText = when (selectedMediaTab) {
+                ProfileMediaTab.SHORTS -> emptyShortsText
+                ProfileMediaTab.REPOSTS -> emptyRepostsText.ifBlank {
+                    stringResource(R.string.profile_reposts_empty)
+                }
+            }
             when {
-                isShortsLoading && userShorts.isEmpty() -> {
+                activeLoading && activeItems.isEmpty() -> {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -390,9 +467,9 @@ fun LogeOnProfileDetailsSection(
                     }
                 }
 
-                shortsLoadError != null && userShorts.isEmpty() -> {
+                activeError != null && activeItems.isEmpty() -> {
                     Text(
-                        text = shortsLoadError,
+                        text = activeError,
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyMedium,
                         textAlign = TextAlign.Center,
@@ -402,9 +479,9 @@ fun LogeOnProfileDetailsSection(
                     )
                 }
 
-                userShorts.isEmpty() -> {
+                activeItems.isEmpty() -> {
                     Text(
-                        text = emptyShortsText,
+                        text = activeEmptyText,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -416,7 +493,7 @@ fun LogeOnProfileDetailsSection(
 
                 else -> {
                     LogeOnShortsGrid(
-                        shortItems = userShorts,
+                        shortItems = activeItems,
                         onShortClick = onShortClick
                     )
                 }

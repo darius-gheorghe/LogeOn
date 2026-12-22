@@ -6,13 +6,16 @@ data class ShortVideo(
     val authorUsername: String = "",
     val authorDisplayName: String? = null,
     val authorPhotoUrl: String? = null,
-    val caption: String = "",
     val videoUrl: String = "",
+    val caption: String = "",
     val durationMs: Long = 0L,
-    val createdAt: Long = 0L,
+    val fileSizeBytes: Long = 0L,
     val likeCount: Long = 0L,
     val commentCount: Long = 0L,
+    val repostCount: Long = 0L,
     val viewCount: Long = 0L,
     val clubPlaceId: String? = null,
-    val tags: List<String> = emptyList()
+    //Update implementation based on tags for VideoRecommender
+    val tags: List<String> = emptyList(),
+    val createdAt: Long = 0L
 )

@@ -13,6 +13,8 @@ import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
 import com.sapphyx.logeon.navigation.LogeOnDestinations
 import com.sapphyx.logeon.navigation.NavigationManager
 import com.sapphyx.logeon.navigation.ParameterizedDestination
+import com.sapphyx.logeon.ui.composable.components.ProfileMediaTab
+import com.sapphyx.logeon.ui.model.ProfileShortItem
 import com.sapphyx.logeon.viewModel.BaseViewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -66,7 +68,8 @@ class ProfileScreenViewModel @Inject constructor(
                 isShortsLoading = false,
                 shortsLoadError = null,
                 userShorts = result.shortItems,
-                likedShortIds = result.likedShortIds,
+                likedShortIds = previousState.likedShortIds + result.likedShortIds,
+                repostedShortIds = previousState.repostedShortIds + result.repostedShortIds,
                 activeShort = previousState.activeShort?.let { current ->
                     result.shortItems.find { it.shortVideo.shortId == current.shortId }?.shortVideo
                         ?: current
@@ -76,6 +79,32 @@ class ProfileScreenViewModel @Inject constructor(
             is ProfileScreenResult.ShortsLoadError -> previousState.copy(
                 isShortsLoading = false,
                 shortsLoadError = result.message
+            )
+
+            is ProfileScreenResult.RepostsLoading -> previousState.copy(
+                isRepostsLoading = true,
+                repostsLoadError = null
+            )
+
+            is ProfileScreenResult.RepostsLoaded -> previousState.copy(
+                isRepostsLoading = false,
+                repostsLoadError = null,
+                repostedShorts = result.repostItems,
+                likedShortIds = previousState.likedShortIds + result.likedShortIds,
+                repostedShortIds = result.repostedShortIds,
+                activeShort = previousState.activeShort?.let { current ->
+                    result.repostItems.find { it.shortVideo.shortId == current.shortId }?.shortVideo
+                        ?: current
+                }
+            )
+
+            is ProfileScreenResult.RepostsLoadError -> previousState.copy(
+                isRepostsLoading = false,
+                repostsLoadError = result.message
+            )
+
+            is ProfileScreenResult.MediaTabSelected -> previousState.copy(
+                selectedMediaTab = result.tab
             )
 
             is ProfileScreenResult.OpenShortPlayer -> previousState.copy(
@@ -152,7 +181,7 @@ class ProfileScreenViewModel @Inject constructor(
                 } else {
                     previousState.likedShortIds - result.shortId
                 }
-                val updatedItems = previousState.userShorts.map { item ->
+                val updateItemLike: (ProfileShortItem) -> ProfileShortItem = { item ->
                     if (item.shortVideo.shortId == result.shortId) {
                         item.copy(
                             shortVideo = item.shortVideo.copy(
@@ -175,7 +204,43 @@ class ProfileScreenViewModel @Inject constructor(
                 }
                 previousState.copy(
                     likedShortIds = updatedLiked,
-                    userShorts = updatedItems,
+                    userShorts = previousState.userShorts.map(updateItemLike),
+                    repostedShorts = previousState.repostedShorts.map(updateItemLike),
+                    activeShort = updatedActive
+                )
+            }
+
+            is ProfileScreenResult.RepostUpdated -> {
+                val updatedReposted = if (result.isReposted) {
+                    previousState.repostedShortIds + result.shortId
+                } else {
+                    previousState.repostedShortIds - result.shortId
+                }
+                val updateItemRepost: (ProfileShortItem) -> ProfileShortItem = { item ->
+                    if (item.shortVideo.shortId == result.shortId) {
+                        item.copy(
+                            shortVideo = item.shortVideo.copy(
+                                repostCount = (item.shortVideo.repostCount + result.deltaCount)
+                                    .coerceAtLeast(0L)
+                            )
+                        )
+                    } else {
+                        item
+                    }
+                }
+                val updatedActive = previousState.activeShort?.let { active ->
+                    if (active.shortId == result.shortId) {
+                        active.copy(
+                            repostCount = (active.repostCount + result.deltaCount).coerceAtLeast(0L)
+                        )
+                    } else {
+                        active
+                    }
+                }
+                previousState.copy(
+                    repostedShortIds = updatedReposted,
+                    userShorts = previousState.userShorts.map(updateItemRepost),
+                    repostedShorts = previousState.repostedShorts.map(updateItemRepost),
                     activeShort = updatedActive
                 )
             }
@@ -238,16 +303,12 @@ class ProfileScreenViewModel @Inject constructor(
                 }
                 val liveCount = mergedComments.size.toLong()
                 val targetCount = maxOf(previousState.commentsSheetBaseCount, liveCount)
-                val updatedItems = if (activeId != null) {
-                    previousState.userShorts.map { item ->
-                        if (item.shortVideo.shortId == activeId) {
-                            item.copy(shortVideo = item.shortVideo.copy(commentCount = targetCount))
-                        } else {
-                            item
-                        }
+                val updateCommentCount: (ProfileShortItem) -> ProfileShortItem = { item ->
+                    if (activeId != null && item.shortVideo.shortId == activeId) {
+                        item.copy(shortVideo = item.shortVideo.copy(commentCount = targetCount))
+                    } else {
+                        item
                     }
-                } else {
-                    previousState.userShorts
                 }
                 val updatedActive = previousState.activeShort?.copy(commentCount = targetCount)
                 val hasMore = if (previousState.comments.isEmpty()) {
@@ -260,7 +321,8 @@ class ProfileScreenViewModel @Inject constructor(
                     likedCommentIds = previousState.likedCommentIds + result.likedCommentIds,
                     isCommentsLoading = false,
                     hasMoreComments = hasMore,
-                    userShorts = updatedItems,
+                    userShorts = previousState.userShorts.map(updateCommentCount),
+                    repostedShorts = previousState.repostedShorts.map(updateCommentCount),
                     activeShort = updatedActive
                 )
             }
@@ -292,7 +354,7 @@ class ProfileScreenViewModel @Inject constructor(
                 val newBase = previousState.commentsSheetBaseCount + 1L
                 val liveCount = previousState.comments.size.toLong()
                 val targetCount = maxOf(newBase, liveCount)
-                val updatedItems = previousState.userShorts.map { item ->
+                val updateCommentCount: (ProfileShortItem) -> ProfileShortItem = { item ->
                     if (item.shortVideo.shortId == result.shortId) {
                         item.copy(shortVideo = item.shortVideo.copy(commentCount = targetCount))
                     } else {
@@ -327,7 +389,8 @@ class ProfileScreenViewModel @Inject constructor(
                     commentsSheetBaseCount = newBase,
                     repliesByParentId = updatedRepliesMap,
                     expandedReplyParentIds = updatedExpandedParents,
-                    userShorts = updatedItems,
+                    userShorts = previousState.userShorts.map(updateCommentCount),
+                    repostedShorts = previousState.repostedShorts.map(updateCommentCount),
                     activeShort = updatedActive
                 )
             }
@@ -440,7 +503,7 @@ class ProfileScreenViewModel @Inject constructor(
                     previousState.repliesByParentId + (parentId to remainingReplies)
                 }
                 val targetCount = maxOf(newBase, updatedTopComments.size.toLong())
-                val updatedItems = previousState.userShorts.map { item ->
+                val updateCommentCount: (ProfileShortItem) -> ProfileShortItem = { item ->
                     if (item.shortVideo.shortId == result.shortId) {
                         item.copy(shortVideo = item.shortVideo.copy(commentCount = targetCount))
                     } else {
@@ -460,7 +523,8 @@ class ProfileScreenViewModel @Inject constructor(
                     comments = updatedTopComments,
                     repliesByParentId = updatedRepliesMap,
                     likedCommentIds = previousState.likedCommentIds - deletedComment.commentId,
-                    userShorts = updatedItems,
+                    userShorts = previousState.userShorts.map(updateCommentCount),
+                    repostedShorts = previousState.repostedShorts.map(updateCommentCount),
                     activeShort = updatedActive
                 )
             }
@@ -597,8 +661,8 @@ class ProfileScreenViewModel @Inject constructor(
                 previousState
             }
 
-            is ProfileScreenResult.ShortViewRecorded -> previousState.copy(
-                userShorts = previousState.userShorts.map { item ->
+            is ProfileScreenResult.ShortViewRecorded -> {
+                val incrementViews: (ProfileShortItem) -> ProfileShortItem = { item ->
                     if (item.shortVideo.shortId == result.shortId) {
                         item.copy(
                             shortVideo = item.shortVideo.copy(
@@ -608,15 +672,19 @@ class ProfileScreenViewModel @Inject constructor(
                     } else {
                         item
                     }
-                },
-                activeShort = previousState.activeShort?.let { active ->
-                    if (active.shortId == result.shortId) {
-                        active.copy(viewCount = active.viewCount + 1L)
-                    } else {
-                        active
-                    }
                 }
-            )
+                previousState.copy(
+                    userShorts = previousState.userShorts.map(incrementViews),
+                    repostedShorts = previousState.repostedShorts.map(incrementViews),
+                    activeShort = previousState.activeShort?.let { active ->
+                        if (active.shortId == result.shortId) {
+                            active.copy(viewCount = active.viewCount + 1L)
+                        } else {
+                            active
+                        }
+                    }
+                )
+            }
 
             is ProfileScreenResult.NavigateToFollowingList -> {
                 navigationManager.navigate(
@@ -677,11 +745,6 @@ class ProfileScreenViewModel @Inject constructor(
     }
 }
 
-data class ProfileShortItem(
-    val shortVideo: ShortVideo,
-    val formattedDuration: String
-)
-
 @UnstableApi
 data class ProfileScreenState(
     val isLoading: Boolean = true,
@@ -692,6 +755,11 @@ data class ProfileScreenState(
     val likedShortIds: Set<String> = emptySet(),
     val isShortsLoading: Boolean = true,
     val shortsLoadError: String? = null,
+    val repostedShorts: List<ProfileShortItem> = emptyList(),
+    val repostedShortIds: Set<String> = emptySet(),
+    val isRepostsLoading: Boolean = true,
+    val repostsLoadError: String? = null,
+    val selectedMediaTab: ProfileMediaTab = ProfileMediaTab.SHORTS,
     val activeShort: ShortVideo? = null,
     val isDeletingShort: Boolean = false,
     val isCommentsSheetOpen: Boolean = false,
@@ -750,10 +818,14 @@ sealed interface ProfileScreenAction {
     ) : ProfileScreenAction
 
     data object SettingsClick : ProfileScreenAction
+    data class SelectMediaTab(val tab: ProfileMediaTab) : ProfileScreenAction
     data class ShortClicked(val shortVideo: ShortVideo) : ProfileScreenAction
     data object CloseShortPlayerClick : ProfileScreenAction
     data class DeleteShortClick(val shortId: String) : ProfileScreenAction
     data class ToggleLikeClick(val shortVideo: ShortVideo, val currentlyLiked: Boolean) :
+        ProfileScreenAction
+
+    data class ToggleRepostClick(val shortVideo: ShortVideo, val currentlyReposted: Boolean) :
         ProfileScreenAction
 
     data class OpenCommentsClick(val shortVideo: ShortVideo) : ProfileScreenAction
@@ -799,7 +871,6 @@ sealed interface ProfileScreenAction {
     data class ShortViewed(val shortVideo: ShortVideo, val watchedMs: Long) : ProfileScreenAction
     data object FollowingClick : ProfileScreenAction
     data object FollowersClick : ProfileScreenAction
-
     data class TogglePinCommentClick(
         val shortVideo: ShortVideo,
         val comment: ShortComment,
@@ -825,10 +896,20 @@ sealed interface ProfileScreenResult {
     data object ShortsLoading : ProfileScreenResult
     data class ShortsLoaded(
         val shortItems: List<ProfileShortItem>,
-        val likedShortIds: Set<String> = emptySet()
+        val likedShortIds: Set<String> = emptySet(),
+        val repostedShortIds: Set<String> = emptySet()
     ) : ProfileScreenResult
 
     data class ShortsLoadError(val message: String) : ProfileScreenResult
+    data object RepostsLoading : ProfileScreenResult
+    data class RepostsLoaded(
+        val repostItems: List<ProfileShortItem>,
+        val likedShortIds: Set<String> = emptySet(),
+        val repostedShortIds: Set<String> = emptySet()
+    ) : ProfileScreenResult
+
+    data class RepostsLoadError(val message: String) : ProfileScreenResult
+    data class MediaTabSelected(val tab: ProfileMediaTab) : ProfileScreenResult
     data class OpenShortPlayer(val shortVideo: ShortVideo) : ProfileScreenResult
     data object CloseShortPlayer : ProfileScreenResult
     data object DeletingShort : ProfileScreenResult
@@ -837,6 +918,12 @@ sealed interface ProfileScreenResult {
     data class LikeUpdated(
         val shortId: String,
         val isLiked: Boolean,
+        val deltaCount: Long
+    ) : ProfileScreenResult
+
+    data class RepostUpdated(
+        val shortId: String,
+        val isReposted: Boolean,
         val deltaCount: Long
     ) : ProfileScreenResult
 
@@ -926,7 +1013,6 @@ sealed interface ProfileScreenResult {
     data class ShortViewRecorded(val shortId: String) : ProfileScreenResult
     data class NavigateToFollowerList(val uid: String) : ProfileScreenResult
     data class NavigateToFollowingList(val uid: String) : ProfileScreenResult
-
     data class CommentPinUpdated(
         val commentId: String,
         val isPinned: Boolean

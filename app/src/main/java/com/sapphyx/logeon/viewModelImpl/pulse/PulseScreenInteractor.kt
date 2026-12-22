@@ -12,6 +12,8 @@ import com.sapphyx.logeon.data.repository.UserRepository
 import com.sapphyx.logeon.data.repository.VideoRepository
 import com.sapphyx.logeon.viewModel.BaseInteractor
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,6 +47,7 @@ class PulseScreenInteractor @Inject constructor(
     private val precachedUrls = Collections.synchronizedSet(mutableSetOf<String>())
     private val inFlightFollowUids = Collections.synchronizedSet(mutableSetOf<String>())
     private val inFlightLikeShortIds = Collections.synchronizedSet(mutableSetOf<String>())
+    private val inFlightRepostShortIds = Collections.synchronizedSet(mutableSetOf<String>())
     private val inFlightCommentLikeIds = Collections.synchronizedSet(mutableSetOf<String>())
 
     @Volatile
@@ -55,6 +58,7 @@ class PulseScreenInteractor @Inject constructor(
             val prev = lastObservedUid
             if (prev != null && prev != uid) {
                 userRepository.clearUserCaches()
+                videoRepository.clearSessionCaches()
                 precachedUrls.clear()
             }
             lastObservedUid = uid
@@ -101,6 +105,9 @@ class PulseScreenInteractor @Inject constructor(
 
             is PulseScreenAction.ToggleLikeClick ->
                 toggleLike(action.shortVideo, action.currentlyLiked)
+
+            is PulseScreenAction.ToggleRepostClick ->
+                toggleRepost(action.shortVideo, action.currentlyReposted)
 
             is PulseScreenAction.OpenCommentsClick -> {
                 val defaultSort = CommentSortOption.MOST_POPULAR
@@ -225,18 +232,25 @@ class PulseScreenInteractor @Inject constructor(
                         )
                     }
 
-                    val likedIds = if (uid.isNotBlank() && shorts.isNotEmpty()) {
-                        videoRepository.getLikedShortIds(
-                            uid = uid,
-                            shortIds = shorts.map { it.shortId }
-                        )
+                    val (likedIds, repostedIds) = if (uid.isNotBlank() && shorts.isNotEmpty()) {
+                        val ids = shorts.map { it.shortId }
+                        coroutineScope {
+                            val likedDeferred = async {
+                                videoRepository.getLikedShortIds(uid = uid, shortIds = ids)
+                            }
+                            val repostedDeferred = async {
+                                videoRepository.getRepostedShortIds(uid = uid, shortIds = ids)
+                            }
+                            likedDeferred.await() to repostedDeferred.await()
+                        }
                     } else {
-                        emptySet()
+                        emptySet<String>() to emptySet()
                     }
                     emit(
                         PulseScreenResult.FeedLoaded(
                             shorts = shorts,
-                            likedShortIds = likedIds
+                            likedShortIds = likedIds,
+                            repostedShortIds = repostedIds
                         )
                     )
                 }.catch { throwable ->
@@ -264,7 +278,6 @@ class PulseScreenInteractor @Inject constructor(
                                     photoUrl = comment.authorPhotoUrl
                                 )
                             }
-
                             val likedIds = if (uid.isNotBlank() && comments.isNotEmpty()) {
                                 videoRepository.getLikedCommentIds(
                                     uid = uid,
@@ -306,7 +319,6 @@ class PulseScreenInteractor @Inject constructor(
                     photoUrl = comment.authorPhotoUrl
                 )
             }
-
             val uid = authRepository.currentUser?.uid.orEmpty()
             val likedIds = if (uid.isNotBlank() && nextPage.isNotEmpty()) {
                 videoRepository.getLikedCommentIds(
@@ -369,6 +381,41 @@ class PulseScreenInteractor @Inject constructor(
             )
         } finally {
             inFlightLikeShortIds.remove(shortVideo.shortId)
+        }
+    }
+
+    private fun toggleRepost(
+        shortVideo: ShortVideo,
+        currentlyReposted: Boolean
+    ): Flow<PulseScreenResult> = flow {
+        val uid = authRepository.currentUser?.uid ?: return@flow
+        if (!inFlightRepostShortIds.add(shortVideo.shortId)) return@flow
+        val optimisticReposted = !currentlyReposted
+        emit(
+            PulseScreenResult.RepostUpdated(
+                shortId = shortVideo.shortId,
+                isReposted = optimisticReposted,
+                deltaCount = if (optimisticReposted) DELTA_COUNT_ADD else DELTA_COUNT_SUBTRACT
+            )
+        )
+        try {
+            videoRepository.toggleShortRepost(
+                uid = uid,
+                short = shortVideo,
+                currentlyReposted = currentlyReposted
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emit(
+                PulseScreenResult.RepostUpdated(
+                    shortId = shortVideo.shortId,
+                    isReposted = currentlyReposted,
+                    deltaCount = if (currentlyReposted) DELTA_COUNT_ADD else DELTA_COUNT_SUBTRACT
+                )
+            )
+        } finally {
+            inFlightRepostShortIds.remove(shortVideo.shortId)
         }
     }
 
@@ -485,7 +532,6 @@ class PulseScreenInteractor @Inject constructor(
                     photoUrl = comment.authorPhotoUrl
                 )
             }
-
             val uid = authRepository.currentUser?.uid.orEmpty()
             val likedReplyIds = if (uid.isNotBlank() && replies.isNotEmpty()) {
                 videoRepository.getLikedCommentIds(

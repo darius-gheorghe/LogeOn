@@ -57,6 +57,7 @@ import com.sapphyx.logeon.ui.composable.baseScreen.BaseScreen
 import com.sapphyx.logeon.ui.composable.components.LogeOnFullScreenShortPlayerDialog
 import com.sapphyx.logeon.ui.composable.components.LogeOnProfileDetailsSection
 import com.sapphyx.logeon.ui.composable.components.LogeOnUserAvatar
+import com.sapphyx.logeon.ui.composable.components.ProfileMediaTab
 import com.sapphyx.logeon.viewModelImpl.userProfile.UserProfileScreenAction
 import com.sapphyx.logeon.viewModelImpl.userProfile.UserProfileScreenEffect
 import com.sapphyx.logeon.viewModelImpl.userProfile.UserProfileScreenState
@@ -216,6 +217,14 @@ object UserProfileScreen :
                             isShortsLoading = state.isShortsLoading,
                             shortsLoadError = state.shortsLoadError,
                             emptyShortsText = stringResource(R.string.user_profile_shorts_empty),
+                            selectedMediaTab = state.selectedMediaTab,
+                            onSelectMediaTab = { tab ->
+                                processUiAction(UserProfileScreenAction.SelectMediaTab(tab))
+                            },
+                            repostedShorts = state.repostedShorts,
+                            isRepostsLoading = state.isRepostsLoading,
+                            repostsLoadError = state.repostsLoadError,
+                            emptyRepostsText = stringResource(R.string.user_profile_reposts_empty),
                             scrollState = scrollState,
                             topBarPadding = topPadding,
                             topBarBottomPx = topBarBottomPx,
@@ -280,19 +289,33 @@ object UserProfileScreen :
             }
         }
         state.activeShort?.let { activeShort ->
-            val shortsList = remember(state.userShorts) {
-                state.userShorts.map { it.shortVideo }
+            val shortsList = remember(
+                state.selectedMediaTab,
+                state.userShorts,
+                state.repostedShorts
+            ) {
+                val sourceItems = when (state.selectedMediaTab) {
+                    ProfileMediaTab.SHORTS -> state.userShorts
+                    ProfileMediaTab.REPOSTS -> state.repostedShorts
+                }
+                sourceItems.map { it.shortVideo }.ifEmpty { listOf(activeShort) }
             }
             LogeOnFullScreenShortPlayerDialog(
                 shorts = shortsList,
                 initialShort = activeShort,
                 cacheDataSourceFactory = state.cacheDataSourceFactory,
                 likedShortIds = state.likedShortIds,
+                repostedShortIds = state.repostedShortIds,
                 onActiveShortChanged = { nextShort ->
                     processUiAction(UserProfileScreenAction.ShortClicked(nextShort))
                 },
                 onLikeClick = { short, currentlyLiked ->
                     processUiAction(UserProfileScreenAction.ToggleLikeClick(short, currentlyLiked))
+                },
+                onRepostClick = { short, currentlyReposted ->
+                    processUiAction(
+                        UserProfileScreenAction.ToggleRepostClick(short, currentlyReposted)
+                    )
                 },
                 onCommentClick = { short ->
                     processUiAction(UserProfileScreenAction.OpenCommentsClick(short))

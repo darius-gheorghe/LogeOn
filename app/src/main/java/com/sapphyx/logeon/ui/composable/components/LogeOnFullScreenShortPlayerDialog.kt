@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -86,6 +87,7 @@ import kotlin.time.Duration.Companion.milliseconds
 private const val ACCUMULATED_TIME = 0L
 private const val DELAY_TIME = 200L
 private const val DOUBLE_TAP_HEART_DURATION_MS = 650L
+private val REPOST_ACTIVE_COLOR = Color(0xFF10B981)
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -95,9 +97,11 @@ fun LogeOnFullScreenShortPlayerDialog(
     cacheDataSourceFactory: CacheDataSource.Factory?,
     dismissEnabled: Boolean = true,
     likedShortIds: Set<String> = emptySet(),
+    repostedShortIds: Set<String> = emptySet(),
     onActiveShortChanged: (ShortVideo) -> Unit = {},
     onLikeClick: ((ShortVideo, Boolean) -> Unit)? = null,
     onCommentClick: ((ShortVideo) -> Unit)? = null,
+    onRepostClick: ((ShortVideo, Boolean) -> Unit)? = null,
     onWatchProgress: ((ShortVideo, Long) -> Unit)? = null,
     isCommentsSheetOpen: Boolean = false,
     comments: List<ShortComment> = emptyList(),
@@ -254,7 +258,6 @@ fun LogeOnFullScreenShortPlayerDialog(
             exoPlayer.play()
         }
     }
-
     val latestSettledShort by rememberUpdatedState(settledShort)
     DisposableEffect(settledShort.shortId) {
         onDispose {
@@ -306,12 +309,14 @@ fun LogeOnFullScreenShortPlayerDialog(
                 val short = effectiveShorts.getOrNull(page) ?: return@VerticalPager
                 val isCurrentPage = page == settledIndex
                 val isLiked = short.shortId in likedShortIds
+                val isReposted = short.shortId in repostedShortIds
                 FullScreenShortPage(
                     shortVideo = short,
                     isCurrentPage = isCurrentPage,
                     exoPlayer = exoPlayer,
                     isUserPaused = isUserPaused,
                     isLiked = isLiked,
+                    isReposted = isReposted,
                     isMuted = isMuted,
                     onTogglePlayPause = {
                         if (isCurrentPage) {
@@ -329,6 +334,9 @@ fun LogeOnFullScreenShortPlayerDialog(
                     },
                     onCommentClick = onCommentClick?.let { callback ->
                         { callback(short) }
+                    },
+                    onRepostClick = onRepostClick?.let { callback ->
+                        { callback(short, isReposted) }
                     },
                     onMuteClick = { isMuted = !isMuted }
                 )
@@ -405,10 +413,12 @@ private fun FullScreenShortPage(
     exoPlayer: ExoPlayer,
     isUserPaused: Boolean,
     isLiked: Boolean,
+    isReposted: Boolean,
     isMuted: Boolean,
     onTogglePlayPause: () -> Unit,
     onLikeClick: (() -> Unit)?,
     onCommentClick: (() -> Unit)?,
+    onRepostClick: (() -> Unit)?,
     onMuteClick: () -> Unit
 ) {
     var captionExpanded by remember(shortVideo.shortId) { mutableStateOf(false) }
@@ -569,6 +579,18 @@ private fun FullScreenShortPage(
                     label = formatCompactCount(shortVideo.commentCount),
                     tint = Color.White,
                     onClick = onCommentClick
+                )
+            }
+            if (onRepostClick != null) {
+                ShortPlayerActionButton(
+                    icon = Icons.Rounded.Repeat,
+                    contentDescription = stringResource(
+                        if (isReposted) R.string.pulse_unrepost_short_cd
+                        else R.string.pulse_repost_short_cd
+                    ),
+                    label = formatCompactCount(shortVideo.repostCount),
+                    tint = if (isReposted) REPOST_ACTIVE_COLOR else Color.White,
+                    onClick = onRepostClick
                 )
             }
             ShortPlayerActionButton(

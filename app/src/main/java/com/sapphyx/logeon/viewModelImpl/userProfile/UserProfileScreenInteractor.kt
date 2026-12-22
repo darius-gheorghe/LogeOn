@@ -13,8 +13,8 @@ import com.sapphyx.logeon.data.repository.UserRepository
 import com.sapphyx.logeon.data.repository.UserShortsState
 import com.sapphyx.logeon.data.repository.VideoRepository
 import com.sapphyx.logeon.navigation.ParameterizedDestination
+import com.sapphyx.logeon.ui.model.ProfileShortItem
 import com.sapphyx.logeon.viewModel.BaseInteractor
-import com.sapphyx.logeon.viewModelImpl.profile.ProfileShortItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -48,6 +48,7 @@ class UserProfileScreenInteractor @Inject constructor(
         MutableStateFlow<Pair<String, CommentSortOption>?>(null)
 
     private val inFlightLikeShortIds = Collections.synchronizedSet(mutableSetOf<String>())
+    private val inFlightRepostShortIds = Collections.synchronizedSet(mutableSetOf<String>())
     private val inFlightCommentLikeIds = Collections.synchronizedSet(mutableSetOf<String>())
     private val isFollowToggleInFlight = AtomicBoolean(false)
 
@@ -66,7 +67,8 @@ class UserProfileScreenInteractor @Inject constructor(
                 flowOf(UserProfileScreenResult.CurrentUserReady(currentUid)),
                 observeTargetFollowStatus(currentUid),
                 observeTargetFollowerStatus(currentUid),
-                observeTargetShorts(currentUid)
+                observeTargetShorts(currentUid),
+                observeTargetReposts(currentUid)
             )
         }
         return merge(
@@ -82,6 +84,9 @@ class UserProfileScreenInteractor @Inject constructor(
             is UserProfileScreenAction.BackClick ->
                 flowOf(UserProfileScreenResult.NavigateBack)
 
+            is UserProfileScreenAction.SelectMediaTab ->
+                flowOf(UserProfileScreenResult.MediaTabSelected(action.tab))
+
             is UserProfileScreenAction.ShortClicked -> {
                 commentsQueryFlow.value = null
                 flowOf(UserProfileScreenResult.ShortPlayerOpened(action.shortVideo))
@@ -94,6 +99,9 @@ class UserProfileScreenInteractor @Inject constructor(
 
             is UserProfileScreenAction.ToggleLikeClick ->
                 handleToggleLike(action.shortVideo, action.currentlyLiked)
+
+            is UserProfileScreenAction.ToggleRepostClick ->
+                handleToggleRepost(action.shortVideo, action.currentlyReposted)
 
             is UserProfileScreenAction.OpenCommentsClick -> {
                 val defaultSort = CommentSortOption.MOST_POPULAR
@@ -211,10 +219,19 @@ class UserProfileScreenInteractor @Inject constructor(
             when (state) {
                 is UserShortsState.Loading -> UserProfileScreenResult.ShortsLoading
                 is UserShortsState.Success -> {
-                    val likedIds = if (currentUid.isNotBlank() && state.shortVideos.isNotEmpty()) {
+                    val shortIds = state.shortVideos.map { it.shortId }
+                    val likedIds = if (currentUid.isNotBlank() && shortIds.isNotEmpty()) {
                         videoRepository.getLikedShortIds(
                             uid = currentUid,
-                            shortIds = state.shortVideos.map { it.shortId }
+                            shortIds = shortIds
+                        )
+                    } else {
+                        emptySet()
+                    }
+                    val repostedIds = if (currentUid.isNotBlank() && shortIds.isNotEmpty()) {
+                        videoRepository.getRepostedShortIds(
+                            uid = currentUid,
+                            shortIds = shortIds
                         )
                     } else {
                         emptySet()
@@ -226,11 +243,50 @@ class UserProfileScreenInteractor @Inject constructor(
                                 formattedDuration = videoRepository.formatDurationSeconds(short.durationMs)
                             )
                         },
-                        likedShortIds = likedIds
+                        likedShortIds = likedIds,
+                        repostedShortIds = repostedIds
                     )
                 }
 
                 is UserShortsState.Error -> UserProfileScreenResult.ShortsError(state.message)
+            }
+        }
+
+    private fun observeTargetReposts(currentUid: String): Flow<UserProfileScreenResult> =
+        videoRepository.observeUserRepostedShorts(targetUid).map { state ->
+            when (state) {
+                is UserShortsState.Loading -> UserProfileScreenResult.RepostsLoading
+                is UserShortsState.Success -> {
+                    val shortIds = state.shortVideos.map { it.shortId }
+                    val likedIds = if (currentUid.isNotBlank() && shortIds.isNotEmpty()) {
+                        videoRepository.getLikedShortIds(
+                            uid = currentUid,
+                            shortIds = shortIds
+                        )
+                    } else {
+                        emptySet()
+                    }
+                    val repostedIds = if (currentUid.isNotBlank() && shortIds.isNotEmpty()) {
+                        videoRepository.getRepostedShortIds(
+                            uid = currentUid,
+                            shortIds = shortIds
+                        )
+                    } else {
+                        emptySet()
+                    }
+                    UserProfileScreenResult.RepostsLoaded(
+                        items = state.shortVideos.map { short ->
+                            ProfileShortItem(
+                                shortVideo = short,
+                                formattedDuration = videoRepository.formatDurationSeconds(short.durationMs)
+                            )
+                        },
+                        likedShortIds = likedIds,
+                        repostedShortIds = repostedIds
+                    )
+                }
+
+                is UserShortsState.Error -> UserProfileScreenResult.RepostsError(state.message)
             }
         }
 
@@ -250,7 +306,6 @@ class UserProfileScreenInteractor @Inject constructor(
                                 photoUrl = comment.authorPhotoUrl
                             )
                         }
-
                         val uid = authRepository.currentUser?.uid
                         val likedIds = if (uid != null && comments.isNotEmpty()) {
                             videoRepository.getLikedCommentIds(
@@ -302,6 +357,38 @@ class UserProfileScreenInteractor @Inject constructor(
             )
         } finally {
             inFlightLikeShortIds.remove(shortVideo.shortId)
+        }
+    }
+
+    private fun handleToggleRepost(
+        shortVideo: ShortVideo,
+        currentlyReposted: Boolean
+    ): Flow<UserProfileScreenResult> = flow {
+        val uid = authRepository.currentUser?.uid ?: return@flow
+        if (!inFlightRepostShortIds.add(shortVideo.shortId)) return@flow
+        val targetReposted = !currentlyReposted
+        val delta = if (targetReposted) 1L else -1L
+        emit(
+            UserProfileScreenResult.RepostUpdated(
+                shortId = shortVideo.shortId,
+                isReposted = targetReposted,
+                deltaCount = delta
+            )
+        )
+        try {
+            videoRepository.toggleShortRepost(uid, shortVideo, currentlyReposted)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emit(
+                UserProfileScreenResult.RepostUpdated(
+                    shortId = shortVideo.shortId,
+                    isReposted = currentlyReposted,
+                    deltaCount = -delta
+                )
+            )
+        } finally {
+            inFlightRepostShortIds.remove(shortVideo.shortId)
         }
     }
 

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -102,6 +103,7 @@ import kotlin.time.Duration.Companion.milliseconds
 private const val ACCUMULATED_TIME = 0L
 private const val DELAY_TIME = 200L
 private const val DOUBLE_TAP_HEART_DURATION_MS = 650L
+private val REPOST_ACTIVE_COLOR = Color(0xFF10B981)
 
 object PulseScreen :
     BaseScreen<PulseScreenState, PulseScreenAction, PulseScreenEffect, PulseScreenViewModel>() {
@@ -432,7 +434,6 @@ object PulseScreen :
                 view.keepScreenOn = false
             }
         }
-        // Attach ExoPlayer to settled Short without restarting if only cache factory settles
         LaunchedEffect(activeShort?.shortId, state.cacheDataSourceFactory) {
             val short = activeShort ?: return@LaunchedEffect
             if (lastPreparedShortId == short.shortId && exoPlayer.playbackState != Player.STATE_IDLE) {
@@ -479,7 +480,6 @@ object PulseScreen :
             }
             processUiAction(PulseScreenAction.ShortViewed(short, accumulatedActiveMs))
         }
-        // Pre-cache first 512 KB of next 2 Shorts for instant rapid-swipe playback
         val nextShort = state.shorts.getOrNull(settledIndex + 1)
         val secondNextShort = state.shorts.getOrNull(settledIndex + 2)
         LaunchedEffect(nextShort?.shortId, secondNextShort?.shortId) {
@@ -499,6 +499,7 @@ object PulseScreen :
             val short = state.shorts.getOrNull(page) ?: return@VerticalPager
             val isCurrentPage = page == settledIndex
             val isLiked = short.shortId in state.likedShortIds
+            val isReposted = short.shortId in state.repostedShortIds
             val isFollowingAuthor = short.authorUid in state.followingUserIds
             val isFollowerAuthor = short.authorUid in state.followerUserIds
             val showFollowButton =
@@ -509,6 +510,7 @@ object PulseScreen :
                 exoPlayer = exoPlayer,
                 isUserPaused = isUserPaused,
                 isLiked = isLiked,
+                isReposted = isReposted,
                 isFollowingAuthor = isFollowingAuthor,
                 isFollowerAuthor = isFollowerAuthor,
                 showFollowButton = showFollowButton,
@@ -539,6 +541,9 @@ object PulseScreen :
                 onCommentClick = {
                     processUiAction(PulseScreenAction.OpenCommentsClick(short))
                 },
+                onRepostClick = {
+                    processUiAction(PulseScreenAction.ToggleRepostClick(short, isReposted))
+                },
                 onMuteClick = { processUiAction(PulseScreenAction.ToggleMuteClick) },
                 onHideClick = { processUiAction(PulseScreenAction.HideShortClick(short.shortId)) }
             )
@@ -553,6 +558,7 @@ object PulseScreen :
         exoPlayer: ExoPlayer,
         isUserPaused: Boolean,
         isLiked: Boolean,
+        isReposted: Boolean,
         isFollowingAuthor: Boolean,
         isFollowerAuthor: Boolean,
         showFollowButton: Boolean,
@@ -562,6 +568,7 @@ object PulseScreen :
         onFollowClick: () -> Unit,
         onLikeClick: () -> Unit,
         onCommentClick: () -> Unit,
+        onRepostClick: () -> Unit,
         onMuteClick: () -> Unit,
         onHideClick: () -> Unit
     ) {
@@ -802,6 +809,15 @@ object PulseScreen :
                     label = formatCompactCount(shortVideo.commentCount),
                     tint = Color.White,
                     onClick = onCommentClick
+                )
+                PulseActionButton(
+                    icon = Icons.Rounded.Repeat,
+                    contentDescription = stringResource(
+                        if (isReposted) R.string.pulse_unrepost_short_cd else R.string.pulse_repost_short_cd
+                    ),
+                    label = formatCompactCount(shortVideo.repostCount),
+                    tint = if (isReposted) REPOST_ACTIVE_COLOR else Color.White,
+                    onClick = onRepostClick
                 )
                 PulseActionButton(
                     icon = if (isMuted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,

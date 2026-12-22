@@ -24,6 +24,7 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import com.google.firebase.firestore.DocumentReference
+import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
@@ -54,6 +55,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -81,11 +83,15 @@ class VideoRepository @OptIn(UnstableApi::class)
 ) {
 
     private val userShortsFlowCache = ConcurrentHashMap<String, SharedFlow<UserShortsState>>()
+    private val userRepostsFlowCache = ConcurrentHashMap<String, SharedFlow<UserShortsState>>()
     private val feedCache = ConcurrentHashMap<String, CachedFeedEntry>()
+    private val shortMetadataCache = ConcurrentHashMap<String, CachedShortEntry>()
     private val tasteProfileFlowCache = ConcurrentHashMap<String, SharedFlow<UserTasteProfile>>()
     private val tasteProfileCache = ConcurrentHashMap<String, UserTasteProfile>()
     private val likedShortsCache = ConcurrentHashMap<String, Boolean>()
     private val likedShortsHydratedUids = ConcurrentHashMap.newKeySet<String>()
+    private val repostedShortsCache = ConcurrentHashMap<String, Boolean>()
+    private val repostedShortsHydratedUids = ConcurrentHashMap.newKeySet<String>()
     private val recordedWatchSignals = ConcurrentHashMap.newKeySet<String>()
     private val commentsFlowCache = ConcurrentHashMap<String, SharedFlow<List<ShortComment>>>()
     private val likedCommentsCache = ConcurrentHashMap<String, Boolean>()
@@ -103,14 +109,45 @@ class VideoRepository @OptIn(UnstableApi::class)
         val fetchedAtMillis: Long
     )
 
+    private data class CachedShortEntry(
+        val shortVideo: ShortVideo,
+        val cachedAtMillis: Long
+    )
+
+    private fun cacheShorts(shorts: List<ShortVideo>) {
+        if (shorts.isEmpty()) return
+        val now = System.currentTimeMillis()
+        for (short in shorts) {
+            if (short.shortId.isNotBlank()) {
+                shortMetadataCache[short.shortId] = CachedShortEntry(
+                    shortVideo = short,
+                    cachedAtMillis = now
+                )
+            }
+        }
+    }
+
+    private fun getCachedShortIfFresh(shortId: String): ShortVideo? {
+        val entry = shortMetadataCache[shortId] ?: return null
+        if (System.currentTimeMillis() - entry.cachedAtMillis > SHORT_CACHE_TTL_MS) {
+            shortMetadataCache.remove(shortId)
+            return null
+        }
+        return entry.shortVideo
+    }
+
     fun clearSessionCaches() {
         feedCache.clear()
+        shortMetadataCache.clear()
         tasteProfileFlowCache.clear()
         tasteProfileCache.clear()
         likedShortsCache.clear()
         likedShortsHydratedUids.clear()
+        repostedShortsCache.clear()
+        repostedShortsHydratedUids.clear()
         recordedWatchSignals.clear()
         userShortsFlowCache.clear()
+        userRepostsFlowCache.clear()
         commentsFlowCache.clear()
         viewedShortIdsSession.clear()
         likedCommentsCache.clear()
@@ -139,6 +176,7 @@ class VideoRepository @OptIn(UnstableApi::class)
                             ?.mapNotNull { it.toObject(ShortVideo::class.java) }
                             ?.sortedByDescending { it.createdAt }
                             .orEmpty()
+                        cacheShorts(shortVideos)
                         trySend(UserShortsState.Success(shortVideos))
                     }
 
@@ -149,6 +187,92 @@ class VideoRepository @OptIn(UnstableApi::class)
                 replay = 1
             )
         }
+    }
+
+    fun observeUserRepostedShorts(uid: String): Flow<UserShortsState> {
+        if (uid.isBlank()) return flowOf(UserShortsState.Success(emptyList()))
+        return userRepostsFlowCache.getOrPut(uid) {
+            callbackFlow {
+                trySend(UserShortsState.Loading)
+
+                val registration = firestore.collection(USERS_COLLECTION)
+                    .document(uid)
+                    .collection(REPOSTED_SHORTS_SUBCOLLECTION)
+                    .orderBy(FIELD_REPOSTED_AT, Query.Direction.DESCENDING)
+                    .addSnapshotListener { snapshot, error ->
+                        if (error != null) {
+                            Log.e(LOG_TAG, LOG_OBSERVE_REPOSTS_ERROR, error)
+                            trySend(UserShortsState.Error(error.message ?: DEFAULT_REPOSTS_ERROR))
+                            return@addSnapshotListener
+                        }
+
+                        val orderedShortIds = snapshot?.documents?.map { it.id }.orEmpty()
+
+                        repostedShortsCache.keys.removeAll {
+                            it.startsWith("$uid$CACHE_KEY_SEPARATOR")
+                        }
+                        for (shortId in orderedShortIds) {
+                            repostedShortsCache["$uid$CACHE_KEY_SEPARATOR$shortId"] = true
+                        }
+                        repostedShortsHydratedUids.add(uid)
+
+                        if (orderedShortIds.isEmpty()) {
+                            trySend(UserShortsState.Success(emptyList()))
+                            return@addSnapshotListener
+                        }
+
+                        launch {
+                            try {
+                                val hydratedShorts = fetchShortsByIdsWithCache(orderedShortIds)
+                                trySend(UserShortsState.Success(hydratedShorts))
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.e(LOG_TAG, LOG_OBSERVE_REPOSTS_ERROR, e)
+                                trySend(UserShortsState.Error(e.message ?: DEFAULT_REPOSTS_ERROR))
+                            }
+                        }
+                    }
+                awaitClose { registration.remove() }
+            }.shareIn(
+                scope = externalScope,
+                started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
+                replay = 1
+            )
+        }
+    }
+
+    private suspend fun fetchShortsByIdsWithCache(orderedIds: List<String>): List<ShortVideo> {
+        if (orderedIds.isEmpty()) return emptyList()
+        val resolvedMap = mutableMapOf<String, ShortVideo>()
+        val missingIds = mutableListOf<String>()
+        for (id in orderedIds.distinct()) {
+            val cached = getCachedShortIfFresh(id)
+            if (cached != null) {
+                resolvedMap[id] = cached
+            } else {
+                missingIds.add(id)
+            }
+        }
+        if (missingIds.isNotEmpty()) {
+            val now = System.currentTimeMillis()
+            for (chunk in missingIds.chunked(WHERE_IN_CHUNK_LIMIT)) {
+                val querySnap = firestore.collection(SHORTS_COLLECTION)
+                    .whereIn(FieldPath.documentId(), chunk)
+                    .get()
+                    .await()
+                for (doc in querySnap.documents) {
+                    doc.toObject(ShortVideo::class.java)?.let { short ->
+                        resolvedMap[short.shortId] = short
+                        shortMetadataCache[short.shortId] = CachedShortEntry(
+                            shortVideo = short,
+                            cachedAtMillis = now
+                        )
+                    }
+                }
+            }
+        }
+        return orderedIds.mapNotNull { resolvedMap[it] }
     }
 
     fun createTempCaptureUri(): Uri {
@@ -202,16 +326,12 @@ class VideoRepository @OptIn(UnstableApi::class)
             emit(UploadShortResponse.DurationExceeded)
             return@flow
         }
-
         emit(UploadShortResponse.Compressing)
-
         val tempDir = File(context.cacheDir, TEMP_VIDEO_SUBDIR).apply { mkdirs() }
         val shortId = UUID.randomUUID().toString()
         val compressedFile = File(tempDir, "$shortId$MP4_EXTENSION")
-
         try {
             compressVideoTo720p(inputUri = videoUri, outputFile = compressedFile)
-
             if (!compressedFile.exists() || compressedFile.length() <= 0L) {
                 emit(UploadShortResponse.Error(DEFAULT_COMPRESSION_ERROR))
                 return@flow
@@ -220,9 +340,7 @@ class VideoRepository @OptIn(UnstableApi::class)
                 emit(UploadShortResponse.FileSizeExceeded)
                 return@flow
             }
-
             emit(UploadShortResponse.Uploading)
-
             val storageRef = storage.reference
                 .child("$SHORTS_STORAGE_PATH/${authorProfile.uid}/$shortId$MP4_EXTENSION")
             val metadata = storageMetadata {
@@ -235,9 +353,7 @@ class VideoRepository @OptIn(UnstableApi::class)
                 runCatching { storageRef.delete().await() }
                 throw e
             }
-
             val sanitizedCaption = caption.trim().take(MAX_CAPTION_LENGTH)
-
             val shortVideo = ShortVideo(
                 shortId = shortId,
                 authorUid = authorProfile.uid,
@@ -250,6 +366,7 @@ class VideoRepository @OptIn(UnstableApi::class)
                 createdAt = System.currentTimeMillis(),
                 likeCount = 0L,
                 commentCount = 0L,
+                repostCount = 0L,
                 clubPlaceId = clubPlaceId,
                 tags = shortVideoRecommender.extractHashtags(sanitizedCaption)
             )
@@ -262,7 +379,7 @@ class VideoRepository @OptIn(UnstableApi::class)
                 runCatching { storageRef.delete().await() }
                 throw e
             }
-
+            cacheShorts(listOf(shortVideo))
             invalidateFeedCache()
             emit(UploadShortResponse.Success(shortVideo))
         } catch (e: CancellationException) {
@@ -283,14 +400,22 @@ class VideoRepository @OptIn(UnstableApi::class)
         try {
             val shortRef = firestore.collection(SHORTS_COLLECTION).document(shortId)
             deleteShortSubcollections(shortRef)
-            shortRef.delete().await()
+            val userRepostRef = firestore.collection(USERS_COLLECTION)
+                .document(uid)
+                .collection(REPOSTED_SHORTS_SUBCOLLECTION)
+                .document(shortId)
+            val batch = firestore.batch()
+            batch.delete(shortRef)
+            batch.delete(userRepostRef)
+            batch.commit().await()
             deleteShortStorageFile(uid = uid, shortId = shortId)
-
             feedCache.clear()
-            commentsFlowCache.keys.removeAll { it.startsWith("$shortId$LIKE_CACHE_KEY_SEPARATOR") }
-            likedShortsCache.keys.removeAll { it.endsWith("$LIKE_CACHE_KEY_SEPARATOR$shortId") }
-            recordedWatchSignals.removeAll { it.endsWith("$LIKE_CACHE_KEY_SEPARATOR$shortId") }
-            viewedShortIdsSession.removeAll { it.endsWith("$LIKE_CACHE_KEY_SEPARATOR$shortId") }
+            shortMetadataCache.remove(shortId)
+            commentsFlowCache.keys.removeAll { it.startsWith("$shortId$CACHE_KEY_SEPARATOR") }
+            likedShortsCache.keys.removeAll { it.endsWith("$CACHE_KEY_SEPARATOR$shortId") }
+            repostedShortsCache.keys.removeAll { it.endsWith("$CACHE_KEY_SEPARATOR$shortId") }
+            recordedWatchSignals.removeAll { it.endsWith("$CACHE_KEY_SEPARATOR$shortId") }
+            viewedShortIdsSession.removeAll { it.endsWith("$CACHE_KEY_SEPARATOR$shortId") }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -315,8 +440,9 @@ class VideoRepository @OptIn(UnstableApi::class)
                     val batch = firestore.batch()
                     chunk.forEach { doc ->
                         batch.delete(doc.reference)
+                        shortMetadataCache.remove(doc.id)
                         commentsFlowCache.keys.removeAll {
-                            it.startsWith("${doc.id}$LIKE_CACHE_KEY_SEPARATOR")
+                            it.startsWith("${doc.id}$CACHE_KEY_SEPARATOR")
                         }
                     }
                     batch.commit().await()
@@ -327,12 +453,27 @@ class VideoRepository @OptIn(UnstableApi::class)
                     }.awaitAll()
                 }
             }
+            val userRepostsSnap = firestore.collection(USERS_COLLECTION)
+                .document(uid)
+                .collection(REPOSTED_SHORTS_SUBCOLLECTION)
+                .get()
+                .await()
+            if (!userRepostsSnap.isEmpty) {
+                userRepostsSnap.documents.chunked(BATCH_UPDATE_LIMIT).forEach { chunk ->
+                    val batch = firestore.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                }
+            }
             userShortsFlowCache.remove(uid)
+            userRepostsFlowCache.remove(uid)
             feedCache.clear()
             tasteProfileFlowCache.remove(uid)
             tasteProfileCache.remove(uid)
             likedShortsCache.clear()
             likedShortsHydratedUids.remove(uid)
+            repostedShortsCache.clear()
+            repostedShortsHydratedUids.remove(uid)
             recordedWatchSignals.clear()
             viewedShortIdsSession.clear()
         } catch (e: CancellationException) {
@@ -387,6 +528,7 @@ class VideoRepository @OptIn(UnstableApi::class)
                 .await()
             val candidates = candidatesSnapshot.documents
                 .mapNotNull { it.toObject(ShortVideo::class.java) }
+            cacheShorts(candidates)
             val tasteProfile = if (uid.isNotBlank()) {
                 tasteProfileCache[uid]
                     ?: tasteProfileFlowCache[uid]?.replayCache?.firstOrNull()
@@ -420,7 +562,7 @@ class VideoRepository @OptIn(UnstableApi::class)
 
     suspend fun isShortLiked(uid: String, shortId: String): Boolean {
         if (uid.isBlank() || shortId.isBlank()) return false
-        val cacheKey = "$uid$LIKE_CACHE_KEY_SEPARATOR$shortId"
+        val cacheKey = "$uid$CACHE_KEY_SEPARATOR$shortId"
         likedShortsCache[cacheKey]?.let { return it }
         return try {
             val doc = firestore.collection(SHORTS_COLLECTION)
@@ -447,7 +589,7 @@ class VideoRepository @OptIn(UnstableApi::class)
     ): Boolean {
         val newLiked = !currentlyLiked
         val shortId = short.shortId
-        val cacheKey = "$uid$LIKE_CACHE_KEY_SEPARATOR$shortId"
+        val cacheKey = "$uid$CACHE_KEY_SEPARATOR$shortId"
         likedShortsCache[cacheKey] = newLiked
         val shortRef = firestore.collection(SHORTS_COLLECTION).document(shortId)
         val likeRef = shortRef.collection(LIKES_SUBCOLLECTION).document(uid)
@@ -487,6 +629,127 @@ class VideoRepository @OptIn(UnstableApi::class)
         }
     }
 
+    suspend fun getRepostedShortIds(uid: String, shortIds: List<String>): Set<String> {
+        if (uid.isBlank() || shortIds.isEmpty()) return emptySet()
+        if (uid in repostedShortsHydratedUids) {
+            return shortIds.filterTo(mutableSetOf()) { shortId ->
+                repostedShortsCache["$uid$CACHE_KEY_SEPARATOR$shortId"] == true
+            }
+        }
+        val result = mutableSetOf<String>()
+        val uncachedIds = mutableListOf<String>()
+        for (shortId in shortIds.distinct()) {
+            val cached = repostedShortsCache["$uid$CACHE_KEY_SEPARATOR$shortId"]
+            if (cached != null) {
+                if (cached) result.add(shortId)
+            } else {
+                uncachedIds.add(shortId)
+            }
+        }
+        if (uncachedIds.isNotEmpty()) {
+            try {
+                for (chunk in uncachedIds.chunked(WHERE_IN_CHUNK_LIMIT)) {
+                    val snap = firestore.collection(USERS_COLLECTION)
+                        .document(uid)
+                        .collection(REPOSTED_SHORTS_SUBCOLLECTION)
+                        .whereIn(FieldPath.documentId(), chunk)
+                        .get()
+                        .await()
+                    val foundIds = snap.documents.map { it.id }.toSet()
+                    for (id in chunk) {
+                        val isReposted = id in foundIds
+                        repostedShortsCache["$uid$CACHE_KEY_SEPARATOR$id"] = isReposted
+                        if (isReposted) result.add(id)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(LOG_TAG, LOG_REPOST_CHECK_ERROR, e)
+            }
+        }
+        return result
+    }
+
+    suspend fun toggleShortRepost(
+        uid: String,
+        short: ShortVideo,
+        currentlyReposted: Boolean
+    ): Boolean {
+        if (uid.isBlank() || short.shortId.isBlank()) return currentlyReposted
+        val newReposted = !currentlyReposted
+        val shortId = short.shortId
+        val cacheKey = "$uid$CACHE_KEY_SEPARATOR$shortId"
+        repostedShortsCache[cacheKey] = newReposted
+        val shortRef = firestore.collection(SHORTS_COLLECTION).document(shortId)
+        val shortRepostRef = shortRef.collection(REPOSTS_SUBCOLLECTION).document(uid)
+        val userRepostRef = firestore.collection(USERS_COLLECTION)
+            .document(uid)
+            .collection(REPOSTED_SHORTS_SUBCOLLECTION)
+            .document(shortId)
+        val now = System.currentTimeMillis()
+        var actualDelta = 0L
+        return try {
+            firestore.runTransaction { transaction ->
+                val shortSnap = transaction.get(shortRef)
+                if (!shortSnap.exists()) return@runTransaction
+                val existingRepostSnap = transaction.get(userRepostRef)
+                val currentCount = (shortSnap.getLong(FIELD_REPOST_COUNT) ?: 0L).coerceAtLeast(0L)
+                if (newReposted) {
+                    if (!existingRepostSnap.exists()) {
+                        actualDelta = 1L
+                        transaction.set(
+                            userRepostRef,
+                            mapOf(
+                                FIELD_SHORT_ID to shortId,
+                                FIELD_ORIGINAL_AUTHOR_UID to short.authorUid,
+                                FIELD_REPOSTED_AT to now
+                            )
+                        )
+                        transaction.set(
+                            shortRepostRef,
+                            mapOf(
+                                FIELD_UID to uid,
+                                FIELD_REPOSTED_AT to now
+                            )
+                        )
+                        transaction.update(shortRef, FIELD_REPOST_COUNT, currentCount + 1L)
+                    }
+                } else {
+                    if (existingRepostSnap.exists()) {
+                        actualDelta = -1L
+                        transaction.delete(userRepostRef)
+                        transaction.delete(shortRepostRef)
+                        transaction.update(
+                            shortRef,
+                            FIELD_REPOST_COUNT,
+                            (currentCount - 1L).coerceAtLeast(0L)
+                        )
+                    }
+                }
+            }.await()
+            if (actualDelta != 0L) {
+                updateCachedShortCounts(shortId = shortId, repostDelta = actualDelta)
+            }
+            if (newReposted) {
+                recordShortSignal(
+                    uid = uid,
+                    short = short,
+                    deltaScore = SIGNAL_REPOST_DELTA,
+                    markWatched = true
+                )
+            }
+            newReposted
+        } catch (e: CancellationException) {
+            repostedShortsCache[cacheKey] = currentlyReposted
+            throw e
+        } catch (e: Exception) {
+            repostedShortsCache[cacheKey] = currentlyReposted
+            Log.e(LOG_TAG, LOG_TOGGLE_REPOST_ERROR, e)
+            throw e
+        }
+    }
+
     suspend fun recordWatchProgress(
         uid: String,
         short: ShortVideo,
@@ -499,7 +762,7 @@ class VideoRepository @OptIn(UnstableApi::class)
             watchRatio <= LOW_WATCH_RATIO -> SIGNAL_SKIP_DELTA
             else -> return
         }
-        val sessionKey = "$uid$LIKE_CACHE_KEY_SEPARATOR${short.shortId}"
+        val sessionKey = "$uid$CACHE_KEY_SEPARATOR${short.shortId}"
         if (!recordedWatchSignals.add(sessionKey)) return
         recordShortSignal(
             uid = uid,
@@ -519,7 +782,7 @@ class VideoRepository @OptIn(UnstableApi::class)
             short.authorUid == uid ||
             watchedMs < SHORT_VIEW_THRESHOLD_MS
         ) return false
-        val sessionKey = "$uid$LIKE_CACHE_KEY_SEPARATOR${short.shortId}"
+        val sessionKey = "$uid$CACHE_KEY_SEPARATOR${short.shortId}"
         if (!viewedShortIdsSession.add(sessionKey)) return false
         updateCachedShortCounts(shortId = short.shortId, viewDelta = 1L)
         pendingViewShortIds.add(short.shortId)
@@ -576,7 +839,7 @@ class VideoRepository @OptIn(UnstableApi::class)
                     if (parentShortRef?.parent?.id == SHORTS_COLLECTION) {
                         val likedShortId = parentShortRef.id
                         if (likedShortId.isNotBlank()) {
-                            likedShortsCache["$uid$LIKE_CACHE_KEY_SEPARATOR$likedShortId"] = true
+                            likedShortsCache["$uid$CACHE_KEY_SEPARATOR$likedShortId"] = true
                         }
                     }
                 }
@@ -589,7 +852,7 @@ class VideoRepository @OptIn(UnstableApi::class)
             }
         }
         return shortIds.filterTo(mutableSetOf()) { shortId ->
-            likedShortsCache["$uid$LIKE_CACHE_KEY_SEPARATOR$shortId"] == true
+            likedShortsCache["$uid$CACHE_KEY_SEPARATOR$shortId"] == true
         }
     }
 
@@ -637,6 +900,7 @@ class VideoRepository @OptIn(UnstableApi::class)
         } catch (e: Exception) {
             Log.e(LOG_TAG, LOG_SYNC_AUTHOR_ERROR, e)
         } finally {
+            shortMetadataCache.clear()
             invalidateFeedCache()
         }
     }
@@ -645,7 +909,7 @@ class VideoRepository @OptIn(UnstableApi::class)
         shortId: String,
         sortOption: CommentSortOption = CommentSortOption.MOST_POPULAR
     ): Flow<List<ShortComment>> {
-        val cacheKey = "$shortId$LIKE_CACHE_KEY_SEPARATOR${sortOption.name}"
+        val cacheKey = "$shortId$CACHE_KEY_SEPARATOR${sortOption.name}"
         return commentsFlowCache.getOrPut(cacheKey) {
             callbackFlow {
                 val baseQuery = firestore.collection(SHORTS_COLLECTION)
@@ -807,7 +1071,7 @@ class VideoRepository @OptIn(UnstableApi::class)
         val result = mutableSetOf<String>()
         val uncached = mutableListOf<String>()
         for (commentId in commentIds.distinct()) {
-            val key = "$uid$LIKE_CACHE_KEY_SEPARATOR$shortId$LIKE_CACHE_KEY_SEPARATOR$commentId"
+            val key = "$uid$CACHE_KEY_SEPARATOR$shortId$CACHE_KEY_SEPARATOR$commentId"
             val cached = likedCommentsCache[key]
             if (cached != null) {
                 if (cached) result.add(commentId)
@@ -830,7 +1094,7 @@ class VideoRepository @OptIn(UnstableApi::class)
                             .await()
                         val isLiked = doc.exists()
                         likedCommentsCache[
-                            "$uid$LIKE_CACHE_KEY_SEPARATOR$shortId$LIKE_CACHE_KEY_SEPARATOR$commentId"
+                            "$uid$CACHE_KEY_SEPARATOR$shortId$CACHE_KEY_SEPARATOR$commentId"
                         ] = isLiked
                         if (isLiked) commentId else null
                     }
@@ -852,7 +1116,7 @@ class VideoRepository @OptIn(UnstableApi::class)
     ): Boolean {
         if (uid.isBlank() || shortId.isBlank() || commentId.isBlank()) return currentlyLiked
         val newLiked = !currentlyLiked
-        val cacheKey = "$uid$LIKE_CACHE_KEY_SEPARATOR$shortId$LIKE_CACHE_KEY_SEPARATOR$commentId"
+        val cacheKey = "$uid$CACHE_KEY_SEPARATOR$shortId$CACHE_KEY_SEPARATOR$commentId"
         likedCommentsCache[cacheKey] = newLiked
         val commentRef = firestore.collection(SHORTS_COLLECTION)
             .document(shortId)
@@ -925,7 +1189,7 @@ class VideoRepository @OptIn(UnstableApi::class)
                 batch.commit().await()
             }
             likedCommentsCache.remove(
-                "$uid$LIKE_CACHE_KEY_SEPARATOR$shortId$LIKE_CACHE_KEY_SEPARATOR${comment.commentId}"
+                "$uid$CACHE_KEY_SEPARATOR$shortId$CACHE_KEY_SEPARATOR${comment.commentId}"
             )
             updateCachedShortCounts(
                 shortId = shortId,
@@ -1101,14 +1365,24 @@ class VideoRepository @OptIn(UnstableApi::class)
                 }.awaitAll()
             }
         }
-
+        val repostsJob = async {
+            val repostsSnap = shortRef.collection(REPOSTS_SUBCOLLECTION).get().await()
+            if (!repostsSnap.isEmpty) {
+                repostsSnap.documents.chunked(BATCH_UPDATE_LIMIT).map { chunk ->
+                    async {
+                        val batch = firestore.batch()
+                        chunk.forEach { batch.delete(it.reference) }
+                        batch.commit().await()
+                    }
+                }.awaitAll()
+            }
+        }
         val commentsJob = async {
             val commentsSnap = shortRef.collection(COMMENTS_SUBCOLLECTION).get().await()
             if (!commentsSnap.isEmpty) {
                 commentsSnap.documents.map { commentDoc ->
                     async { deleteCommentLikesSubcollection(commentDoc.reference) }
                 }.awaitAll()
-
                 commentsSnap.documents.chunked(BATCH_UPDATE_LIMIT).map { chunk ->
                     async {
                         val batch = firestore.batch()
@@ -1118,8 +1392,7 @@ class VideoRepository @OptIn(UnstableApi::class)
                 }.awaitAll()
             }
         }
-
-        awaitAll(likesJob, commentsJob)
+        awaitAll(likesJob, repostsJob, commentsJob)
     }
 
     private suspend fun recordShortSignal(
@@ -1184,9 +1457,20 @@ class VideoRepository @OptIn(UnstableApi::class)
         shortId: String,
         likeDelta: Long = 0L,
         commentDelta: Long = 0L,
+        repostDelta: Long = 0L,
         viewDelta: Long = 0L
     ) {
-        if (likeDelta == 0L && commentDelta == 0L && viewDelta == 0L) return
+        if (likeDelta == 0L && commentDelta == 0L && repostDelta == 0L && viewDelta == 0L) return
+        shortMetadataCache[shortId]?.let { entry ->
+            shortMetadataCache[shortId] = entry.copy(
+                shortVideo = entry.shortVideo.copy(
+                    likeCount = (entry.shortVideo.likeCount + likeDelta).coerceAtLeast(0L),
+                    commentCount = (entry.shortVideo.commentCount + commentDelta).coerceAtLeast(0L),
+                    repostCount = (entry.shortVideo.repostCount + repostDelta).coerceAtLeast(0L),
+                    viewCount = (entry.shortVideo.viewCount + viewDelta).coerceAtLeast(0L)
+                )
+            )
+        }
         feedCache.forEach { (uid, entry) ->
             var changed = false
             val updatedShorts = entry.shorts.map { item ->
@@ -1195,6 +1479,7 @@ class VideoRepository @OptIn(UnstableApi::class)
                     item.copy(
                         likeCount = (item.likeCount + likeDelta).coerceAtLeast(0L),
                         commentCount = (item.commentCount + commentDelta).coerceAtLeast(0L),
+                        repostCount = (item.repostCount + repostDelta).coerceAtLeast(0L),
                         viewCount = (item.viewCount + viewDelta).coerceAtLeast(0L)
                     )
                 } else {
@@ -1222,27 +1507,38 @@ class VideoRepository @OptIn(UnstableApi::class)
         private const val LOG_METADATA_ERROR = "Error reading video metadata"
         private const val LOG_UPLOAD_ERROR = "Error uploading short"
         private const val LOG_OBSERVE_SHORTS_ERROR = "Error observing user shorts"
+        private const val LOG_OBSERVE_REPOSTS_ERROR = "Error observing user reposts"
         private const val LOG_DELETE_SHORT_ERROR = "Error deleting short"
         private const val LOG_DELETE_ALL_SHORTS_ERROR = "Error deleting all user shorts"
         private const val DEFAULT_COMPRESSION_ERROR = "Failed to compress video."
         private const val DEFAULT_UPLOAD_ERROR = "Failed to publish Short."
         private const val DEFAULT_OBSERVE_ERROR = "Failed to load Shorts."
+        private const val DEFAULT_REPOSTS_ERROR = "Failed to load Reposts."
         const val MAX_COMMENT_LENGTH = 300
         private const val USERS_COLLECTION = "users"
         private const val TASTE_PROFILE_SUBCOLLECTION = "taste_profile"
         private const val TASTE_SUMMARY_DOC = "summary"
         private const val LIKES_SUBCOLLECTION = "likes"
+        private const val REPOSTS_SUBCOLLECTION = "reposts"
+        private const val REPOSTED_SHORTS_SUBCOLLECTION = "repostedShorts"
         private const val COMMENTS_SUBCOLLECTION = "comments"
         private const val FIELD_UID = "uid"
+        private const val FIELD_SHORT_ID = "shortId"
+        private const val FIELD_ORIGINAL_AUTHOR_UID = "originalAuthorUid"
+        private const val FIELD_REPOSTED_AT = "repostedAt"
         private const val FIELD_LIKE_COUNT = "likeCount"
         private const val FIELD_COMMENT_COUNT = "commentCount"
+        private const val FIELD_REPOST_COUNT = "repostCount"
         private const val FEED_CACHE_TTL_MS = 3L * 60L * 1000L
+        private const val SHORT_CACHE_TTL_MS = 5L * 60L * 1000L
+        private const val WHERE_IN_CHUNK_LIMIT = 10
         private const val FEED_CANDIDATE_LIMIT = 60L
         const val COMMENTS_PAGE_SIZE = 20L
         private const val MAX_WATCHED_HISTORY = 150
         private const val HIGH_WATCH_RATIO = 0.80
         private const val LOW_WATCH_RATIO = 0.15
         private const val SIGNAL_LIKE_DELTA = 4.0
+        private const val SIGNAL_REPOST_DELTA = 4.5
         private const val SIGNAL_COMMENT_DELTA = 5.0
         private const val SIGNAL_COMPLETION_DELTA = 3.0
         private const val SIGNAL_SKIP_DELTA = -1.0
@@ -1252,6 +1548,8 @@ class VideoRepository @OptIn(UnstableApi::class)
         private const val LOG_FEED_ERROR = "Error loading recommended shorts"
         private const val LOG_LIKE_CHECK_ERROR = "Error checking short like status"
         private const val LOG_TOGGLE_LIKE_ERROR = "Error toggling short like"
+        private const val LOG_REPOST_CHECK_ERROR = "Error checking short repost status"
+        private const val LOG_TOGGLE_REPOST_ERROR = "Error toggling short repost"
         private const val LOG_COMMENTS_ERROR = "Error observing short comments"
         private const val LOG_ADD_COMMENT_ERROR = "Error adding short comment"
         private const val LOG_SIGNAL_ERROR = "Error recording short interaction signal"
@@ -1260,7 +1558,7 @@ class VideoRepository @OptIn(UnstableApi::class)
         private const val MP4_EXTENSION = ".mp4"
         private const val FILE_PROVIDER_SUFFIX = ".fileprovider"
         private const val DURATION_FORMAT = "%d:%02d"
-        private const val LIKE_CACHE_KEY_SEPARATOR = "_"
+        private const val CACHE_KEY_SEPARATOR = "_"
         private const val EMPTY_COMMENT_ERROR = "Comment text cannot be blank."
         private const val BATCH_UPDATE_LIMIT = 450
         private const val FIELD_AUTHOR_UID = "authorUid"
