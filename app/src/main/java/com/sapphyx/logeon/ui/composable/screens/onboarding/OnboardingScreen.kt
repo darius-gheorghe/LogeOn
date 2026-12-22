@@ -261,8 +261,7 @@ object OnboardingScreen :
                 }
             },
             keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.Sentences,
-                imeAction = ImeAction.Next
+                capitalization = KeyboardCapitalization.Sentences
             ),
             minLines = 2,
             maxLines = 3,

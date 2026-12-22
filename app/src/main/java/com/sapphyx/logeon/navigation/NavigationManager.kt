@@ -48,17 +48,17 @@ sealed interface ParameterizedDestination {
 
     data class FollowList(
         val uid: String,
-        val initialTab: Int = TAB_FOLLOWING
+        val initialTab: Int = TAB_FOLLOWERS
     ) : ParameterizedDestination {
         override fun buildRoute(): String = createRoute(uid, initialTab)
 
         companion object {
             const val ARG_UID = "uid"
             const val ARG_INITIAL_TAB = "initialTab"
-            const val TAB_FOLLOWING = 0
-            const val TAB_FOLLOWERS = 1
+            const val TAB_FOLLOWERS = 0
+            const val TAB_FOLLOWING = 1
             const val PATTERN = "follow-list/{$ARG_UID}/{$ARG_INITIAL_TAB}"
-            fun createRoute(uid: String, initialTab: Int = TAB_FOLLOWING): String =
+            fun createRoute(uid: String, initialTab: Int = TAB_FOLLOWERS): String =
                 "follow-list/$uid/$initialTab"
         }
     }

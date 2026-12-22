@@ -1,10 +1,23 @@
 package com.sapphyx.logeon.ui.composable.screens.userProfile
 
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
@@ -19,11 +32,20 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -53,10 +75,11 @@ object UserProfileScreen :
         processUiAction: (action: UserProfileScreenAction) -> Unit
     ) {
         val snackbarHostState = remember { SnackbarHostState() }
-        val usernameHandle = state.profile?.username
-            ?.takeIf { it.isNotBlank() }
-            ?.let { stringResource(R.string.username_handle, it) }
-        val topBarTitle = usernameHandle ?: stringResource(R.string.user_profile_fallback_title)
+        val scrollState = rememberScrollState()
+        val isScrolled by remember { derivedStateOf { scrollState.value > 0 } }
+        var topBarBottomPx by remember { mutableFloatStateOf(0f) }
+        var isAvatarScrolledPast by remember { mutableStateOf(false) }
+        var isUsernameScrolledPast by remember { mutableStateOf(false) }
 
         LaunchedEffect(Unit) {
             effect.collect { currentEffect ->
@@ -67,17 +90,23 @@ object UserProfileScreen :
             }
         }
 
+        val topBarContainerColor by animateColorAsState(
+            targetValue = if (isScrolled) {
+                MaterialTheme.colorScheme.surface
+            } else {
+                Color.Transparent
+            },
+            label = "userProfileTopBarColor"
+        )
+
         Scaffold(
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             topBar = {
                 TopAppBar(
-                    title = {
-                        Text(
-                            text = topBarTitle,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        topBarBottomPx = coords.boundsInRoot().bottom
                     },
+                    title = {},
                     navigationIcon = {
                         IconButton(onClick = { processUiAction(UserProfileScreenAction.BackClick) }) {
                             Icon(
@@ -85,18 +114,75 @@ object UserProfileScreen :
                                 contentDescription = stringResource(R.string.user_search_back_cd)
                             )
                         }
-                    }
+                    },
+                    actions = {
+                        state.profile?.let { profile ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(end = 12.dp)
+                            ) {
+                                AnimatedVisibility(
+                                    visible = isUsernameScrolledPast,
+                                    enter = fadeIn() + slideInVertically { it / 2 },
+                                    exit = fadeOut() + slideOutVertically { it / 2 }
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = if (profile.username.isNotBlank()) {
+                                                stringResource(
+                                                    R.string.username_handle,
+                                                    profile.username
+                                                )
+                                            } else {
+                                                profile.displayName.orEmpty()
+                                            },
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 200.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                    }
+                                }
+                                AnimatedVisibility(
+                                    visible = isAvatarScrolledPast,
+                                    enter = fadeIn() + slideInVertically { it / 2 },
+                                    exit = fadeOut() + slideOutVertically { it / 2 }
+                                ) {
+                                    LogeOnUserAvatar(
+                                        photoModel = profile.photoUrl,
+                                        username = profile.username,
+                                        displayName = profile.displayName,
+                                        size = 32.dp,
+                                        borderWidth = 1.dp,
+                                        initialStyle = MaterialTheme.typography.labelLarge,
+                                        initialFontWeight = FontWeight.Normal
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = topBarContainerColor,
+                        scrolledContainerColor = topBarContainerColor
+                    )
                 )
             }
         ) { innerPadding ->
+            val topPadding = innerPadding.calculateTopPadding()
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding)
+                    .padding(bottom = innerPadding.calculateBottomPadding())
             ) {
                 when {
                     state.isLoading && state.profile == null -> {
-                        CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(top = topPadding)
+                        )
                     }
 
                     state.loadError != null && state.profile == null -> {
@@ -107,6 +193,7 @@ object UserProfileScreen :
                             textAlign = TextAlign.Center,
                             modifier = Modifier
                                 .align(Alignment.Center)
+                                .padding(top = topPadding)
                                 .padding(24.dp)
                         )
                     }
@@ -129,6 +216,11 @@ object UserProfileScreen :
                             isShortsLoading = state.isShortsLoading,
                             shortsLoadError = state.shortsLoadError,
                             emptyShortsText = stringResource(R.string.user_profile_shorts_empty),
+                            scrollState = scrollState,
+                            topBarPadding = topPadding,
+                            topBarBottomPx = topBarBottomPx,
+                            onAvatarScrolledPastChange = { isAvatarScrolledPast = it },
+                            onUsernameScrolledPastChange = { isUsernameScrolledPast = it },
                             onShortClick = { shortVideo ->
                                 processUiAction(UserProfileScreenAction.ShortClicked(shortVideo))
                             },
@@ -140,7 +232,10 @@ object UserProfileScreen :
                                                 processUiAction(UserProfileScreenAction.ToggleFollowClick)
                                             },
                                             enabled = !state.isFollowUpdating,
-                                            modifier = Modifier.fillMaxWidth()
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(44.dp)
                                         ) {
                                             Text(stringResource(R.string.user_profile_following_button))
                                         }
@@ -150,7 +245,10 @@ object UserProfileScreen :
                                                 processUiAction(UserProfileScreenAction.ToggleFollowClick)
                                             },
                                             enabled = !state.isFollowUpdating,
-                                            modifier = Modifier.fillMaxWidth()
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(44.dp)
                                         ) {
                                             Text(
                                                 text = if (state.isFollower) {
@@ -168,7 +266,7 @@ object UserProfileScreen :
                                     photoModel = profile.photoUrl,
                                     username = profile.username,
                                     displayName = profile.displayName,
-                                    size = 84.dp,
+                                    size = 88.dp,
                                     borderWidth = 2.dp,
                                     initialStyle = MaterialTheme.typography.headlineMedium,
                                     initialFontWeight = FontWeight.Normal
@@ -181,7 +279,6 @@ object UserProfileScreen :
                 }
             }
         }
-
         state.activeShort?.let { activeShort ->
             val shortsList = remember(state.userShorts) {
                 state.userShorts.map { it.shortVideo }

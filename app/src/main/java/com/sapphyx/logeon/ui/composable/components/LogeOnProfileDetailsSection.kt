@@ -1,6 +1,7 @@
 package com.sapphyx.logeon.ui.composable.components
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,9 +27,14 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -38,10 +44,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sapphyx.logeon.R
 import com.sapphyx.logeon.data.model.ShortVideo
@@ -66,252 +75,351 @@ fun LogeOnProfileDetailsSection(
     emptyShortsText: String,
     onShortClick: (ShortVideo) -> Unit,
     modifier: Modifier = Modifier,
+    scrollState: ScrollState = rememberScrollState(),
+    topBarPadding: Dp = 0.dp,
+    topBarBottomPx: Float = 0f,
+    onAvatarScrolledPastChange: (Boolean) -> Unit = {},
+    onUsernameScrolledPastChange: (Boolean) -> Unit = {},
     onFollowingClick: (() -> Unit)? = null,
     onFollowersClick: (() -> Unit)? = null,
     actionContent: (@Composable () -> Unit)? = null,
     avatarContent: @Composable () -> Unit
 ) {
+    val backgroundColor = MaterialTheme.colorScheme.background
+    val heroTintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+    val secondaryLabelColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+    val hasDisplayName = !displayName.isNullOrBlank()
+
+    var avatarBottomInRootPx by remember { mutableFloatStateOf(Float.POSITIVE_INFINITY) }
+    var usernameBottomInRootPx by remember { mutableFloatStateOf(Float.POSITIVE_INFINITY) }
+
+    val isAvatarScrolledPast by remember(topBarBottomPx) {
+        derivedStateOf {
+            topBarBottomPx > 0f && avatarBottomInRootPx <= topBarBottomPx
+        }
+    }
+    val isUsernameScrolledPast by remember(topBarBottomPx) {
+        derivedStateOf {
+            topBarBottomPx > 0f && usernameBottomInRootPx <= topBarBottomPx
+        }
+    }
+
+    LaunchedEffect(isAvatarScrolledPast) {
+        onAvatarScrolledPastChange(isAvatarScrolledPast)
+    }
+
+    LaunchedEffect(isUsernameScrolledPast) {
+        onUsernameScrolledPastChange(isUsernameScrolledPast)
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 16.dp)
+            .verticalScroll(scrollState)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        // Edge-to-edge Hero Header with vertical gradient fading into background
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    brush = Brush.verticalGradient(
+                        0.0f to heroTintColor,
+                        0.8f to backgroundColor.copy(alpha = 0.35f),
+                        1.0f to backgroundColor
+                    )
+                )
+                .padding(horizontal = 20.dp)
+                .padding(top = topBarPadding + 8.dp, bottom = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            avatarContent()
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+            // 1. Centered Avatar (tracked in root window coordinates)
+            Box(
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    if (coords.size.height > 0) {
+                        avatarBottomInRootPx = coords.boundsInRoot().bottom
+                    }
+                }
             ) {
-                if (!displayName.isNullOrBlank()) {
+                avatarContent()
+            }
+
+            // 2. Bold Display Name + Shaded Grey Username stacked underneath (tracked in root window coordinates)
+            Spacer(modifier = Modifier.height(12.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        if (coords.size.height > 0) {
+                            usernameBottomInRootPx = coords.boundsInRoot().bottom
+                        }
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                if (hasDisplayName) {
                     Text(
                         text = displayName,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (username.isNotBlank()) {
-                    Text(
-                        text = stringResource(R.string.username_handle, username),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    ProfileStatItem(
-                        count = followingCount,
-                        label = stringResource(R.string.profile_stat_following),
-                        onClick = onFollowingClick
-                    )
-                    ProfileStatItem(
-                        count = followerCount,
-                        label = stringResource(R.string.profile_stat_followers),
-                        onClick = onFollowersClick
-                    )
-                    ProfileStatItem(
-                        count = totalViews,
-                        label = stringResource(R.string.profile_stat_views)
-                    )
-                }
-            }
-        }
-
-        if (actionContent != null) {
-            Spacer(modifier = Modifier.height(14.dp))
-            actionContent()
-        }
-
-
-        var isBioExpanded by rememberSaveable(bio) { mutableStateOf(false) }
-        var isBioOverflowing by remember(bio) { mutableStateOf(false) }
-        val canExpandBio = !bio.isNullOrBlank() && (isBioOverflowing || isBioExpanded)
-
-        Spacer(modifier = Modifier.height(14.dp))
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // Fixed 20.dp Age row (prevents layout jump while Firestore loads)
-            Row(
-                modifier = Modifier.height(20.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (age != null) {
-                    Icon(
-                        imageVector = Icons.Outlined.Cake,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.profile_age_label, age),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            // Fixed 20.dp Country row (prevents layout jump while Firestore loads)
-            Row(
-                modifier = Modifier.height(20.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (country.isNotBlank()) {
-                    Icon(
-                        imageVector = Icons.Outlined.LocationOn,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = country,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            // Fixed 60.dp (3-line) Bio slot with inline "… more" expansion up to 8 lines
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp)
-                    .animateContentSize()
-                    .then(
-                        if (isBioExpanded) {
-                            Modifier.heightIn(min = 60.dp)
-                        } else {
-                            Modifier.height(60.dp)
-                        }
-                    )
-                    .then(
-                        if (canExpandBio) {
-                            Modifier.clickable { isBioExpanded = !isBioExpanded }
-                        } else {
-                            Modifier
-                        }
-                    )
-            ) {
-                if (!bio.isNullOrBlank()) {
-                    Text(
-                        text = bio,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = if (isBioExpanded) MAX_EXPANDED_BIO_LINES else COLLAPSED_BIO_LINES,
                         overflow = TextOverflow.Ellipsis,
-                        onTextLayout = { result ->
-                            if (!isBioExpanded) {
-                                isBioOverflowing = result.hasVisualOverflow
-                            }
-                        },
                         modifier = Modifier.fillMaxWidth()
                     )
-
-                    if (!isBioExpanded && isBioOverflowing) {
-                        val surfaceColor = MaterialTheme.colorScheme.background
+                    if (username.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = stringResource(R.string.bio_inline_more),
+                            text = stringResource(R.string.username_handle, username),
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .background(
-                                    brush = Brush.horizontalGradient(
-                                        0.0f to Color.Transparent,
-                                        0.25f to surfaceColor,
-                                        1.0f to surfaceColor
-                                    )
-                                )
-                                .padding(start = 16.dp)
+                            color = secondaryLabelColor,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                } else if (username.isNotBlank()) {
+                    Text(
+                        text = stringResource(R.string.username_handle, username),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            // 3. Equal-width Centered Stats Cluster so middle stat aligns with avatar & name
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ProfileStatItem(
+                    count = followerCount,
+                    label = stringResource(R.string.profile_stat_followers),
+                    labelColor = secondaryLabelColor,
+                    onClick = onFollowersClick,
+                    modifier = Modifier.weight(1f)
+                )
+
+                VerticalDivider(
+                    modifier = Modifier.height(32.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant
+                )
+
+                ProfileStatItem(
+                    count = followingCount,
+                    label = stringResource(R.string.profile_stat_following),
+                    labelColor = secondaryLabelColor,
+                    onClick = onFollowingClick,
+                    modifier = Modifier.weight(1f)
+                )
+
+                VerticalDivider(
+                    modifier = Modifier.height(32.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant
+                )
+
+                ProfileStatItem(
+                    count = totalViews,
+                    label = stringResource(R.string.profile_stat_views),
+                    labelColor = secondaryLabelColor,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // Body Content
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(top = 8.dp, bottom = 16.dp)
+        ) {
+            // 4. Optional Action Row (Follow button on UserProfileScreen)
+            if (actionContent != null) {
+                actionContent()
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+// 5. Left-Aligned Metadata & Elevated Bio Card
+            var isBioExpanded by rememberSaveable(bio) { mutableStateOf(false) }
+            var isBioOverflowing by remember(bio) { mutableStateOf(false) }
+            val canExpandBio = !bio.isNullOrBlank() && (isBioOverflowing || isBioExpanded)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+// Fixed 20.dp Age row (prevents layout jump while Firestore loads)
+                Row(
+                    modifier = Modifier.height(20.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (age != null) {
+                        Icon(
+                            imageVector = Icons.Outlined.Cake,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.profile_age_label, age),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-        HorizontalDivider()
-        Spacer(modifier = Modifier.height(16.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.VideoLibrary,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
-            )
-            Text(
-                text = stringResource(R.string.profile_shorts_section_title, userShorts.size),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        when {
-            isShortsLoading && userShorts.isEmpty() -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(140.dp),
-                    contentAlignment = Alignment.Center
+// Fixed 20.dp Country row (prevents layout jump while Firestore loads)
+                Row(
+                    modifier = Modifier.height(20.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    CircularProgressIndicator()
+                    if (country.isNotBlank()) {
+                        Icon(
+                            imageVector = Icons.Outlined.LocationOn,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = country,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+// Slightly elevated Bio card (only rendered when bio is present)
+                if (!bio.isNullOrBlank()) {
+                    val cardSurfaceColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    Surface(
+                        color = cardSurfaceColor,
+                        shape = RoundedCornerShape(16.dp),
+                        tonalElevation = 2.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .then(
+                                if (canExpandBio) {
+                                    Modifier.clickable { isBioExpanded = !isBioExpanded }
+                                } else {
+                                    Modifier
+                                }
+                            )
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                                .animateContentSize()
+                                .then(
+                                    if (isBioExpanded) {
+                                        Modifier.heightIn(min = 60.dp)
+                                    } else {
+                                        Modifier.height(60.dp)
+                                    }
+                                )
+                        ) {
+                            Text(
+                                text = bio,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = if (isBioExpanded) MAX_EXPANDED_BIO_LINES else COLLAPSED_BIO_LINES,
+                                overflow = TextOverflow.Ellipsis,
+                                onTextLayout = { result ->
+                                    if (!isBioExpanded) {
+                                        isBioOverflowing = result.hasVisualOverflow
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (!isBioExpanded && isBioOverflowing) {
+                                Text(
+                                    text = stringResource(R.string.bio_inline_more),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .background(
+                                            brush = Brush.horizontalGradient(
+                                                0.0f to Color.Transparent,
+                                                0.25f to cardSurfaceColor,
+                                                1.0f to cardSurfaceColor
+                                            )
+                                        )
+                                        .padding(start = 16.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
-
-            shortsLoadError != null && userShorts.isEmpty() -> {
+            Spacer(modifier = Modifier.height(16.dp))
+            HorizontalDivider()
+            Spacer(modifier = Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.VideoLibrary,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
                 Text(
-                    text = shortsLoadError,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodyMedium,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 24.dp)
+                    text = stringResource(R.string.profile_shorts_section_title, userShorts.size),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
+            Spacer(modifier = Modifier.height(12.dp))
+            when {
+                isShortsLoading && userShorts.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator()
+                    }
+                }
 
-            userShorts.isEmpty() -> {
-                Text(
-                    text = emptyShortsText,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 32.dp)
-                )
-            }
+                shortsLoadError != null && userShorts.isEmpty() -> {
+                    Text(
+                        text = shortsLoadError,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp)
+                    )
+                }
 
-            else -> {
-                LogeOnShortsGrid(
-                    shortItems = userShorts,
-                    onShortClick = onShortClick
-                )
+                userShorts.isEmpty() -> {
+                    Text(
+                        text = emptyShortsText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 32.dp)
+                    )
+                }
+
+                else -> {
+                    LogeOnShortsGrid(
+                        shortItems = userShorts,
+                        onShortClick = onShortClick
+                    )
+                }
             }
         }
     }
@@ -322,6 +430,7 @@ private fun ProfileStatItem(
     count: Long,
     label: String,
     modifier: Modifier = Modifier,
+    labelColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onClick: (() -> Unit)? = null
 ) {
     Column(
@@ -334,18 +443,20 @@ private fun ProfileStatItem(
                     Modifier
                 }
             )
-            .padding(vertical = 2.dp, horizontal = 4.dp),
-        horizontalAlignment = Alignment.Start
+            .padding(vertical = 4.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
             text = formatCompactCount(count),
             style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
         )
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = labelColor,
+            maxLines = 1
         )
     }
 }

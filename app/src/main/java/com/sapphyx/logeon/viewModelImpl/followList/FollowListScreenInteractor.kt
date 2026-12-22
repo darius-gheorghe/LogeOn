@@ -37,10 +37,10 @@ class FollowListScreenInteractor @Inject constructor(
 
     private val initialTab: Int =
         (savedStateHandle.get<Int>(ParameterizedDestination.FollowList.ARG_INITIAL_TAB)
-            ?: ParameterizedDestination.FollowList.TAB_FOLLOWING)
+            ?: ParameterizedDestination.FollowList.TAB_FOLLOWERS)
             .coerceIn(
-                ParameterizedDestination.FollowList.TAB_FOLLOWING,
-                ParameterizedDestination.FollowList.TAB_FOLLOWERS
+                ParameterizedDestination.FollowList.TAB_FOLLOWERS,
+                ParameterizedDestination.FollowList.TAB_FOLLOWING
             )
 
     private val retryFollowingTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -97,8 +97,8 @@ class FollowListScreenInteractor @Inject constructor(
                 flowOf(
                     FollowListScreenResult.TabSelected(
                         action.tabIndex.coerceIn(
-                            ParameterizedDestination.FollowList.TAB_FOLLOWING,
-                            ParameterizedDestination.FollowList.TAB_FOLLOWERS
+                            ParameterizedDestination.FollowList.TAB_FOLLOWERS,
+                            ParameterizedDestination.FollowList.TAB_FOLLOWING
                         )
                     )
                 )

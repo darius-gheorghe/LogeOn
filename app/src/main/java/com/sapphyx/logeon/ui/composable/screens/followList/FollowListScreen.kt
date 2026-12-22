@@ -77,8 +77,9 @@ object FollowListScreen :
         processUiAction: (action: FollowListScreenAction) -> Unit
     ) {
         val snackbarHostState = remember { SnackbarHostState() }
+        val safeInitialTab = state.selectedTab.coerceIn(0, 1)
         val pagerState = rememberPagerState(
-            initialPage = state.selectedTab,
+            initialPage = safeInitialTab,
             pageCount = { 2 }
         )
         val coroutineScope = rememberCoroutineScope()
@@ -94,8 +95,9 @@ object FollowListScreen :
 
         // Sync pager page when state.selectedTab initializes or updates externally
         LaunchedEffect(state.selectedTab) {
-            if (pagerState.currentPage != state.selectedTab && !pagerState.isScrollInProgress) {
-                pagerState.scrollToPage(state.selectedTab)
+            val targetPage = state.selectedTab.coerceIn(0, 1)
+            if (pagerState.currentPage != targetPage && !pagerState.isScrollInProgress) {
+                pagerState.scrollToPage(targetPage)
             }
         }
 
@@ -111,8 +113,8 @@ object FollowListScreen :
         }
 
         val tabs = listOf(
-            stringResource(R.string.follow_list_following_tab),
-            stringResource(R.string.follow_list_followers_tab)
+            stringResource(R.string.follow_list_followers_tab),
+            stringResource(R.string.follow_list_following_tab)
         )
 
         val trimmedQuery = state.searchQuery.trim()
@@ -184,38 +186,7 @@ object FollowListScreen :
                     .padding(innerPadding)
             ) { page ->
                 when (page) {
-                    ParameterizedDestination.FollowList.TAB_FOLLOWING -> {
-                        FollowUsersPage(
-                            allUsersCount = state.followingUsers.size,
-                            users = state.filteredFollowingUsers,
-                            searchQuery = trimmedQuery,
-                            isLoading = state.isFollowingLoading,
-                            error = state.followingError,
-                            emptyMessage = stringResource(R.string.follow_list_empty_following),
-                            currentUid = state.currentUid,
-                            followingUserIds = state.followingUserIds,
-                            followerUserIds = state.followerUserIds,
-                            updatingFollowUserIds = state.updatingFollowUserIds,
-                            canRemoveFollowers = false,
-                            onRetryClick = {
-                                processUiAction(FollowListScreenAction.RetryFollowingClick)
-                            },
-                            onUserClick = { uid ->
-                                processUiAction(FollowListScreenAction.UserClick(uid))
-                            },
-                            onToggleFollowClick = { uid, currentlyFollowing ->
-                                processUiAction(
-                                    FollowListScreenAction.ToggleFollowClick(
-                                        userUid = uid,
-                                        currentlyFollowing = currentlyFollowing
-                                    )
-                                )
-                            },
-                            onRemoveFollowerClick = {}
-                        )
-                    }
-
-                    else -> {
+                    ParameterizedDestination.FollowList.TAB_FOLLOWERS -> {
                         FollowUsersPage(
                             allUsersCount = state.followerUsers.size,
                             users = state.filteredFollowerUsers,
@@ -247,6 +218,37 @@ object FollowListScreen :
                                     FollowListScreenAction.RequestRemoveFollowerClick(user)
                                 )
                             }
+                        )
+                    }
+
+                    else -> {
+                        FollowUsersPage(
+                            allUsersCount = state.followingUsers.size,
+                            users = state.filteredFollowingUsers,
+                            searchQuery = trimmedQuery,
+                            isLoading = state.isFollowingLoading,
+                            error = state.followingError,
+                            emptyMessage = stringResource(R.string.follow_list_empty_following),
+                            currentUid = state.currentUid,
+                            followingUserIds = state.followingUserIds,
+                            followerUserIds = state.followerUserIds,
+                            updatingFollowUserIds = state.updatingFollowUserIds,
+                            canRemoveFollowers = false,
+                            onRetryClick = {
+                                processUiAction(FollowListScreenAction.RetryFollowingClick)
+                            },
+                            onUserClick = { uid ->
+                                processUiAction(FollowListScreenAction.UserClick(uid))
+                            },
+                            onToggleFollowClick = { uid, currentlyFollowing ->
+                                processUiAction(
+                                    FollowListScreenAction.ToggleFollowClick(
+                                        userUid = uid,
+                                        currentlyFollowing = currentlyFollowing
+                                    )
+                                )
+                            },
+                            onRemoveFollowerClick = {}
                         )
                     }
                 }

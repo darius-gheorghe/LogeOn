@@ -26,14 +26,14 @@ class FollowListScreenViewModel @Inject constructor(
                 previousState.copy(
                     currentUid = result.currentUid,
                     targetUid = result.targetUid,
-                    selectedTab = result.initialTab
+                    selectedTab = result.initialTab.coerceIn(0, 1)
                 )
 
             is FollowListScreenResult.TargetUserLoaded ->
                 previousState.copy(targetUsername = result.username)
 
             is FollowListScreenResult.TabSelected ->
-                previousState.copy(selectedTab = result.tabIndex)
+                previousState.copy(selectedTab = result.tabIndex.coerceIn(0, 1))
 
             is FollowListScreenResult.SearchQueryUpdated ->
                 previousState.copy(
@@ -223,7 +223,7 @@ data class FollowListScreenState(
     val currentUid: String = "",
     val targetUid: String = "",
     val targetUsername: String = "",
-    val selectedTab: Int = ParameterizedDestination.FollowList.TAB_FOLLOWING,
+    val selectedTab: Int = ParameterizedDestination.FollowList.TAB_FOLLOWERS,
     val searchQuery: String = "",
     val isFollowingLoading: Boolean = true,
     val followingUsers: List<UserProfile> = emptyList(),
