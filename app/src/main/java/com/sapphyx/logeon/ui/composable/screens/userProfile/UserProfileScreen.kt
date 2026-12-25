@@ -217,6 +217,17 @@ object UserProfileScreen :
                             isShortsLoading = state.isShortsLoading,
                             shortsLoadError = state.shortsLoadError,
                             emptyShortsText = stringResource(R.string.user_profile_shorts_empty),
+                            hasMoreShorts = state.hasMoreShorts,
+                            isLoadingMoreShorts = state.isLoadingMoreShorts,
+                            onLoadMoreShorts = {
+                                val lastCreatedAt =
+                                    state.userShorts.lastOrNull()?.shortVideo?.createdAt
+                                if (lastCreatedAt != null && lastCreatedAt > 0L) {
+                                    processUiAction(
+                                        UserProfileScreenAction.LoadMoreShorts(lastCreatedAt)
+                                    )
+                                }
+                            },
                             selectedMediaTab = state.selectedMediaTab,
                             onSelectMediaTab = { tab ->
                                 processUiAction(UserProfileScreenAction.SelectMediaTab(tab))
@@ -225,6 +236,13 @@ object UserProfileScreen :
                             isRepostsLoading = state.isRepostsLoading,
                             repostsLoadError = state.repostsLoadError,
                             emptyRepostsText = stringResource(R.string.user_profile_reposts_empty),
+                            hasMoreReposts = state.hasMoreReposts,
+                            isLoadingMoreReposts = state.isLoadingMoreReposts,
+                            onLoadMoreReposts = {
+                                processUiAction(
+                                    UserProfileScreenAction.LoadMoreReposts(state.repostsNextCursor)
+                                )
+                            },
                             scrollState = scrollState,
                             topBarPadding = topPadding,
                             topBarBottomPx = topBarBottomPx,
@@ -308,6 +326,28 @@ object UserProfileScreen :
                 repostedShortIds = state.repostedShortIds,
                 onActiveShortChanged = { nextShort ->
                     processUiAction(UserProfileScreenAction.ShortClicked(nextShort))
+                    val currentIndex = shortsList.indexOfFirst { it.shortId == nextShort.shortId }
+                    if (currentIndex >= shortsList.lastIndex - 1) {
+                        when (state.selectedMediaTab) {
+                            ProfileMediaTab.SHORTS -> {
+                                val lastCreatedAt =
+                                    state.userShorts.lastOrNull()?.shortVideo?.createdAt
+                                if (state.hasMoreShorts && !state.isLoadingMoreShorts && lastCreatedAt != null && lastCreatedAt > 0L) {
+                                    processUiAction(
+                                        UserProfileScreenAction.LoadMoreShorts(lastCreatedAt)
+                                    )
+                                }
+                            }
+
+                            ProfileMediaTab.REPOSTS -> {
+                                if (state.hasMoreReposts && !state.isLoadingMoreReposts) {
+                                    processUiAction(
+                                        UserProfileScreenAction.LoadMoreReposts(state.repostsNextCursor)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 },
                 onLikeClick = { short, currentlyLiked ->
                     processUiAction(UserProfileScreenAction.ToggleLikeClick(short, currentlyLiked))

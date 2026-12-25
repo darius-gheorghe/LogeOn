@@ -55,6 +55,12 @@ class UserProfileScreenInteractor @Inject constructor(
     @Volatile
     private var latestIsFollowing = false
 
+    @Volatile
+    private var isLoadingMoreShortsInFlight = false
+
+    @Volatile
+    private var isLoadingMoreRepostsInFlight = false
+
     private val currentUidFlow: Flow<String> = authRepository.observeCurrentUserId()
         .distinctUntilChanged()
 
@@ -176,6 +182,12 @@ class UserProfileScreenInteractor @Inject constructor(
                     comment = action.comment,
                     shouldPin = action.shouldPin
                 )
+
+            is UserProfileScreenAction.LoadMoreShorts ->
+                handleLoadMoreShorts(action.lastCreatedAt)
+
+            is UserProfileScreenAction.LoadMoreReposts ->
+                handleLoadMoreReposts(action.lastRepostedAt)
         }
 
     fun createInitialState(): UserProfileScreenState {
@@ -725,6 +737,108 @@ class UserProfileScreenInteractor @Inject constructor(
                     e.message ?: DEFAULT_COMMENT_PIN_ERROR
                 )
             )
+        }
+    }
+
+    private fun handleLoadMoreShorts(
+        lastCreatedAt: Long
+    ): Flow<UserProfileScreenResult> = flow {
+        if (targetUid.isBlank() || lastCreatedAt <= 0L || isLoadingMoreShortsInFlight) return@flow
+        isLoadingMoreShortsInFlight = true
+        emit(UserProfileScreenResult.ShortsLoadingMore)
+        try {
+            val nextShorts = videoRepository.loadMoreUserShorts(
+                uid = targetUid,
+                lastCreatedAt = lastCreatedAt
+            )
+            val currentUid = authRepository.currentUser?.uid.orEmpty()
+            val shortIds = nextShorts.map { it.shortId }
+            val likedIds = if (currentUid.isNotBlank() && shortIds.isNotEmpty()) {
+                videoRepository.getLikedShortIds(uid = currentUid, shortIds = shortIds)
+            } else {
+                emptySet()
+            }
+            val repostedIds = if (currentUid.isNotBlank() && shortIds.isNotEmpty()) {
+                videoRepository.getRepostedShortIds(uid = currentUid, shortIds = shortIds)
+            } else {
+                emptySet()
+            }
+            emit(
+                UserProfileScreenResult.ShortsPageLoaded(
+                    newShortItems = nextShorts.map { video ->
+                        ProfileShortItem(
+                            shortVideo = video,
+                            formattedDuration = videoRepository.formatDurationSeconds(video.durationMs)
+                        )
+                    },
+                    likedShortIds = likedIds,
+                    repostedShortIds = repostedIds,
+                    hasMore = nextShorts.size >= VideoRepository.PROFILE_SHORTS_PAGE_SIZE.toInt()
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emit(
+                UserProfileScreenResult.ShortsPageLoaded(
+                    newShortItems = emptyList(),
+                    hasMore = false
+                )
+            )
+        } finally {
+            isLoadingMoreShortsInFlight = false
+        }
+    }
+
+    private fun handleLoadMoreReposts(
+        lastRepostedAt: Long?
+    ): Flow<UserProfileScreenResult> = flow {
+        if (targetUid.isBlank() || isLoadingMoreRepostsInFlight) return@flow
+        isLoadingMoreRepostsInFlight = true
+        emit(UserProfileScreenResult.RepostsLoadingMore)
+        try {
+            val page = videoRepository.loadMoreUserRepostedShorts(
+                uid = targetUid,
+                lastRepostedAt = lastRepostedAt
+            )
+            val currentUid = authRepository.currentUser?.uid.orEmpty()
+            val shortIds = page.shorts.map { it.shortId }
+            val likedIds = if (currentUid.isNotBlank() && shortIds.isNotEmpty()) {
+                videoRepository.getLikedShortIds(uid = currentUid, shortIds = shortIds)
+            } else {
+                emptySet()
+            }
+            val repostedIds = if (currentUid.isNotBlank() && shortIds.isNotEmpty()) {
+                videoRepository.getRepostedShortIds(uid = currentUid, shortIds = shortIds)
+            } else {
+                emptySet()
+            }
+            emit(
+                UserProfileScreenResult.RepostsPageLoaded(
+                    newRepostItems = page.shorts.map { video ->
+                        ProfileShortItem(
+                            shortVideo = video,
+                            formattedDuration = videoRepository.formatDurationSeconds(video.durationMs)
+                        )
+                    },
+                    likedShortIds = likedIds,
+                    repostedShortIds = repostedIds,
+                    lastRepostedAt = page.lastRepostedAt,
+                    hasMore = page.hasMore
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emit(
+                UserProfileScreenResult.RepostsPageLoaded(
+                    newRepostItems = emptyList(),
+                    lastRepostedAt = lastRepostedAt,
+                    hasMore = false
+                )
+            )
+        } finally {
+            isLoadingMoreRepostsInFlight = false
         }
     }
 

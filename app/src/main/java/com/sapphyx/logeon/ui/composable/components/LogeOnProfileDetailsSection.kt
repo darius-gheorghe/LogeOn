@@ -42,6 +42,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,9 +59,11 @@ import androidx.compose.ui.unit.dp
 import com.sapphyx.logeon.R
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.ui.model.ProfileShortItem
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 private const val COLLAPSED_BIO_LINES = 3
 private const val MAX_EXPANDED_BIO_LINES = 8
+private const val PAGINATION_SCROLL_THRESHOLD_PX = 300
 
 enum class ProfileMediaTab {
     SHORTS,
@@ -87,6 +90,12 @@ fun LogeOnProfileDetailsSection(
     isRepostsLoading: Boolean = false,
     repostsLoadError: String? = null,
     emptyRepostsText: String = "",
+    hasMoreShorts: Boolean = false,
+    isLoadingMoreShorts: Boolean = false,
+    onLoadMoreShorts: () -> Unit = {},
+    hasMoreReposts: Boolean = false,
+    isLoadingMoreReposts: Boolean = false,
+    onLoadMoreReposts: () -> Unit = {},
     selectedMediaTab: ProfileMediaTab = ProfileMediaTab.SHORTS,
     onSelectMediaTab: (ProfileMediaTab) -> Unit = {},
     scrollState: ScrollState = rememberScrollState(),
@@ -124,6 +133,42 @@ fun LogeOnProfileDetailsSection(
 
     LaunchedEffect(isUsernameScrolledPast) {
         onUsernameScrolledPastChange(isUsernameScrolledPast)
+    }
+
+    val activeHasMore = when (selectedMediaTab) {
+        ProfileMediaTab.SHORTS -> hasMoreShorts
+        ProfileMediaTab.REPOSTS -> hasMoreReposts
+    }
+    val activeLoadingMore = when (selectedMediaTab) {
+        ProfileMediaTab.SHORTS -> isLoadingMoreShorts
+        ProfileMediaTab.REPOSTS -> isLoadingMoreReposts
+    }
+    val activeItemCount = when (selectedMediaTab) {
+        ProfileMediaTab.SHORTS -> userShorts.size
+        ProfileMediaTab.REPOSTS -> repostedShorts.size
+    }
+
+    LaunchedEffect(
+        scrollState,
+        selectedMediaTab,
+        activeHasMore,
+        activeLoadingMore,
+        activeItemCount
+    ) {
+        if (!activeHasMore || activeLoadingMore || activeItemCount == 0) return@LaunchedEffect
+        snapshotFlow {
+            val max = scrollState.maxValue
+            max > 0 && scrollState.value >= (max - PAGINATION_SCROLL_THRESHOLD_PX).coerceAtLeast(0)
+        }
+            .distinctUntilChanged()
+            .collect { shouldLoadMore ->
+                if (shouldLoadMore) {
+                    when (selectedMediaTab) {
+                        ProfileMediaTab.SHORTS -> onLoadMoreShorts()
+                        ProfileMediaTab.REPOSTS -> onLoadMoreReposts()
+                    }
+                }
+            }
     }
 
     Column(
@@ -203,8 +248,7 @@ fun LogeOnProfileDetailsSection(
                     )
                 }
             }
-
-            // 3. Equal-width Centered Stats Cluster so middle stat aligns with avatar & name
+// 3. Equal-width Centered Stats Cluster so middle stat aligns with avatar & name
             Spacer(modifier = Modifier.height(14.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -217,12 +261,10 @@ fun LogeOnProfileDetailsSection(
                     onClick = onFollowersClick,
                     modifier = Modifier.weight(1f)
                 )
-
                 VerticalDivider(
                     modifier = Modifier.height(32.dp),
                     color = MaterialTheme.colorScheme.outlineVariant
                 )
-
                 ProfileStatItem(
                     count = followingCount,
                     label = stringResource(R.string.profile_stat_following),
@@ -230,12 +272,10 @@ fun LogeOnProfileDetailsSection(
                     onClick = onFollowingClick,
                     modifier = Modifier.weight(1f)
                 )
-
                 VerticalDivider(
                     modifier = Modifier.height(32.dp),
                     color = MaterialTheme.colorScheme.outlineVariant
                 )
-
                 ProfileStatItem(
                     count = totalViews,
                     label = stringResource(R.string.profile_stat_views),
@@ -244,19 +284,19 @@ fun LogeOnProfileDetailsSection(
                 )
             }
         }
-        // Body Content
+// Body Content
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .padding(top = 8.dp, bottom = 16.dp)
         ) {
-            // 4. Optional Action Row (Follow button on UserProfileScreen)
+// 4. Optional Action Row (Follow button on UserProfileScreen)
             if (actionContent != null) {
                 actionContent()
                 Spacer(modifier = Modifier.height(16.dp))
             }
-            // 5. Left-Aligned Metadata & Elevated Bio Card
+// 5. Left-Aligned Metadata & Elevated Bio Card
             var isBioExpanded by rememberSaveable(bio) { mutableStateOf(false) }
             var isBioOverflowing by remember(bio) { mutableStateOf(false) }
             val canExpandBio = !bio.isNullOrBlank() && (isBioOverflowing || isBioExpanded)
@@ -264,7 +304,7 @@ fun LogeOnProfileDetailsSection(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Fixed 20.dp Age row (prevents layout jump while Firestore loads)
+// Fixed 20.dp Age row (prevents layout jump while Firestore loads)
                 Row(
                     modifier = Modifier.height(20.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -284,7 +324,7 @@ fun LogeOnProfileDetailsSection(
                         )
                     }
                 }
-                // Fixed 20.dp Country row (prevents layout jump while Firestore loads)
+// Fixed 20.dp Country row (prevents layout jump while Firestore loads)
                 Row(
                     modifier = Modifier.height(20.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -304,7 +344,7 @@ fun LogeOnProfileDetailsSection(
                         )
                     }
                 }
-                // Slightly elevated Bio card (only rendered when bio is present)
+// Slightly elevated Bio card (only rendered when bio is present)
                 if (!bio.isNullOrBlank()) {
                     val cardSurfaceColor = MaterialTheme.colorScheme.surfaceContainerLow
                     Surface(
@@ -373,7 +413,7 @@ fun LogeOnProfileDetailsSection(
             Spacer(modifier = Modifier.height(16.dp))
             HorizontalDivider()
             Spacer(modifier = Modifier.height(8.dp))
-            // 6. Shorts / Reposts Tab Switcher
+// 6. Shorts / Reposts Tab Switcher
             PrimaryTabRow(
                 selectedTabIndex = selectedMediaTab.ordinal,
                 containerColor = Color.Transparent,
@@ -496,6 +536,16 @@ fun LogeOnProfileDetailsSection(
                         shortItems = activeItems,
                         onShortClick = onShortClick
                     )
+                    if (activeLoadingMore) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                        }
+                    }
                 }
             }
         }

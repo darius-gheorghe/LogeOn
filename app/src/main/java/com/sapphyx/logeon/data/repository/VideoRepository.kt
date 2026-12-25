@@ -84,6 +84,7 @@ class VideoRepository @OptIn(UnstableApi::class)
 
     private val userShortsFlowCache = ConcurrentHashMap<String, SharedFlow<UserShortsState>>()
     private val userRepostsFlowCache = ConcurrentHashMap<String, SharedFlow<UserShortsState>>()
+    private val initialRepostCursorByUid = ConcurrentHashMap<String, Long>()
     private val feedCache = ConcurrentHashMap<String, CachedFeedEntry>()
     private val shortMetadataCache = ConcurrentHashMap<String, CachedShortEntry>()
     private val tasteProfileFlowCache = ConcurrentHashMap<String, SharedFlow<UserTasteProfile>>()
@@ -148,6 +149,7 @@ class VideoRepository @OptIn(UnstableApi::class)
         recordedWatchSignals.clear()
         userShortsFlowCache.clear()
         userRepostsFlowCache.clear()
+        initialRepostCursorByUid.clear()
         commentsFlowCache.clear()
         viewedShortIdsSession.clear()
         likedCommentsCache.clear()
@@ -165,6 +167,8 @@ class VideoRepository @OptIn(UnstableApi::class)
 
                 val registration = firestore.collection(SHORTS_COLLECTION)
                     .whereEqualTo(FIELD_AUTHOR_UID, uid)
+                    .orderBy(FIELD_CREATED_AT, Query.Direction.DESCENDING)
+                    .limit(PROFILE_SHORTS_PAGE_SIZE)
                     .addSnapshotListener { snapshot, error ->
                         if (error != null) {
                             Log.e(LOG_TAG, LOG_OBSERVE_SHORTS_ERROR, error)
@@ -174,7 +178,6 @@ class VideoRepository @OptIn(UnstableApi::class)
 
                         val shortVideos = snapshot?.documents
                             ?.mapNotNull { it.toObject(ShortVideo::class.java) }
-                            ?.sortedByDescending { it.createdAt }
                             .orEmpty()
                         cacheShorts(shortVideos)
                         trySend(UserShortsState.Success(shortVideos))
@@ -189,6 +192,31 @@ class VideoRepository @OptIn(UnstableApi::class)
         }
     }
 
+    suspend fun loadMoreUserShorts(
+        uid: String,
+        lastCreatedAt: Long,
+        pageSize: Long = PROFILE_SHORTS_PAGE_SIZE
+    ): List<ShortVideo> {
+        if (uid.isBlank() || lastCreatedAt <= 0L) return emptyList()
+        return try {
+            val snap = firestore.collection(SHORTS_COLLECTION)
+                .whereEqualTo(FIELD_AUTHOR_UID, uid)
+                .orderBy(FIELD_CREATED_AT, Query.Direction.DESCENDING)
+                .startAfter(lastCreatedAt)
+                .limit(pageSize)
+                .get()
+                .await()
+            val shorts = snap.documents.mapNotNull { it.toObject(ShortVideo::class.java) }
+            cacheShorts(shorts)
+            shorts
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_OBSERVE_SHORTS_ERROR, e)
+            emptyList()
+        }
+    }
+
     fun observeUserRepostedShorts(uid: String): Flow<UserShortsState> {
         if (uid.isBlank()) return flowOf(UserShortsState.Success(emptyList()))
         return userRepostsFlowCache.getOrPut(uid) {
@@ -199,6 +227,7 @@ class VideoRepository @OptIn(UnstableApi::class)
                     .document(uid)
                     .collection(REPOSTED_SHORTS_SUBCOLLECTION)
                     .orderBy(FIELD_REPOSTED_AT, Query.Direction.DESCENDING)
+                    .limit(PROFILE_SHORTS_PAGE_SIZE)
                     .addSnapshotListener { snapshot, error ->
                         if (error != null) {
                             Log.e(LOG_TAG, LOG_OBSERVE_REPOSTS_ERROR, error)
@@ -206,21 +235,21 @@ class VideoRepository @OptIn(UnstableApi::class)
                             return@addSnapshotListener
                         }
 
-                        val orderedShortIds = snapshot?.documents?.map { it.id }.orEmpty()
-
-                        repostedShortsCache.keys.removeAll {
-                            it.startsWith("$uid$CACHE_KEY_SEPARATOR")
+                        val docs = snapshot?.documents.orEmpty()
+                        val orderedShortIds = docs.map { it.id }
+                        val oldestRepostedAt = docs.lastOrNull()?.getLong(FIELD_REPOSTED_AT)
+                        if (oldestRepostedAt != null) {
+                            initialRepostCursorByUid[uid] = oldestRepostedAt
+                        } else {
+                            initialRepostCursorByUid.remove(uid)
                         }
                         for (shortId in orderedShortIds) {
                             repostedShortsCache["$uid$CACHE_KEY_SEPARATOR$shortId"] = true
                         }
-                        repostedShortsHydratedUids.add(uid)
-
                         if (orderedShortIds.isEmpty()) {
                             trySend(UserShortsState.Success(emptyList()))
                             return@addSnapshotListener
                         }
-
                         launch {
                             try {
                                 val hydratedShorts = fetchShortsByIdsWithCache(orderedShortIds)
@@ -239,6 +268,43 @@ class VideoRepository @OptIn(UnstableApi::class)
                 started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
                 replay = 1
             )
+        }
+    }
+
+    suspend fun loadMoreUserRepostedShorts(
+        uid: String,
+        lastRepostedAt: Long?,
+        pageSize: Long = PROFILE_SHORTS_PAGE_SIZE
+    ): RepostedShortsPage {
+        val cursor = lastRepostedAt ?: initialRepostCursorByUid[uid]
+        if (uid.isBlank() || cursor == null || cursor <= 0L) {
+            return RepostedShortsPage(emptyList(), null, hasMore = false)
+        }
+        return try {
+            val snap = firestore.collection(USERS_COLLECTION)
+                .document(uid)
+                .collection(REPOSTED_SHORTS_SUBCOLLECTION)
+                .orderBy(FIELD_REPOSTED_AT, Query.Direction.DESCENDING)
+                .startAfter(cursor)
+                .limit(pageSize)
+                .get()
+                .await()
+            val orderedShortIds = snap.documents.map { it.id }
+            val nextCursor = snap.documents.lastOrNull()?.getLong(FIELD_REPOSTED_AT)
+            for (shortId in orderedShortIds) {
+                repostedShortsCache["$uid$CACHE_KEY_SEPARATOR$shortId"] = true
+            }
+            val hydratedShorts = fetchShortsByIdsWithCache(orderedShortIds)
+            RepostedShortsPage(
+                shorts = hydratedShorts,
+                lastRepostedAt = nextCursor,
+                hasMore = snap.size() >= pageSize.toInt()
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, LOG_OBSERVE_REPOSTS_ERROR, e)
+            RepostedShortsPage(emptyList(), null, hasMore = false)
         }
     }
 
@@ -467,6 +533,7 @@ class VideoRepository @OptIn(UnstableApi::class)
             }
             userShortsFlowCache.remove(uid)
             userRepostsFlowCache.remove(uid)
+            initialRepostCursorByUid.remove(uid)
             feedCache.clear()
             tasteProfileFlowCache.remove(uid)
             tasteProfileCache.remove(uid)
@@ -1493,6 +1560,7 @@ class VideoRepository @OptIn(UnstableApi::class)
     }
 
     companion object {
+        const val PROFILE_SHORTS_PAGE_SIZE = 9L
         const val TARGET_VIDEO_BITRATE_BPS = 1_200_000
         const val MAX_SHORT_DURATION_MS = 60_000L
         const val MAX_SHORT_SIZE_BYTES = 12L * 1024L * 1024L
@@ -1596,3 +1664,9 @@ sealed interface UserShortsState {
     data class Success(val shortVideos: List<ShortVideo>) : UserShortsState
     data class Error(val message: String) : UserShortsState
 }
+
+data class RepostedShortsPage(
+    val shorts: List<ShortVideo>,
+    val lastRepostedAt: Long?,
+    val hasMore: Boolean
+)

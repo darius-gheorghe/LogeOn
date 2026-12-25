@@ -62,27 +62,41 @@ class UserProfileScreenViewModel @Inject constructor(
                 previousState.copy(isShortsLoading = true, shortsLoadError = null)
 
             is UserProfileScreenResult.ShortsLoaded -> {
-                val validIds = result.items.mapTo(mutableSetOf()) { it.shortVideo.shortId }
-                val repostIds =
-                    previousState.repostedShorts.mapTo(mutableSetOf()) { it.shortVideo.shortId }
-                val retainedLikes = previousState.likedShortIds.filterTo(mutableSetOf()) {
-                    it !in validIds && it in repostIds
-                }
-                val retainedReposts = previousState.repostedShortIds.filterTo(mutableSetOf()) {
-                    it !in validIds && it in repostIds
+                val liveIds = result.items.mapTo(mutableSetOf()) { it.shortVideo.shortId }
+                val olderLoaded =
+                    previousState.userShorts.filterNot { it.shortVideo.shortId in liveIds }
+                val mergedShorts = result.items + olderLoaded
+                val hasMore = if (previousState.userShorts.isEmpty()) {
+                    result.items.size >= VideoRepository.PROFILE_SHORTS_PAGE_SIZE.toInt()
+                } else {
+                    previousState.hasMoreShorts
                 }
                 previousState.copy(
                     isShortsLoading = false,
                     shortsLoadError = null,
-                    userShorts = result.items,
-                    likedShortIds = retainedLikes + result.likedShortIds,
-                    repostedShortIds = retainedReposts + result.repostedShortIds,
+                    userShorts = mergedShorts,
+                    hasMoreShorts = hasMore,
+                    likedShortIds = previousState.likedShortIds + result.likedShortIds,
+                    repostedShortIds = previousState.repostedShortIds + result.repostedShortIds,
                     activeShort = previousState.activeShort?.let { current ->
-                        result.items.find { it.shortVideo.shortId == current.shortId }?.shortVideo
+                        mergedShorts.find { it.shortVideo.shortId == current.shortId }?.shortVideo
                             ?: current
                     }
                 )
             }
+
+            is UserProfileScreenResult.ShortsLoadingMore -> previousState.copy(
+                isLoadingMoreShorts = true
+            )
+
+            is UserProfileScreenResult.ShortsPageLoaded -> previousState.copy(
+                isLoadingMoreShorts = false,
+                userShorts = (previousState.userShorts + result.newShortItems)
+                    .distinctBy { it.shortVideo.shortId },
+                likedShortIds = previousState.likedShortIds + result.likedShortIds,
+                repostedShortIds = previousState.repostedShortIds + result.repostedShortIds,
+                hasMoreShorts = result.hasMore
+            )
 
             is UserProfileScreenResult.ShortsError ->
                 previousState.copy(
@@ -94,27 +108,43 @@ class UserProfileScreenViewModel @Inject constructor(
                 previousState.copy(isRepostsLoading = true, repostsLoadError = null)
 
             is UserProfileScreenResult.RepostsLoaded -> {
-                val validIds = result.items.mapTo(mutableSetOf()) { it.shortVideo.shortId }
-                val userIds =
-                    previousState.userShorts.mapTo(mutableSetOf()) { it.shortVideo.shortId }
-                val retainedLikes = previousState.likedShortIds.filterTo(mutableSetOf()) {
-                    it !in validIds && it in userIds
-                }
-                val retainedReposts = previousState.repostedShortIds.filterTo(mutableSetOf()) {
-                    it !in validIds && it in userIds
+                val liveIds = result.items.mapTo(mutableSetOf()) { it.shortVideo.shortId }
+                val olderLoaded =
+                    previousState.repostedShorts.filterNot { it.shortVideo.shortId in liveIds }
+                val mergedReposts = result.items + olderLoaded
+                val hasMore = if (previousState.repostedShorts.isEmpty()) {
+                    result.items.size >= VideoRepository.PROFILE_SHORTS_PAGE_SIZE.toInt()
+                } else {
+                    previousState.hasMoreReposts
                 }
                 previousState.copy(
                     isRepostsLoading = false,
                     repostsLoadError = null,
-                    repostedShorts = result.items,
-                    likedShortIds = retainedLikes + result.likedShortIds,
-                    repostedShortIds = retainedReposts + result.repostedShortIds,
+                    repostedShorts = mergedReposts,
+                    hasMoreReposts = hasMore,
+                    repostsNextCursor = if (previousState.repostedShorts.isEmpty()) null else previousState.repostsNextCursor,
+                    likedShortIds = previousState.likedShortIds + result.likedShortIds,
+                    repostedShortIds = previousState.repostedShortIds + result.repostedShortIds,
                     activeShort = previousState.activeShort?.let { current ->
-                        result.items.find { it.shortVideo.shortId == current.shortId }?.shortVideo
+                        mergedReposts.find { it.shortVideo.shortId == current.shortId }?.shortVideo
                             ?: current
                     }
                 )
             }
+
+            is UserProfileScreenResult.RepostsLoadingMore -> previousState.copy(
+                isLoadingMoreReposts = true
+            )
+
+            is UserProfileScreenResult.RepostsPageLoaded -> previousState.copy(
+                isLoadingMoreReposts = false,
+                repostedShorts = (previousState.repostedShorts + result.newRepostItems)
+                    .distinctBy { it.shortVideo.shortId },
+                likedShortIds = previousState.likedShortIds + result.likedShortIds,
+                repostedShortIds = previousState.repostedShortIds + result.repostedShortIds,
+                repostsNextCursor = result.lastRepostedAt ?: previousState.repostsNextCursor,
+                hasMoreReposts = result.hasMore
+            )
 
             is UserProfileScreenResult.RepostsError ->
                 previousState.copy(
@@ -709,6 +739,11 @@ data class UserProfileScreenState(
     val isFollowing: Boolean = false,
     val isFollowUpdating: Boolean = false,
     val isFollower: Boolean = false,
+    val hasMoreShorts: Boolean = false,
+    val isLoadingMoreShorts: Boolean = false,
+    val hasMoreReposts: Boolean = false,
+    val isLoadingMoreReposts: Boolean = false,
+    val repostsNextCursor: Long? = null,
 )
 
 sealed interface UserProfileScreenAction {
@@ -768,11 +803,15 @@ sealed interface UserProfileScreenAction {
 
     data object FollowingClick : UserProfileScreenAction
     data object FollowersClick : UserProfileScreenAction
+
     data class TogglePinCommentClick(
         val shortVideo: ShortVideo,
         val comment: ShortComment,
         val shouldPin: Boolean
     ) : UserProfileScreenAction
+
+    data class LoadMoreShorts(val lastCreatedAt: Long) : UserProfileScreenAction
+    data class LoadMoreReposts(val lastRepostedAt: Long?) : UserProfileScreenAction
 }
 
 sealed interface UserProfileScreenEffect {
@@ -894,4 +933,21 @@ sealed interface UserProfileScreenResult {
     ) : UserProfileScreenResult
 
     data class CommentPinError(val message: String) : UserProfileScreenResult
+
+    data object ShortsLoadingMore : UserProfileScreenResult
+    data class ShortsPageLoaded(
+        val newShortItems: List<ProfileShortItem>,
+        val likedShortIds: Set<String> = emptySet(),
+        val repostedShortIds: Set<String> = emptySet(),
+        val hasMore: Boolean
+    ) : UserProfileScreenResult
+
+    data object RepostsLoadingMore : UserProfileScreenResult
+    data class RepostsPageLoaded(
+        val newRepostItems: List<ProfileShortItem>,
+        val likedShortIds: Set<String> = emptySet(),
+        val repostedShortIds: Set<String> = emptySet(),
+        val lastRepostedAt: Long?,
+        val hasMore: Boolean
+    ) : UserProfileScreenResult
 }

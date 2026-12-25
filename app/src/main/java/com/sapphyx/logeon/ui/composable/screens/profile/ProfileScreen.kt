@@ -293,6 +293,15 @@ object ProfileScreen :
                             isShortsLoading = state.isShortsLoading,
                             shortsLoadError = state.shortsLoadError,
                             emptyShortsText = stringResource(R.string.profile_shorts_empty),
+                            hasMoreShorts = state.hasMoreShorts,
+                            isLoadingMoreShorts = state.isLoadingMoreShorts,
+                            onLoadMoreShorts = {
+                                val lastCreatedAt =
+                                    state.userShorts.lastOrNull()?.shortVideo?.createdAt
+                                if (lastCreatedAt != null && lastCreatedAt > 0L) {
+                                    processUiAction(ProfileScreenAction.LoadMoreShorts(lastCreatedAt))
+                                }
+                            },
                             selectedMediaTab = state.selectedMediaTab,
                             onSelectMediaTab = { tab ->
                                 processUiAction(ProfileScreenAction.SelectMediaTab(tab))
@@ -301,6 +310,13 @@ object ProfileScreen :
                             isRepostsLoading = state.isRepostsLoading,
                             repostsLoadError = state.repostsLoadError,
                             emptyRepostsText = stringResource(R.string.profile_reposts_empty),
+                            hasMoreReposts = state.hasMoreReposts,
+                            isLoadingMoreReposts = state.isLoadingMoreReposts,
+                            onLoadMoreReposts = {
+                                processUiAction(
+                                    ProfileScreenAction.LoadMoreReposts(state.repostsNextCursor)
+                                )
+                            },
                             scrollState = scrollState,
                             topBarPadding = topPadding,
                             topBarBottomPx = topBarBottomPx,
@@ -399,6 +415,28 @@ object ProfileScreen :
                 repostedShortIds = state.repostedShortIds,
                 onActiveShortChanged = { nextShort ->
                     processUiAction(ProfileScreenAction.ShortClicked(nextShort))
+                    val currentIndex = shortsList.indexOfFirst { it.shortId == nextShort.shortId }
+                    if (currentIndex >= shortsList.lastIndex - 1) {
+                        when (state.selectedMediaTab) {
+                            ProfileMediaTab.SHORTS -> {
+                                val lastCreatedAt =
+                                    state.userShorts.lastOrNull()?.shortVideo?.createdAt
+                                if (state.hasMoreShorts && !state.isLoadingMoreShorts && lastCreatedAt != null && lastCreatedAt > 0L) {
+                                    processUiAction(
+                                        ProfileScreenAction.LoadMoreShorts(lastCreatedAt)
+                                    )
+                                }
+                            }
+
+                            ProfileMediaTab.REPOSTS -> {
+                                if (state.hasMoreReposts && !state.isLoadingMoreReposts) {
+                                    processUiAction(
+                                        ProfileScreenAction.LoadMoreReposts(state.repostsNextCursor)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 },
                 onLikeClick = { short, currentlyLiked ->
                     processUiAction(ProfileScreenAction.ToggleLikeClick(short, currentlyLiked))
