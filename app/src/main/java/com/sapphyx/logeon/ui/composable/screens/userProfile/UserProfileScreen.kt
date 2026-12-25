@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -51,6 +52,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.util.UnstableApi
 import com.sapphyx.logeon.R
 import com.sapphyx.logeon.ui.composable.baseScreen.BaseScreen
@@ -88,6 +92,20 @@ object UserProfileScreen :
                     is UserProfileScreenEffect.ShowSnackbar ->
                         snackbarHostState.showSnackbar(currentEffect.message)
                 }
+            }
+        }
+
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_STOP) {
+                    processUiAction(UserProfileScreenAction.FlushPendingUpdates)
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+                processUiAction(UserProfileScreenAction.FlushPendingUpdates)
             }
         }
 
@@ -316,6 +334,20 @@ object UserProfileScreen :
                 }
                 sourceItems.map { it.shortVideo }.ifEmpty { listOf(activeShort) }
             }
+
+            LaunchedEffect(activeShort.shortId, shortsList) {
+                val currentIndex = shortsList.indexOfFirst { it.shortId == activeShort.shortId }
+                if (currentIndex >= 0) {
+                    val upcomingUrls = shortsList
+                        .drop(currentIndex + 1)
+                        .take(3)
+                        .mapNotNull { it.videoUrl.takeIf { url -> url.isNotBlank() } }
+                    if (upcomingUrls.isNotEmpty()) {
+                        processUiAction(UserProfileScreenAction.PrecacheUpcomingShorts(upcomingUrls))
+                    }
+                }
+            }
+
             LogeOnFullScreenShortPlayerDialog(
                 shorts = shortsList,
                 initialShort = activeShort,

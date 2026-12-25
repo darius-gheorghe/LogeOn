@@ -206,12 +206,12 @@ class ProfileScreenInteractor @Inject constructor(
                 flowOf(ProfileScreenResult.MediaTabSelected(action.tab))
 
             is ProfileScreenAction.ShortClicked -> {
-                commentsQueryFlow.value = null
+                clearActiveCommentLikeScope()
                 flowOf(ProfileScreenResult.OpenShortPlayer(action.shortVideo))
             }
 
             is ProfileScreenAction.CloseShortPlayerClick -> {
-                commentsQueryFlow.value = null
+                clearActiveCommentLikeScope()
                 flowOf(ProfileScreenResult.CloseShortPlayer)
             }
 
@@ -230,7 +230,7 @@ class ProfileScreenInteractor @Inject constructor(
             }
 
             is ProfileScreenAction.DismissCommentsClick -> {
-                commentsQueryFlow.value = null
+                clearActiveCommentLikeScope()
                 flowOf(ProfileScreenResult.CommentsSheetDismissed)
             }
 
@@ -304,6 +304,15 @@ class ProfileScreenInteractor @Inject constructor(
 
             is ProfileScreenAction.LoadMoreReposts ->
                 handleLoadMoreReposts(action.lastRepostedAt)
+
+            is ProfileScreenAction.PrecacheUpcomingShorts -> {
+                videoRepository.precacheUpcomingShorts(action.videoUrls)
+                emptyFlow()
+            }
+
+            is ProfileScreenAction.FlushPendingUpdates -> flow {
+                videoRepository.flushPendingUpdates()
+            }
         }
 
     fun createInitialState(): ProfileScreenState {
@@ -635,7 +644,7 @@ class ProfileScreenInteractor @Inject constructor(
         emit(ProfileScreenResult.DeletingShort)
         try {
             videoRepository.deleteShort(uid = uid, shortId = shortId)
-            commentsQueryFlow.value = null
+            clearActiveCommentLikeScope()
             emit(ProfileScreenResult.DeleteShortSuccess)
         } catch (e: CancellationException) {
             throw e
@@ -962,6 +971,15 @@ class ProfileScreenInteractor @Inject constructor(
             )
         } finally {
             isLoadingMoreRepostsInFlight = false
+        }
+    }
+
+    private fun clearActiveCommentLikeScope() {
+        val dismissedShortId = commentsQueryFlow.value?.first
+        val uid = authRepository.currentUser?.uid.orEmpty()
+        commentsQueryFlow.value = null
+        if (uid.isNotBlank() && !dismissedShortId.isNullOrBlank()) {
+            videoRepository.clearCommentLikeScope(uid = uid, shortId = dismissedShortId)
         }
     }
 

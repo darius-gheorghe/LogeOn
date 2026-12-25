@@ -43,8 +43,6 @@ class PulseScreenInteractor @Inject constructor(
 
     private val feedRefreshTrigger = MutableSharedFlow<Boolean>(extraBufferCapacity = 1)
     private val activeCommentsSession = MutableStateFlow<Pair<String, CommentSortOption>?>(null)
-
-    private val precachedUrls = Collections.synchronizedSet(mutableSetOf<String>())
     private val inFlightFollowUids = Collections.synchronizedSet(mutableSetOf<String>())
     private val inFlightLikeShortIds = Collections.synchronizedSet(mutableSetOf<String>())
     private val inFlightRepostShortIds = Collections.synchronizedSet(mutableSetOf<String>())
@@ -59,7 +57,6 @@ class PulseScreenInteractor @Inject constructor(
             if (prev != null && prev != uid) {
                 userRepository.clearUserCaches()
                 videoRepository.clearSessionCaches()
-                precachedUrls.clear()
             }
             lastObservedUid = uid
         }
@@ -115,11 +112,6 @@ class PulseScreenInteractor @Inject constructor(
                 flowOf(PulseScreenResult.CommentsSheetOpened(action.shortVideo, defaultSort))
             }
 
-            is PulseScreenAction.DismissCommentsClick -> {
-                activeCommentsSession.value = null
-                flowOf(PulseScreenResult.CommentsSheetDismissed)
-            }
-
             is PulseScreenAction.ChangeCommentSortOption -> {
                 val shortId = activeCommentsSession.value?.first
                 if (!shortId.isNullOrBlank()) {
@@ -173,10 +165,26 @@ class PulseScreenInteractor @Inject constructor(
             is PulseScreenAction.RecordWatchProgress ->
                 recordWatch(action.shortVideo, action.watchedMs)
 
-            is PulseScreenAction.PrecacheShort -> flow {
-                if (action.videoUrl.isNotBlank() && precachedUrls.add(action.videoUrl)) {
-                    videoRepository.precacheShort(action.videoUrl)
+            is PulseScreenAction.LoadMoreFeed ->
+                loadMoreRecommendedFeed()
+
+            is PulseScreenAction.DismissCommentsClick -> {
+                val dismissedShortId = activeCommentsSession.value?.first
+                val uid = authRepository.currentUser?.uid.orEmpty()
+                activeCommentsSession.value = null
+                if (uid.isNotBlank() && !dismissedShortId.isNullOrBlank()) {
+                    videoRepository.clearCommentLikeScope(uid = uid, shortId = dismissedShortId)
                 }
+                flowOf(PulseScreenResult.CommentsSheetDismissed)
+            }
+
+            is PulseScreenAction.PrecacheUpcomingShorts -> {
+                videoRepository.precacheUpcomingShorts(action.videoUrls)
+                emptyFlow()
+            }
+
+            is PulseScreenAction.FlushPendingUpdates -> flow {
+                videoRepository.flushPendingUpdates()
             }
 
             is PulseScreenAction.LoadMoreComments ->
@@ -698,6 +706,53 @@ class PulseScreenInteractor @Inject constructor(
                 )
             )
         }
+    }
+
+    private fun loadMoreRecommendedFeed(): Flow<PulseScreenResult> = flow {
+        val uid = authRepository.currentUser?.uid.orEmpty()
+        if (uid.isBlank()) return@flow
+        emit(PulseScreenResult.FeedLoadingMore)
+        val moreShorts = videoRepository.loadMoreRecommendedShorts(uid = uid)
+        moreShorts.forEach { short ->
+            userRepository.seedProfileSummary(
+                uid = short.authorUid,
+                username = short.authorUsername,
+                displayName = short.authorDisplayName,
+                photoUrl = short.authorPhotoUrl
+            )
+        }
+        val (likedIds, repostedIds) = if (moreShorts.isNotEmpty()) {
+            val ids = moreShorts.map { it.shortId }
+            coroutineScope {
+                val likedDeferred = async {
+                    videoRepository.getLikedShortIds(uid = uid, shortIds = ids)
+                }
+                val repostedDeferred = async {
+                    videoRepository.getRepostedShortIds(uid = uid, shortIds = ids)
+                }
+                likedDeferred.await() to repostedDeferred.await()
+            }
+        } else {
+            emptySet<String>() to emptySet()
+        }
+        emit(
+            PulseScreenResult.FeedMoreLoaded(
+                shorts = moreShorts,
+                likedShortIds = likedIds,
+                repostedShortIds = repostedIds,
+                hasMore = moreShorts.isNotEmpty()
+            )
+        )
+    }.catch { throwable ->
+        if (throwable is CancellationException) throw throwable
+        emit(
+            PulseScreenResult.FeedMoreLoaded(
+                shorts = emptyList(),
+                likedShortIds = emptySet(),
+                repostedShortIds = emptySet(),
+                hasMore = false
+            )
+        )
     }
 
     private companion object {

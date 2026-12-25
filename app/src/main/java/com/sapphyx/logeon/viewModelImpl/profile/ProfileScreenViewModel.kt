@@ -937,6 +937,9 @@ sealed interface ProfileScreenAction {
 
     data class LoadMoreShorts(val lastCreatedAt: Long) : ProfileScreenAction
     data class LoadMoreReposts(val lastRepostedAt: Long?) : ProfileScreenAction
+
+    data class PrecacheUpcomingShorts(val videoUrls: List<String>) : ProfileScreenAction
+    data object FlushPendingUpdates : ProfileScreenAction
 }
 
 sealed interface ProfileScreenEffect {

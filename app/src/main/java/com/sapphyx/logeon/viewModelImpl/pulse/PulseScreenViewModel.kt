@@ -45,6 +45,23 @@ class PulseScreenViewModel @Inject constructor(
                     loadError = null
                 )
 
+            is PulseScreenResult.FeedLoadingMore ->
+                previousState.copy(isLoadingMoreFeed = true)
+
+            is PulseScreenResult.FeedMoreLoaded -> {
+                val existingIds = previousState.shorts.mapTo(mutableSetOf()) { it.shortId }
+                val newVisible = result.shorts.filterNot {
+                    it.shortId in existingIds || it.shortId in previousState.hiddenShortIds
+                }
+                previousState.copy(
+                    isLoadingMoreFeed = false,
+                    hasMoreFeed = result.hasMore,
+                    shorts = previousState.shorts + newVisible,
+                    likedShortIds = previousState.likedShortIds + result.likedShortIds,
+                    repostedShortIds = previousState.repostedShortIds + result.repostedShortIds
+                )
+            }
+
             is PulseScreenResult.FeedLoaded -> {
                 val visibleShorts =
                     result.shorts.filterNot { it.shortId in previousState.hiddenShortIds }
@@ -54,7 +71,9 @@ class PulseScreenViewModel @Inject constructor(
                     loadError = null,
                     shorts = visibleShorts,
                     likedShortIds = result.likedShortIds,
-                    repostedShortIds = result.repostedShortIds
+                    repostedShortIds = result.repostedShortIds,
+                    isLoadingMoreFeed = false,
+                    hasMoreFeed = result.shorts.isNotEmpty()
                 )
             }
 
@@ -527,6 +546,8 @@ data class PulseScreenState(
     val followingUserIds: Set<String> = emptySet(),
     val followerUserIds: Set<String> = emptySet(),
     val currentUid: String = "",
+    val isLoadingMoreFeed: Boolean = false,
+    val hasMoreFeed: Boolean = true,
 )
 
 sealed interface PulseScreenAction {
@@ -582,7 +603,10 @@ sealed interface PulseScreenAction {
     data class RecordWatchProgress(val shortVideo: ShortVideo, val watchedMs: Long) :
         PulseScreenAction
 
-    data class PrecacheShort(val videoUrl: String) : PulseScreenAction
+    data object LoadMoreFeed : PulseScreenAction
+    data class PrecacheUpcomingShorts(val videoUrls: List<String>) : PulseScreenAction
+    data object FlushPendingUpdates : PulseScreenAction
+
     data class ShortViewed(val shortVideo: ShortVideo, val watchedMs: Long) : PulseScreenAction
 
     data class ToggleFollowAuthorClick(
@@ -706,4 +730,12 @@ sealed interface PulseScreenResult {
     ) : PulseScreenResult
 
     data class CommentPinError(val message: String) : PulseScreenResult
+
+    data object FeedLoadingMore : PulseScreenResult
+    data class FeedMoreLoaded(
+        val shorts: List<ShortVideo>,
+        val likedShortIds: Set<String>,
+        val repostedShortIds: Set<String>,
+        val hasMore: Boolean
+    ) : PulseScreenResult
 }

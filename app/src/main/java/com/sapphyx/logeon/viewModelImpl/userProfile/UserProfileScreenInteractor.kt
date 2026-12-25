@@ -94,12 +94,12 @@ class UserProfileScreenInteractor @Inject constructor(
                 flowOf(UserProfileScreenResult.MediaTabSelected(action.tab))
 
             is UserProfileScreenAction.ShortClicked -> {
-                commentsQueryFlow.value = null
+                clearActiveCommentLikeScope()
                 flowOf(UserProfileScreenResult.ShortPlayerOpened(action.shortVideo))
             }
 
             is UserProfileScreenAction.CloseShortPlayerClick -> {
-                commentsQueryFlow.value = null
+                clearActiveCommentLikeScope()
                 flowOf(UserProfileScreenResult.ShortPlayerClosed)
             }
 
@@ -116,7 +116,7 @@ class UserProfileScreenInteractor @Inject constructor(
             }
 
             is UserProfileScreenAction.DismissCommentsClick -> {
-                commentsQueryFlow.value = null
+                clearActiveCommentLikeScope()
                 flowOf(UserProfileScreenResult.CommentsSheetDismissed)
             }
 
@@ -188,6 +188,15 @@ class UserProfileScreenInteractor @Inject constructor(
 
             is UserProfileScreenAction.LoadMoreReposts ->
                 handleLoadMoreReposts(action.lastRepostedAt)
+
+            is UserProfileScreenAction.PrecacheUpcomingShorts -> {
+                videoRepository.precacheUpcomingShorts(action.videoUrls)
+                emptyFlow()
+            }
+
+            is UserProfileScreenAction.FlushPendingUpdates -> flow {
+                videoRepository.flushPendingUpdates()
+            }
         }
 
     fun createInitialState(): UserProfileScreenState {
@@ -839,6 +848,15 @@ class UserProfileScreenInteractor @Inject constructor(
             )
         } finally {
             isLoadingMoreRepostsInFlight = false
+        }
+    }
+
+    private fun clearActiveCommentLikeScope() {
+        val dismissedShortId = commentsQueryFlow.value?.first
+        val uid = authRepository.currentUser?.uid.orEmpty()
+        commentsQueryFlow.value = null
+        if (uid.isNotBlank() && !dismissedShortId.isNullOrBlank()) {
+            videoRepository.clearCommentLikeScope(uid = uid, shortId = dismissedShortId)
         }
     }
 

@@ -812,6 +812,9 @@ sealed interface UserProfileScreenAction {
 
     data class LoadMoreShorts(val lastCreatedAt: Long) : UserProfileScreenAction
     data class LoadMoreReposts(val lastRepostedAt: Long?) : UserProfileScreenAction
+
+    data class PrecacheUpcomingShorts(val videoUrls: List<String>) : UserProfileScreenAction
+    data object FlushPendingUpdates : UserProfileScreenAction
 }
 
 sealed interface UserProfileScreenEffect {

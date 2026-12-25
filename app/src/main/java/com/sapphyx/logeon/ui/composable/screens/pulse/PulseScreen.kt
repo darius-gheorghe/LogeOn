@@ -414,6 +414,10 @@ object PulseScreen :
                         exoPlayer.pause()
                     }
 
+                    Lifecycle.Event.ON_STOP -> {
+                        processUiAction(PulseScreenAction.FlushPendingUpdates)
+                    }
+
                     Lifecycle.Event.ON_RESUME -> {
                         isLifecycleResumed = true
                         if (!isUserPaused) exoPlayer.play()
@@ -425,6 +429,7 @@ object PulseScreen :
             lifecycleOwner.lifecycle.addObserver(observer)
             onDispose {
                 lifecycleOwner.lifecycle.removeObserver(observer)
+                processUiAction(PulseScreenAction.FlushPendingUpdates)
             }
         }
         val settledIndex =
@@ -475,14 +480,26 @@ object PulseScreen :
             }
             processUiAction(PulseScreenAction.ShortViewed(short, accumulatedActiveMs))
         }
-        val nextShort = state.shorts.getOrNull(settledIndex + 1)
-        val secondNextShort = state.shorts.getOrNull(settledIndex + 2)
-        LaunchedEffect(nextShort?.shortId, secondNextShort?.shortId) {
-            nextShort?.videoUrl?.takeIf { it.isNotBlank() }?.let { upcomingUrl ->
-                processUiAction(PulseScreenAction.PrecacheShort(upcomingUrl))
+        LaunchedEffect(
+            settledIndex,
+            state.shorts.size,
+            state.hasMoreFeed,
+            state.isLoadingMoreFeed
+        ) {
+            if (state.shorts.isEmpty()) return@LaunchedEffect
+
+            // 1. Pre-buffer up to 3 upcoming videos in one batch (cancels stale prefetches automatically)
+            val upcomingUrls = state.shorts
+                .drop(settledIndex + 1)
+                .take(3)
+                .mapNotNull { it.videoUrl.takeIf { url -> url.isNotBlank() } }
+            if (upcomingUrls.isNotEmpty()) {
+                processUiAction(PulseScreenAction.PrecacheUpcomingShorts(upcomingUrls))
             }
-            secondNextShort?.videoUrl?.takeIf { it.isNotBlank() }?.let { upcomingUrl ->
-                processUiAction(PulseScreenAction.PrecacheShort(upcomingUrl))
+
+            // 2. Load next page when within 5 Shorts of the end
+            if (state.hasMoreFeed && !state.isLoadingMoreFeed && settledIndex >= state.shorts.size - 5) {
+                processUiAction(PulseScreenAction.LoadMoreFeed)
             }
         }
         VerticalPager(
