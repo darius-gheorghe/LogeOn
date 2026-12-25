@@ -324,6 +324,23 @@ object ProfileScreen :
                             onShortClick = { shortVideo ->
                                 processUiAction(ProfileScreenAction.ShortClicked(shortVideo))
                             },
+                            actionContent = {
+                                OutlinedButton(
+                                    onClick = { processUiAction(ProfileScreenAction.EditClick) },
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Edit,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(stringResource(R.string.profile_edit_content_description))
+                                }
+                            },
                             avatarContent = {
                                 LogeOnUserAvatar(
                                     photoModel = profile.photoUrl,
@@ -352,23 +369,6 @@ object ProfileScreen :
                         .fillMaxWidth()
                         .padding(bottom = 16.dp)
                 ) {
-                    if (state.profile != null && !state.isEditing) {
-                        ListItem(
-                            headlineContent = {
-                                Text(stringResource(R.string.profile_edit_content_description))
-                            },
-                            leadingContent = {
-                                Icon(
-                                    imageVector = Icons.Outlined.Edit,
-                                    contentDescription = null
-                                )
-                            },
-                            modifier = Modifier.clickable {
-                                showProfileMenuSheet = false
-                                processUiAction(ProfileScreenAction.EditClick)
-                            }
-                        )
-                    }
                     ListItem(
                         headlineContent = {
                             Text(stringResource(R.string.profile_settings_content_description))
