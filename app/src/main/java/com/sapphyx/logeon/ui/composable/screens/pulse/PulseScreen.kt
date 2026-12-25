@@ -79,7 +79,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
@@ -90,6 +89,7 @@ import com.sapphyx.logeon.ui.composable.baseScreen.BaseScreen
 import com.sapphyx.logeon.ui.composable.components.LogeOnBottomVideoScrim
 import com.sapphyx.logeon.ui.composable.components.LogeOnCommentsBottomSheet
 import com.sapphyx.logeon.ui.composable.components.LogeOnUserAvatar
+import com.sapphyx.logeon.ui.composable.components.exoPlayer.LogeOnExoPlayerFactory
 import com.sapphyx.logeon.ui.composable.components.formatCompactCount
 import com.sapphyx.logeon.ui.composable.components.rememberShortThumbnailRequest
 import com.sapphyx.logeon.viewModelImpl.pulse.PulseScreenAction
@@ -390,8 +390,11 @@ object PulseScreen :
         var isUserPaused by remember { mutableStateOf(false) }
         var isLifecycleResumed by remember { mutableStateOf(true) }
         var lastPreparedShortId by remember { mutableStateOf<String?>(null) }
-        val exoPlayer = remember {
-            ExoPlayer.Builder(context).build().apply {
+        val exoPlayer = remember(state.cacheDataSourceFactory) {
+            LogeOnExoPlayerFactory.createStreamingPlayer(
+                context = context,
+                cacheDataSourceFactory = state.cacheDataSourceFactory
+            ).apply {
                 repeatMode = Player.REPEAT_MODE_ONE
             }
         }
@@ -434,7 +437,7 @@ object PulseScreen :
                 view.keepScreenOn = false
             }
         }
-        LaunchedEffect(activeShort?.shortId, state.cacheDataSourceFactory) {
+        LaunchedEffect(activeShort?.shortId, exoPlayer) {
             val short = activeShort ?: return@LaunchedEffect
             if (lastPreparedShortId == short.shortId && exoPlayer.playbackState != Player.STATE_IDLE) {
                 return@LaunchedEffect
@@ -443,15 +446,7 @@ object PulseScreen :
             isUserPaused = false
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
-            val mediaItem = MediaItem.fromUri(short.videoUrl)
-            val factory = state.cacheDataSourceFactory
-            if (factory != null) {
-                exoPlayer.setMediaSource(
-                    ProgressiveMediaSource.Factory(factory).createMediaSource(mediaItem)
-                )
-            } else {
-                exoPlayer.setMediaItem(mediaItem)
-            }
+            exoPlayer.setMediaItem(MediaItem.fromUri(short.videoUrl))
             exoPlayer.prepare()
             if (isLifecycleResumed) {
                 exoPlayer.play()

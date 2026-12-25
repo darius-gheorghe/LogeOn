@@ -64,12 +64,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.sapphyx.logeon.R
 import com.sapphyx.logeon.data.repository.VideoRepository
 import com.sapphyx.logeon.ui.composable.baseScreen.BaseScreen
+import com.sapphyx.logeon.ui.composable.components.exoPlayer.LogeOnExoPlayerFactory
 import com.sapphyx.logeon.viewModelImpl.add.AddScreenAction
 import com.sapphyx.logeon.viewModelImpl.add.AddScreenEffect
 import com.sapphyx.logeon.viewModelImpl.add.AddScreenState
@@ -388,7 +388,7 @@ object AddScreen :
     ) {
         val context = LocalContext.current
         val exoPlayer = remember(videoUri) {
-            ExoPlayer.Builder(context).build().apply {
+            LogeOnExoPlayerFactory.createLocalPlayer(context).apply {
                 setMediaItem(MediaItem.fromUri(videoUri))
                 repeatMode = Player.REPEAT_MODE_ONE
                 prepare()

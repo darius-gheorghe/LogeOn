@@ -1553,7 +1553,7 @@ class VideoRepository @OptIn(UnstableApi::class)
         private const val LOG_COMMENTS_ERROR = "Error observing short comments"
         private const val LOG_ADD_COMMENT_ERROR = "Error adding short comment"
         private const val LOG_SIGNAL_ERROR = "Error recording short interaction signal"
-        const val PRECACHE_BYTES = 512L * 1024L
+        const val PRECACHE_BYTES = 768L * 1024L
         private const val CAPTURE_FILE_PREFIX = "capture_"
         private const val MP4_EXTENSION = ".mp4"
         private const val FILE_PROVIDER_SUFFIX = ".fileprovider"

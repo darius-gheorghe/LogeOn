@@ -72,7 +72,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
@@ -81,6 +80,7 @@ import com.sapphyx.logeon.data.model.CommentSortOption
 import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.repository.VideoRepository
+import com.sapphyx.logeon.ui.composable.components.exoPlayer.LogeOnExoPlayerFactory
 import kotlinx.coroutines.delay
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -177,8 +177,11 @@ fun LogeOnFullScreenShortPlayerDialog(
     val latestOnActiveShortChanged by rememberUpdatedState(onActiveShortChanged)
     val latestOnDismissComments by rememberUpdatedState(onDismissComments)
 
-    val exoPlayer = remember {
-        ExoPlayer.Builder(context).build().apply {
+    val exoPlayer = remember(cacheDataSourceFactory) {
+        LogeOnExoPlayerFactory.createStreamingPlayer(
+            context = context,
+            cacheDataSourceFactory = cacheDataSourceFactory
+        ).apply {
             repeatMode = Player.REPEAT_MODE_ONE
         }
     }
@@ -236,7 +239,7 @@ fun LogeOnFullScreenShortPlayerDialog(
         }
     }
 
-    LaunchedEffect(settledShort.shortId, cacheDataSourceFactory) {
+    LaunchedEffect(settledShort.shortId, exoPlayer) {
         if (lastPreparedShortId == settledShort.shortId && exoPlayer.playbackState != Player.STATE_IDLE) {
             return@LaunchedEffect
         }
@@ -244,15 +247,7 @@ fun LogeOnFullScreenShortPlayerDialog(
         isUserPaused = false
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
-        val mediaItem = MediaItem.fromUri(settledShort.videoUrl)
-        if (cacheDataSourceFactory != null) {
-            exoPlayer.setMediaSource(
-                ProgressiveMediaSource.Factory(cacheDataSourceFactory)
-                    .createMediaSource(mediaItem)
-            )
-        } else {
-            exoPlayer.setMediaItem(mediaItem)
-        }
+        exoPlayer.setMediaItem(MediaItem.fromUri(settledShort.videoUrl))
         exoPlayer.prepare()
         if (isLifecycleResumed) {
             exoPlayer.play()
