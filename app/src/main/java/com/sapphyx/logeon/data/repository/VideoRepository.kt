@@ -99,6 +99,7 @@ class VideoRepository @OptIn(UnstableApi::class)
     private val prefetchedUrls = ConcurrentHashMap.newKeySet<String>()
     private val viewedShortIdsSession = ConcurrentHashMap.newKeySet<String>()
     private val pendingViewShortIds = ConcurrentHashMap.newKeySet<String>()
+    private val pendingViewAuthorsByShortId = ConcurrentHashMap<String, String>()
 
     @Volatile
     private var viewFlushJob: Job? = null
@@ -465,14 +466,19 @@ class VideoRepository @OptIn(UnstableApi::class)
     suspend fun deleteShort(uid: String, shortId: String) {
         try {
             val shortRef = firestore.collection(SHORTS_COLLECTION).document(shortId)
+            val shortSnap = shortRef.get().await()
+            val deletedViewCount = (shortSnap.getLong(FIELD_VIEW_COUNT) ?: 0L).coerceAtLeast(0L)
             deleteShortSubcollections(shortRef)
-            val userRepostRef = firestore.collection(USERS_COLLECTION)
-                .document(uid)
+            val userRef = firestore.collection(USERS_COLLECTION).document(uid)
+            val userRepostRef = userRef
                 .collection(REPOSTED_SHORTS_SUBCOLLECTION)
                 .document(shortId)
             val batch = firestore.batch()
             batch.delete(shortRef)
             batch.delete(userRepostRef)
+            if (shortSnap.exists() && deletedViewCount > 0L) {
+                batch.update(userRef, FIELD_TOTAL_VIEWS, FieldValue.increment(-deletedViewCount))
+            }
             batch.commit().await()
             deleteShortStorageFile(uid = uid, shortId = shortId)
             feedCache.clear()
@@ -543,6 +549,10 @@ class VideoRepository @OptIn(UnstableApi::class)
             repostedShortsHydratedUids.remove(uid)
             recordedWatchSignals.clear()
             viewedShortIdsSession.clear()
+            firestore.collection(USERS_COLLECTION)
+                .document(uid)
+                .update(FIELD_TOTAL_VIEWS, 0L)
+                .await()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -852,6 +862,7 @@ class VideoRepository @OptIn(UnstableApi::class)
         val sessionKey = "$uid$CACHE_KEY_SEPARATOR${short.shortId}"
         if (!viewedShortIdsSession.add(sessionKey)) return false
         updateCachedShortCounts(shortId = short.shortId, viewDelta = 1L)
+        pendingViewAuthorsByShortId[short.shortId] = short.authorUid
         pendingViewShortIds.add(short.shortId)
         if (pendingViewShortIds.size >= VIEW_BATCH_FLUSH_THRESHOLD) {
             flushPendingViews()
@@ -1313,22 +1324,43 @@ class VideoRepository @OptIn(UnstableApi::class)
         val batchIds = pendingViewShortIds.toList()
         if (batchIds.isEmpty()) return
         pendingViewShortIds.removeAll(batchIds.toSet())
+        val authorByShortId = batchIds.associateWith { id ->
+            pendingViewAuthorsByShortId.remove(id).orEmpty()
+        }
         try {
             batchIds.chunked(BATCH_UPDATE_LIMIT).forEach { chunk ->
-                val batch = firestore.batch()
+                val shortBatch = firestore.batch()
                 chunk.forEach { shortId ->
                     val ref = firestore.collection(SHORTS_COLLECTION).document(shortId)
-                    batch.update(ref, FIELD_VIEW_COUNT, FieldValue.increment(1L))
+                    shortBatch.update(ref, FIELD_VIEW_COUNT, FieldValue.increment(1L))
                 }
-                batch.commit().await()
+                shortBatch.commit().await()
+            }
+
+            val viewIncrementsByAuthor = authorByShortId.values
+                .filter { it.isNotBlank() }
+                .groupingBy { it }
+                .eachCount()
+
+            viewIncrementsByAuthor.entries.chunked(BATCH_UPDATE_LIMIT).forEach { chunk ->
+                val userBatch = firestore.batch()
+                chunk.forEach { (authorUid, count) ->
+                    val userRef = firestore.collection(USERS_COLLECTION).document(authorUid)
+                    userBatch.update(userRef, FIELD_TOTAL_VIEWS, FieldValue.increment(count.toLong()))
+                }
+                userBatch.commit().await()
             }
         } catch (e: CancellationException) {
             pendingViewShortIds.addAll(batchIds)
+            authorByShortId.forEach { (id, author) ->
+                if (author.isNotBlank()) pendingViewAuthorsByShortId[id] = author
+            }
             throw e
         } catch (e: Exception) {
             Log.e(LOG_TAG, LOG_VIEW_COUNT_ERROR, e)
         }
     }
+
 
     private suspend fun deleteShortStorageFile(uid: String, shortId: String) {
         try {
@@ -1646,6 +1678,7 @@ class VideoRepository @OptIn(UnstableApi::class)
         private const val LOG_DELETE_COMMENT_ERROR = "Error deleting short comment"
         private const val FIELD_IS_PINNED = "isPinned"
         private const val LOG_PIN_COMMENT_ERROR = "Error updating pinned comment"
+        private const val FIELD_TOTAL_VIEWS = "totalViews"
     }
 }
 

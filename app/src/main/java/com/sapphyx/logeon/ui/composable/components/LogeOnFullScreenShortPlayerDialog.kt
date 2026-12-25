@@ -108,7 +108,7 @@ fun LogeOnFullScreenShortPlayerDialog(
     isCommentsLoading: Boolean = false,
     hasMoreComments: Boolean = false,
     isLoadingMoreComments: Boolean = false,
-    onLoadMore: () -> Unit = {},
+    onLoadMoreComments: () -> Unit = {},
     commentInput: String = "",
     isSubmittingComment: Boolean = false,
     onCommentInputChanged: (String) -> Unit = {},
@@ -393,7 +393,7 @@ fun LogeOnFullScreenShortPlayerDialog(
                     onDismiss = onDismissComments,
                     hasMoreComments = hasMoreComments,
                     isLoadingMore = isLoadingMoreComments,
-                    onLoadMore = onLoadMore,
+                    onLoadMore = onLoadMoreComments,
                 )
             }
         }

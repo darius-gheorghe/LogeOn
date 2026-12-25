@@ -277,9 +277,6 @@ object ProfileScreen :
                     }
 
                     state.profile != null -> {
-                        val totalViews = remember(state.userShorts) {
-                            state.userShorts.sumOf { it.shortVideo.viewCount }
-                        }
                         LogeOnProfileDetailsSection(
                             username = state.profile.username,
                             displayName = state.profile.displayName,
@@ -288,7 +285,7 @@ object ProfileScreen :
                             age = state.age,
                             followingCount = state.profile.followingCount,
                             followerCount = state.profile.followerCount,
-                            totalViews = totalViews,
+                            totalViews = state.profile.totalViews,
                             userShorts = state.userShorts,
                             isShortsLoading = state.isShortsLoading,
                             shortsLoadError = state.shortsLoadError,
@@ -516,7 +513,7 @@ object ProfileScreen :
                         )
                     )
                 },
-                onLoadMore = {
+                onLoadMoreComments = {
                     val lastComment = state.comments.lastOrNull()
                     if (lastComment != null) {
                         processUiAction(

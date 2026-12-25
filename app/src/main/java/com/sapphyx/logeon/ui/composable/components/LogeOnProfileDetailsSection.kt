@@ -433,10 +433,7 @@ fun LogeOnProfileDetailsSection(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = stringResource(
-                                    R.string.profile_shorts_tab_title,
-                                    userShorts.size
-                                ),
+                                text = stringResource(R.string.profile_shorts_tab_title),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = if (selectedMediaTab == ProfileMediaTab.SHORTS) {
                                     FontWeight.SemiBold
@@ -461,10 +458,7 @@ fun LogeOnProfileDetailsSection(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = stringResource(
-                                    R.string.profile_reposts_tab_title,
-                                    repostedShorts.size
-                                ),
+                                text = stringResource(R.string.profile_reposts_tab_title),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = if (selectedMediaTab == ProfileMediaTab.REPOSTS) {
                                     FontWeight.SemiBold

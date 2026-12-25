@@ -260,8 +260,8 @@
     <!-- Reposts -->
     <string name="pulse_repost_short_cd">Repost short</string>
     <string name="pulse_unrepost_short_cd">Remove repost</string>
-    <string name="profile_shorts_tab_title">Shorts (%1$d)</string>
-    <string name="profile_reposts_tab_title">Reposts (%1$d)</string>
+    <string name="profile_shorts_tab_title">Shorts</string>
+    <string name="profile_reposts_tab_title">Reposts</string>
     <string name="profile_reposts_empty">No reposts yet. Repost Shorts from Pulse to feature them here!</string>
     <string name="user_profile_reposts_empty">No reposts yet</string>
 </resources>
