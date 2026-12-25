@@ -1,9 +1,12 @@
 package com.sapphyx.logeon.ui.composable.components
 
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,7 +19,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -48,6 +53,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
@@ -56,14 +63,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.sapphyx.logeon.R
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.ui.model.ProfileShortItem
 import kotlinx.coroutines.flow.distinctUntilChanged
 
-private const val COLLAPSED_BIO_LINES = 3
-private const val MAX_EXPANDED_BIO_LINES = 8
 private const val PAGINATION_SCROLL_THRESHOLD_PX = 300
+private const val PREVIEW_AVATAR_PIXEL_SIZE = 512
 
 enum class ProfileMediaTab {
     SHORTS,
@@ -86,6 +94,7 @@ fun LogeOnProfileDetailsSection(
     emptyShortsText: String,
     onShortClick: (ShortVideo) -> Unit,
     modifier: Modifier = Modifier,
+    photoUrl: String? = null,
     repostedShorts: List<ProfileShortItem> = emptyList(),
     isRepostsLoading: Boolean = false,
     repostsLoadError: String? = null,
@@ -112,6 +121,8 @@ fun LogeOnProfileDetailsSection(
     val heroTintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
     val secondaryLabelColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
     val hasDisplayName = !displayName.isNullOrBlank()
+
+    var isAvatarPreviewOpen by rememberSaveable { mutableStateOf(false) }
 
     var avatarBottomInRootPx by remember { mutableFloatStateOf(Float.POSITIVE_INFINITY) }
     var usernameBottomInRootPx by remember { mutableFloatStateOf(Float.POSITIVE_INFINITY) }
@@ -191,13 +202,16 @@ fun LogeOnProfileDetailsSection(
                 .padding(top = topBarPadding + 8.dp, bottom = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // 1. Centered Avatar (tracked in root window coordinates)
+            // 1. Centered Tappable Avatar (tracked in root window coordinates)
             Box(
-                modifier = Modifier.onGloballyPositioned { coords ->
-                    if (coords.size.height > 0) {
-                        avatarBottomInRootPx = coords.boundsInRoot().bottom
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable { isAvatarPreviewOpen = true }
+                    .onGloballyPositioned { coords ->
+                        if (coords.size.height > 0) {
+                            avatarBottomInRootPx = coords.boundsInRoot().bottom
+                        }
                     }
-                }
             ) {
                 avatarContent()
             }
@@ -294,126 +308,11 @@ fun LogeOnProfileDetailsSection(
 // 4. Optional Action Row (Follow button on UserProfileScreen)
             if (actionContent != null) {
                 actionContent()
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(12.dp))
             }
-// 5. Left-Aligned Metadata & Elevated Bio Card
-            var isBioExpanded by rememberSaveable(bio) { mutableStateOf(false) }
-            var isBioOverflowing by remember(bio) { mutableStateOf(false) }
-            val canExpandBio = !bio.isNullOrBlank() && (isBioOverflowing || isBioExpanded)
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-// Fixed 20.dp Age row (prevents layout jump while Firestore loads)
-                Row(
-                    modifier = Modifier.height(20.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (age != null) {
-                        Icon(
-                            imageVector = Icons.Outlined.Cake,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.profile_age_label, age),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-// Fixed 20.dp Country row (prevents layout jump while Firestore loads)
-                Row(
-                    modifier = Modifier.height(20.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (country.isNotBlank()) {
-                        Icon(
-                            imageVector = Icons.Outlined.LocationOn,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = country,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-// Slightly elevated Bio card (only rendered when bio is present)
-                if (!bio.isNullOrBlank()) {
-                    val cardSurfaceColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    Surface(
-                        color = cardSurfaceColor,
-                        shape = RoundedCornerShape(16.dp),
-                        tonalElevation = 2.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .then(
-                                if (canExpandBio) {
-                                    Modifier.clickable { isBioExpanded = !isBioExpanded }
-                                } else {
-                                    Modifier
-                                }
-                            )
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp)
-                                .animateContentSize()
-                                .then(
-                                    if (isBioExpanded) {
-                                        Modifier.heightIn(min = 60.dp)
-                                    } else {
-                                        Modifier.height(60.dp)
-                                    }
-                                )
-                        ) {
-                            Text(
-                                text = bio,
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = if (isBioExpanded) MAX_EXPANDED_BIO_LINES else COLLAPSED_BIO_LINES,
-                                overflow = TextOverflow.Ellipsis,
-                                onTextLayout = { result ->
-                                    if (!isBioExpanded) {
-                                        isBioOverflowing = result.hasVisualOverflow
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            if (!isBioExpanded && isBioOverflowing) {
-                                Text(
-                                    text = stringResource(R.string.bio_inline_more),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .background(
-                                            brush = Brush.horizontalGradient(
-                                                0.0f to Color.Transparent,
-                                                0.25f to cardSurfaceColor,
-                                                1.0f to cardSurfaceColor
-                                            )
-                                        )
-                                        .padding(start = 16.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(16.dp))
             HorizontalDivider()
-            Spacer(modifier = Modifier.height(8.dp))
-// 6. Shorts / Reposts Tab Switcher
+            Spacer(modifier = Modifier.height(6.dp))
+// 5. Shorts / Reposts Tab Switcher
             PrimaryTabRow(
                 selectedTabIndex = selectedMediaTab.ordinal,
                 containerColor = Color.Transparent,
@@ -538,6 +437,233 @@ fun LogeOnProfileDetailsSection(
                             contentAlignment = Alignment.Center
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (isAvatarPreviewOpen) {
+        ProfileAvatarInspectionDialog(
+            photoUrl = photoUrl,
+            username = username,
+            displayName = displayName,
+            age = age,
+            country = country,
+            bio = bio,
+            onDismiss = { isAvatarPreviewOpen = false }
+        )
+    }
+}
+
+@Composable
+private fun ProfileAvatarInspectionDialog(
+    photoUrl: String?,
+    username: String,
+    displayName: String?,
+    age: Int?,
+    country: String,
+    bio: String?,
+    onDismiss: () -> Unit
+) {
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+    val scale by animateFloatAsState(
+        targetValue = if (entered) 1f else 0.88f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "avatarPreviewScale"
+    )
+    val alpha by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        label = "avatarPreviewAlpha"
+    )
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val backdropColor = if (isDarkTheme) {
+        MaterialTheme.colorScheme.scrim.copy(alpha = 0.72f * alpha)
+    } else {
+        MaterialTheme.colorScheme.scrim.copy(alpha = 0.48f * alpha)
+    }
+    val cardContainerColor = if (isDarkTheme) {
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
+    } else {
+        MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+    }
+    val dismissInteraction = remember { MutableInteractionSource() }
+    val cardInteraction = remember { MutableInteractionSource() }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(backdropColor)
+                .clickable(
+                    interactionSource = dismissInteraction,
+                    indication = null,
+                    onClick = onDismiss
+                )
+                .padding(horizontal = 24.dp, vertical = 32.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 360.dp)
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        this.alpha = alpha
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                LogeOnUserAvatar(
+                    photoModel = photoUrl,
+                    username = username,
+                    displayName = displayName,
+                    size = 200.dp,
+                    borderWidth = 3.dp,
+                    borderColor = MaterialTheme.colorScheme.outlineVariant,
+                    initialStyle = MaterialTheme.typography.displayMedium,
+                    initialFontWeight = FontWeight.Medium,
+                    cachePixelSize = PREVIEW_AVATAR_PIXEL_SIZE,
+                    modifier = Modifier.clickable(
+                        interactionSource = cardInteraction,
+                        indication = null,
+                        onClick = {}
+                    )
+                )
+                Spacer(modifier = Modifier.height(18.dp))
+                Surface(
+                    color = cardContainerColor,
+                    shape = RoundedCornerShape(24.dp),
+                    tonalElevation = 6.dp,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(
+                            interactionSource = cardInteraction,
+                            indication = null,
+                            onClick = {}
+                        )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            if (!displayName.isNullOrBlank()) {
+                                Text(
+                                    text = displayName,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (username.isNotBlank()) {
+                                Text(
+                                    text = stringResource(R.string.username_handle, username),
+                                    style = if (displayName.isNullOrBlank()) {
+                                        MaterialTheme.typography.titleLarge
+                                    } else {
+                                        MaterialTheme.typography.bodyMedium
+                                    },
+                                    fontWeight = if (displayName.isNullOrBlank()) {
+                                        FontWeight.Bold
+                                    } else {
+                                        FontWeight.Normal
+                                    },
+                                    color = if (displayName.isNullOrBlank()) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (age != null || country.isNotBlank()) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(
+                                    space = 16.dp,
+                                    alignment = Alignment.CenterHorizontally
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (age != null) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Cake,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = stringResource(R.string.profile_age_label, age),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                if (country.isNotBlank()) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.LocationOn,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = country,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (!bio.isNullOrBlank()) {
+                            if (age != null || country.isNotBlank()) {
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 160.dp)
+                                    .verticalScroll(rememberScrollState())
+                            ) {
+                                Text(
+                                    text = bio,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    textAlign = TextAlign.Start,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
                     }
                 }

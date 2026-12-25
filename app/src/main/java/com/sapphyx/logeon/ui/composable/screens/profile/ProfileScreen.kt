@@ -277,15 +277,17 @@ object ProfileScreen :
                     }
 
                     state.profile != null -> {
+                        val profile = state.profile
                         LogeOnProfileDetailsSection(
-                            username = state.profile.username,
-                            displayName = state.profile.displayName,
-                            bio = state.profile.bio,
-                            country = state.profile.country,
+                            username = profile.username,
+                            displayName = profile.displayName,
+                            photoUrl = profile.photoUrl,
+                            bio = profile.bio,
+                            country = profile.country,
                             age = state.age,
-                            followingCount = state.profile.followingCount,
-                            followerCount = state.profile.followerCount,
-                            totalViews = state.profile.totalViews,
+                            followingCount = profile.followingCount,
+                            followerCount = profile.followerCount,
+                            totalViews = profile.totalViews,
                             userShorts = state.userShorts,
                             isShortsLoading = state.isShortsLoading,
                             shortsLoadError = state.shortsLoadError,
@@ -324,9 +326,9 @@ object ProfileScreen :
                             },
                             avatarContent = {
                                 LogeOnUserAvatar(
-                                    photoModel = state.profile.photoUrl,
-                                    username = state.profile.username,
-                                    displayName = state.profile.displayName,
+                                    photoModel = profile.photoUrl,
+                                    username = profile.username,
+                                    displayName = profile.displayName,
                                     size = 88.dp,
                                     borderWidth = 2.dp,
                                     initialStyle = MaterialTheme.typography.headlineMedium,

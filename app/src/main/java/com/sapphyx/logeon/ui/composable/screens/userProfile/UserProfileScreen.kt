@@ -204,6 +204,7 @@ object UserProfileScreen :
                         LogeOnProfileDetailsSection(
                             username = profile.username,
                             displayName = profile.displayName,
+                            photoUrl = profile.photoUrl,
                             bio = profile.bio,
                             country = profile.country,
                             age = state.age,

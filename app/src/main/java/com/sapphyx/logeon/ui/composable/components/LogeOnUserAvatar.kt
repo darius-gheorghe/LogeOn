@@ -42,6 +42,7 @@ fun LogeOnUserAvatar(
     borderColor: Color = MaterialTheme.colorScheme.outlineVariant,
     initialStyle: TextStyle = MaterialTheme.typography.titleMedium,
     initialFontWeight: FontWeight = FontWeight.Bold,
+    cachePixelSize: Int = AVATAR_CACHE_PIXEL_SIZE,
     contentDescription: String = stringResource(R.string.pulse_user_avatar_cd),
 ) {
     val fallbackInitial = stringResource(R.string.pulse_avatar_fallback_initial)
@@ -69,13 +70,13 @@ fun LogeOnUserAvatar(
     ) {
         if (hasPhoto && !loadFailed) {
             val context = LocalContext.current
-            val imageRequest = remember(photoModel, context) {
+            val imageRequest = remember(photoModel, context, cachePixelSize) {
                 ImageRequest.Builder(context)
                     .data(photoModel)
-                    .size(AVATAR_CACHE_PIXEL_SIZE)
+                    .size(cachePixelSize)
                     .precision(Precision.INEXACT)
                     .apply {
-                        if (photoModel is String) {
+                        if (photoModel is String && cachePixelSize == AVATAR_CACHE_PIXEL_SIZE) {
                             memoryCacheKey(photoModel)
                             diskCacheKey(photoModel)
                             placeholderMemoryCacheKey(photoModel)
