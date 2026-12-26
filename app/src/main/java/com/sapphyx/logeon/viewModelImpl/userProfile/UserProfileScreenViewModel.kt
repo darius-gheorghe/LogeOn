@@ -174,6 +174,7 @@ class UserProfileScreenViewModel @Inject constructor(
                     isSubmittingComment = false,
                     hasMoreRepliesByParentId = emptyMap(),
                     loadingMoreRepliesParentIds = emptySet(),
+                    replyNextCursorByParentId = emptyMap(),
                 )
 
             is UserProfileScreenResult.ShortPlayerClosed ->
@@ -194,6 +195,7 @@ class UserProfileScreenViewModel @Inject constructor(
                     isSubmittingComment = false,
                     hasMoreRepliesByParentId = emptyMap(),
                     loadingMoreRepliesParentIds = emptySet(),
+                    replyNextCursorByParentId = emptyMap(),
                 )
 
             is UserProfileScreenResult.LikeUpdated -> {
@@ -312,6 +314,7 @@ class UserProfileScreenViewModel @Inject constructor(
                     isSubmittingComment = false,
                     hasMoreRepliesByParentId = emptyMap(),
                     loadingMoreRepliesParentIds = emptySet(),
+                    replyNextCursorByParentId = emptyMap(),
                 )
 
             is UserProfileScreenResult.CommentsSheetDismissed ->
@@ -332,6 +335,7 @@ class UserProfileScreenViewModel @Inject constructor(
                     isSubmittingComment = false,
                     hasMoreRepliesByParentId = emptyMap(),
                     loadingMoreRepliesParentIds = emptySet(),
+                    replyNextCursorByParentId = emptyMap(),
                 )
 
             is UserProfileScreenResult.CommentSortOptionChanged -> {
@@ -444,6 +448,16 @@ class UserProfileScreenViewModel @Inject constructor(
                 } else {
                     previousState.expandedReplyParentIds
                 }
+                val updatedHasMoreRepliesMap =
+                    if (parentId != null && parentId !in previousState.repliesByParentId) {
+                        val existingParentReplyCount = previousState.comments
+                            .find { it.commentId == parentId }
+                            ?.replyCount
+                            ?: 0L
+                        previousState.hasMoreRepliesByParentId + (parentId to (existingParentReplyCount > 0L))
+                    } else {
+                        previousState.hasMoreRepliesByParentId
+                    }
                 previousState.copy(
                     commentInput = INPUT_COMMENT_EMPTY_STRING,
                     replyingToComment = null,
@@ -453,7 +467,8 @@ class UserProfileScreenViewModel @Inject constructor(
                     expandedReplyParentIds = updatedExpandedParents,
                     userShorts = updateCommentCount(previousState.userShorts),
                     repostedShorts = updateCommentCount(previousState.repostedShorts),
-                    activeShort = updatedActive
+                    activeShort = updatedActive,
+                    hasMoreRepliesByParentId = updatedHasMoreRepliesMap,
                 )
             }
 
@@ -509,14 +524,22 @@ class UserProfileScreenViewModel @Inject constructor(
                     loadingRepliesParentIds = previousState.loadingRepliesParentIds + result.parentCommentId
                 )
 
-            is UserProfileScreenResult.CommentRepliesLoaded ->
+            is UserProfileScreenResult.CommentRepliesLoaded -> {
+                val nextCursor = result.replies.lastOrNull()?.createdAt
+                val updatedCursorMap = if (nextCursor != null && nextCursor > 0L) {
+                    previousState.replyNextCursorByParentId + (result.parentCommentId to nextCursor)
+                } else {
+                    previousState.replyNextCursorByParentId - result.parentCommentId
+                }
                 previousState.copy(
                     loadingRepliesParentIds = previousState.loadingRepliesParentIds - result.parentCommentId,
                     expandedReplyParentIds = previousState.expandedReplyParentIds + result.parentCommentId,
                     repliesByParentId = previousState.repliesByParentId + (result.parentCommentId to result.replies),
                     hasMoreRepliesByParentId = previousState.hasMoreRepliesByParentId + (result.parentCommentId to result.hasMore),
+                    replyNextCursorByParentId = updatedCursorMap,
                     likedCommentIds = previousState.likedCommentIds + result.likedCommentIds
                 )
+            }
 
             is UserProfileScreenResult.CommentRepliesLoadingMore ->
                 previousState.copy(
@@ -526,10 +549,17 @@ class UserProfileScreenViewModel @Inject constructor(
             is UserProfileScreenResult.CommentRepliesPageLoaded -> {
                 val existing = previousState.repliesByParentId[result.parentCommentId].orEmpty()
                 val merged = (existing + result.newReplies).distinctBy { it.commentId }
+                val nextCursor = result.newReplies.lastOrNull()?.createdAt
+                val updatedCursorMap = if (nextCursor != null && nextCursor > 0L) {
+                    previousState.replyNextCursorByParentId + (result.parentCommentId to nextCursor)
+                } else {
+                    previousState.replyNextCursorByParentId
+                }
                 previousState.copy(
                     loadingMoreRepliesParentIds = previousState.loadingMoreRepliesParentIds - result.parentCommentId,
                     repliesByParentId = previousState.repliesByParentId + (result.parentCommentId to merged),
                     hasMoreRepliesByParentId = previousState.hasMoreRepliesByParentId + (result.parentCommentId to result.hasMore),
+                    replyNextCursorByParentId = updatedCursorMap,
                     likedCommentIds = previousState.likedCommentIds + result.likedCommentIds
                 )
             }
@@ -597,6 +627,16 @@ class UserProfileScreenViewModel @Inject constructor(
                         active
                     }
                 }
+                val updatedHasMoreRepliesMap = if (parentId == null) {
+                    previousState.hasMoreRepliesByParentId - deletedComment.commentId
+                } else {
+                    previousState.hasMoreRepliesByParentId
+                }
+                val updatedReplyCursorMap = if (parentId == null) {
+                    previousState.replyNextCursorByParentId - deletedComment.commentId
+                } else {
+                    previousState.replyNextCursorByParentId
+                }
                 previousState.copy(
                     deletingCommentIds = previousState.deletingCommentIds - deletedComment.commentId,
                     commentsSheetBaseCount = newBase,
@@ -606,11 +646,8 @@ class UserProfileScreenViewModel @Inject constructor(
                     userShorts = updateCommentCount(previousState.userShorts),
                     repostedShorts = updateCommentCount(previousState.repostedShorts),
                     activeShort = updatedActive,
-                    hasMoreRepliesByParentId = if (parentId == null) {
-                        previousState.hasMoreRepliesByParentId - deletedComment.commentId
-                    } else {
-                        previousState.hasMoreRepliesByParentId
-                    },
+                    hasMoreRepliesByParentId = updatedHasMoreRepliesMap,
+                    replyNextCursorByParentId = updatedReplyCursorMap
                 )
             }
 
@@ -776,6 +813,7 @@ data class UserProfileScreenState(
     val hasMoreReposts: Boolean = false,
     val isLoadingMoreReposts: Boolean = false,
     val repostsNextCursor: Long? = null,
+    val replyNextCursorByParentId: Map<String, Long> = emptyMap(),
 )
 
 sealed interface UserProfileScreenAction {
@@ -851,7 +889,7 @@ sealed interface UserProfileScreenAction {
     data class LoadMoreRepliesClick(
         val shortId: String,
         val parentCommentId: String,
-        val lastCreatedAt: Long
+        val lastCreatedAt: Long?
     ) : UserProfileScreenAction
 }
 

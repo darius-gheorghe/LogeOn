@@ -437,17 +437,13 @@ object UserProfileScreen :
                     )
                 },
                 onLoadMoreReplies = { parentCommentId ->
-                    val lastCreatedAt =
-                        state.repliesByParentId[parentCommentId]?.lastOrNull()?.createdAt
-                    if (lastCreatedAt != null && lastCreatedAt > 0L) {
-                        processUiAction(
-                            UserProfileScreenAction.LoadMoreRepliesClick(
-                                shortId = activeShort.shortId,
-                                parentCommentId = parentCommentId,
-                                lastCreatedAt = lastCreatedAt
-                            )
+                    processUiAction(
+                        UserProfileScreenAction.LoadMoreRepliesClick(
+                            shortId = activeShort.shortId,
+                            parentCommentId = parentCommentId,
+                            lastCreatedAt = state.replyNextCursorByParentId[parentCommentId]
                         )
-                    }
+                    )
                 },
                 replyingToComment = state.replyingToComment,
                 onReplyToCommentClick = { comment ->

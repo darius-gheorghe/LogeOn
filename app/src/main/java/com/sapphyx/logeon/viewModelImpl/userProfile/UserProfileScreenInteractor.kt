@@ -561,9 +561,10 @@ class UserProfileScreenInteractor @Inject constructor(
     private fun handleLoadMoreReplies(
         shortId: String,
         parentCommentId: String,
-        lastCreatedAt: Long
+        lastCreatedAt: Long?
     ): Flow<UserProfileScreenResult> = flow {
-        if (shortId.isBlank() || parentCommentId.isBlank() || lastCreatedAt <= 0L) return@flow
+        if (shortId.isBlank() || parentCommentId.isBlank()) return@flow
+        if (lastCreatedAt != null && lastCreatedAt <= 0L) return@flow
         if (!inFlightReplyPageParentIds.add(parentCommentId)) return@flow
         emit(UserProfileScreenResult.CommentRepliesLoadingMore(parentCommentId))
         try {
@@ -606,7 +607,7 @@ class UserProfileScreenInteractor @Inject constructor(
                     parentCommentId = parentCommentId,
                     newReplies = emptyList(),
                     likedCommentIds = emptySet(),
-                    hasMore = false
+                    hasMore = true
                 )
             )
         } finally {

@@ -178,6 +178,7 @@ class PulseScreenViewModel @Inject constructor(
                     isSubmittingComment = false,
                     hasMoreRepliesByParentId = emptyMap(),
                     loadingMoreRepliesParentIds = emptySet(),
+                    replyNextCursorByParentId = emptyMap(),
                 )
 
             is PulseScreenResult.CommentsSheetDismissed ->
@@ -198,6 +199,7 @@ class PulseScreenViewModel @Inject constructor(
                     isSubmittingComment = false,
                     hasMoreRepliesByParentId = emptyMap(),
                     loadingMoreRepliesParentIds = emptySet(),
+                    replyNextCursorByParentId = emptyMap(),
                 )
 
             is PulseScreenResult.CommentSortOptionChanged -> {
@@ -303,6 +305,16 @@ class PulseScreenViewModel @Inject constructor(
                         active
                     }
                 }
+                val updatedHasMoreRepliesMap =
+                    if (parentId != null && parentId !in previousState.repliesByParentId) {
+                        val existingParentReplyCount = previousState.comments
+                            .find { it.commentId == parentId }
+                            ?.replyCount
+                            ?: 0L
+                        previousState.hasMoreRepliesByParentId + (parentId to (existingParentReplyCount > 0L))
+                    } else {
+                        previousState.hasMoreRepliesByParentId
+                    }
                 previousState.copy(
                     isSubmittingComment = false,
                     commentInput = COMMENT_INPUT_EMPTY_STRING,
@@ -311,7 +323,8 @@ class PulseScreenViewModel @Inject constructor(
                     repliesByParentId = updatedRepliesMap,
                     expandedReplyParentIds = updatedExpandedParents,
                     shorts = updatedShorts,
-                    activeCommentsShort = updatedActive
+                    activeCommentsShort = updatedActive,
+                    hasMoreRepliesByParentId = updatedHasMoreRepliesMap,
                 )
             }
 
@@ -373,11 +386,18 @@ class PulseScreenViewModel @Inject constructor(
 
             is PulseScreenResult.CommentRepliesLoaded -> {
                 if (previousState.activeCommentsShort == null) return previousState
+                val nextCursor = result.replies.lastOrNull()?.createdAt
+                val updatedCursorMap = if (nextCursor != null && nextCursor > 0L) {
+                    previousState.replyNextCursorByParentId + (result.parentCommentId to nextCursor)
+                } else {
+                    previousState.replyNextCursorByParentId - result.parentCommentId
+                }
                 previousState.copy(
                     loadingRepliesParentIds = previousState.loadingRepliesParentIds - result.parentCommentId,
                     expandedReplyParentIds = previousState.expandedReplyParentIds + result.parentCommentId,
                     repliesByParentId = previousState.repliesByParentId + (result.parentCommentId to result.replies),
                     hasMoreRepliesByParentId = previousState.hasMoreRepliesByParentId + (result.parentCommentId to result.hasMore),
+                    replyNextCursorByParentId = updatedCursorMap,
                     likedCommentIds = previousState.likedCommentIds + result.likedCommentIds
                 )
             }
@@ -391,10 +411,17 @@ class PulseScreenViewModel @Inject constructor(
                 if (previousState.activeCommentsShort == null) return previousState
                 val existing = previousState.repliesByParentId[result.parentCommentId].orEmpty()
                 val merged = (existing + result.newReplies).distinctBy { it.commentId }
+                val nextCursor = result.newReplies.lastOrNull()?.createdAt
+                val updatedCursorMap = if (nextCursor != null && nextCursor > 0L) {
+                    previousState.replyNextCursorByParentId + (result.parentCommentId to nextCursor)
+                } else {
+                    previousState.replyNextCursorByParentId
+                }
                 previousState.copy(
                     loadingMoreRepliesParentIds = previousState.loadingMoreRepliesParentIds - result.parentCommentId,
                     repliesByParentId = previousState.repliesByParentId + (result.parentCommentId to merged),
                     hasMoreRepliesByParentId = previousState.hasMoreRepliesByParentId + (result.parentCommentId to result.hasMore),
+                    replyNextCursorByParentId = updatedCursorMap,
                     likedCommentIds = previousState.likedCommentIds + result.likedCommentIds
                 )
             }
@@ -466,6 +493,11 @@ class PulseScreenViewModel @Inject constructor(
                 } else {
                     previousState.hasMoreRepliesByParentId
                 }
+                val updatedReplyCursorMap = if (parentId == null) {
+                    previousState.replyNextCursorByParentId - deletedComment.commentId
+                } else {
+                    previousState.replyNextCursorByParentId
+                }
                 previousState.copy(
                     deletingCommentIds = previousState.deletingCommentIds - deletedComment.commentId,
                     commentsSheetBaseCount = newBase,
@@ -475,6 +507,7 @@ class PulseScreenViewModel @Inject constructor(
                     shorts = updatedShorts,
                     activeCommentsShort = updatedActive,
                     hasMoreRepliesByParentId = updatedHasMoreRepliesMap,
+                    replyNextCursorByParentId = updatedReplyCursorMap
                 )
             }
 
@@ -564,6 +597,7 @@ data class PulseScreenState(
     val loadingRepliesParentIds: Set<String> = emptySet(),
     val hasMoreRepliesByParentId: Map<String, Boolean> = emptyMap(),
     val loadingMoreRepliesParentIds: Set<String> = emptySet(),
+    val replyNextCursorByParentId: Map<String, Long> = emptyMap(),
     val replyingToComment: ShortComment? = null,
     val deletingCommentIds: Set<String> = emptySet(),
     val commentPendingDeletion: ShortComment? = null,
@@ -653,7 +687,7 @@ sealed interface PulseScreenAction {
     data class LoadMoreRepliesClick(
         val shortId: String,
         val parentCommentId: String,
-        val lastCreatedAt: Long
+        val lastCreatedAt: Long?
     ) : PulseScreenAction
 }
 

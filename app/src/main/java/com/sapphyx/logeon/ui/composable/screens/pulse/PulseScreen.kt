@@ -259,17 +259,13 @@ object PulseScreen :
                     )
                 },
                 onLoadMoreReplies = { parentCommentId ->
-                    val lastCreatedAt =
-                        state.repliesByParentId[parentCommentId]?.lastOrNull()?.createdAt
-                    if (lastCreatedAt != null && lastCreatedAt > 0L) {
-                        processUiAction(
-                            PulseScreenAction.LoadMoreRepliesClick(
-                                shortId = targetShort.shortId,
-                                parentCommentId = parentCommentId,
-                                lastCreatedAt = lastCreatedAt
-                            )
+                    processUiAction(
+                        PulseScreenAction.LoadMoreRepliesClick(
+                            shortId = targetShort.shortId,
+                            parentCommentId = parentCommentId,
+                            lastCreatedAt = state.replyNextCursorByParentId[parentCommentId]
                         )
-                    }
+                    )
                 },
                 replyingToComment = state.replyingToComment,
                 onReplyClick = { comment ->
