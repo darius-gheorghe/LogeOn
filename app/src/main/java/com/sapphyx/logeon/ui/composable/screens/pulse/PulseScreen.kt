@@ -247,6 +247,8 @@ object PulseScreen :
                 repliesByParentId = state.repliesByParentId,
                 expandedReplyParentIds = state.expandedReplyParentIds,
                 loadingRepliesParentIds = state.loadingRepliesParentIds,
+                hasMoreRepliesByParentId = state.hasMoreRepliesByParentId,
+                loadingMoreRepliesParentIds = state.loadingMoreRepliesParentIds,
                 onToggleRepliesExpanded = { parentCommentId, currentlyExpanded ->
                     processUiAction(
                         PulseScreenAction.ToggleRepliesExpandedClick(
@@ -255,6 +257,19 @@ object PulseScreen :
                             currentlyExpanded = currentlyExpanded
                         )
                     )
+                },
+                onLoadMoreReplies = { parentCommentId ->
+                    val lastCreatedAt =
+                        state.repliesByParentId[parentCommentId]?.lastOrNull()?.createdAt
+                    if (lastCreatedAt != null && lastCreatedAt > 0L) {
+                        processUiAction(
+                            PulseScreenAction.LoadMoreRepliesClick(
+                                shortId = targetShort.shortId,
+                                parentCommentId = parentCommentId,
+                                lastCreatedAt = lastCreatedAt
+                            )
+                        )
+                    }
                 },
                 replyingToComment = state.replyingToComment,
                 onReplyClick = { comment ->

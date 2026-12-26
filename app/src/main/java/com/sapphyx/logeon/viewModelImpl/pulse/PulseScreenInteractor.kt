@@ -47,6 +47,7 @@ class PulseScreenInteractor @Inject constructor(
     private val inFlightLikeShortIds = Collections.synchronizedSet(mutableSetOf<String>())
     private val inFlightRepostShortIds = Collections.synchronizedSet(mutableSetOf<String>())
     private val inFlightCommentLikeIds = Collections.synchronizedSet(mutableSetOf<String>())
+    private val inFlightReplyPageParentIds = Collections.synchronizedSet(mutableSetOf<String>())
 
     @Volatile
     private var lastObservedUid: String? = null
@@ -211,6 +212,13 @@ class PulseScreenInteractor @Inject constructor(
                     shortVideo = action.shortVideo,
                     comment = action.comment,
                     shouldPin = action.shouldPin
+                )
+
+            is PulseScreenAction.LoadMoreRepliesClick ->
+                loadMoreReplies(
+                    shortId = action.shortId,
+                    parentCommentId = action.parentCommentId,
+                    lastCreatedAt = action.lastCreatedAt
                 )
         }
 
@@ -554,7 +562,8 @@ class PulseScreenInteractor @Inject constructor(
                 PulseScreenResult.CommentRepliesLoaded(
                     parentCommentId = parentCommentId,
                     replies = replies,
-                    likedCommentIds = likedReplyIds
+                    likedCommentIds = likedReplyIds,
+                    hasMore = replies.size >= VideoRepository.REPLIES_PAGE_SIZE.toInt()
                 )
             )
         } catch (e: CancellationException) {
@@ -566,6 +575,62 @@ class PulseScreenInteractor @Inject constructor(
                     isExpanded = false
                 )
             )
+        }
+    }
+
+    private fun loadMoreReplies(
+        shortId: String,
+        parentCommentId: String,
+        lastCreatedAt: Long
+    ): Flow<PulseScreenResult> = flow {
+        if (shortId.isBlank() || parentCommentId.isBlank() || lastCreatedAt <= 0L) return@flow
+        if (!inFlightReplyPageParentIds.add(parentCommentId)) return@flow
+        emit(PulseScreenResult.CommentRepliesLoadingMore(parentCommentId))
+        try {
+            val nextReplies = videoRepository.getCommentReplies(
+                shortId = shortId,
+                parentCommentId = parentCommentId,
+                lastCreatedAt = lastCreatedAt
+            )
+            nextReplies.forEach { comment ->
+                userRepository.seedProfileSummary(
+                    uid = comment.authorUid,
+                    username = comment.authorUsername,
+                    displayName = comment.authorDisplayName,
+                    photoUrl = comment.authorPhotoUrl
+                )
+            }
+            val uid = authRepository.currentUser?.uid.orEmpty()
+            val likedReplyIds = if (uid.isNotBlank() && nextReplies.isNotEmpty()) {
+                videoRepository.getLikedCommentIds(
+                    uid = uid,
+                    shortId = shortId,
+                    commentIds = nextReplies.map { it.commentId }
+                )
+            } else {
+                emptySet()
+            }
+            emit(
+                PulseScreenResult.CommentRepliesPageLoaded(
+                    parentCommentId = parentCommentId,
+                    newReplies = nextReplies,
+                    likedCommentIds = likedReplyIds,
+                    hasMore = nextReplies.size >= VideoRepository.REPLIES_PAGE_SIZE.toInt()
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emit(
+                PulseScreenResult.CommentRepliesPageLoaded(
+                    parentCommentId = parentCommentId,
+                    newReplies = emptyList(),
+                    likedCommentIds = emptySet(),
+                    hasMore = false
+                )
+            )
+        } finally {
+            inFlightReplyPageParentIds.remove(parentCommentId)
         }
     }
 
