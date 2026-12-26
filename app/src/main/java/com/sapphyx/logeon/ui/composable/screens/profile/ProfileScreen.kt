@@ -514,6 +514,21 @@ object ProfileScreen :
                 repliesByParentId = state.repliesByParentId,
                 expandedReplyParentIds = state.expandedReplyParentIds,
                 loadingRepliesParentIds = state.loadingRepliesParentIds,
+                hasMoreRepliesByParentId = state.hasMoreRepliesByParentId,
+                loadingMoreRepliesParentIds = state.loadingMoreRepliesParentIds,
+                onLoadMoreReplies = { parentCommentId ->
+                    val lastCreatedAt =
+                        state.repliesByParentId[parentCommentId]?.lastOrNull()?.createdAt
+                    if (lastCreatedAt != null && lastCreatedAt > 0L) {
+                        processUiAction(
+                            ProfileScreenAction.LoadMoreRepliesClick(
+                                shortId = activeShort.shortId,
+                                parentCommentId = parentCommentId,
+                                lastCreatedAt = lastCreatedAt
+                            )
+                        )
+                    }
+                },
                 onToggleRepliesExpanded = { parentCommentId, currentlyExpanded ->
                     processUiAction(
                         ProfileScreenAction.ToggleRepliesExpandedClick(

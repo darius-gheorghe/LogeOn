@@ -174,7 +174,9 @@ class ProfileScreenViewModel @Inject constructor(
                 hasMoreComments = false,
                 isLoadingMoreComments = false,
                 commentInput = INPUT_COMMENT_EMPTY_STRING,
-                isSubmittingComment = false
+                isSubmittingComment = false,
+                hasMoreRepliesByParentId = emptyMap(),
+                loadingMoreRepliesParentIds = emptySet(),
             )
 
             is ProfileScreenResult.CloseShortPlayer -> previousState.copy(
@@ -192,7 +194,9 @@ class ProfileScreenViewModel @Inject constructor(
                 hasMoreComments = false,
                 isLoadingMoreComments = false,
                 commentInput = INPUT_COMMENT_EMPTY_STRING,
-                isSubmittingComment = false
+                isSubmittingComment = false,
+                hasMoreRepliesByParentId = emptyMap(),
+                loadingMoreRepliesParentIds = emptySet(),
             )
 
             is ProfileScreenResult.DeletingShort -> previousState.copy(
@@ -216,7 +220,9 @@ class ProfileScreenViewModel @Inject constructor(
                     hasMoreComments = false,
                     isLoadingMoreComments = false,
                     commentInput = INPUT_COMMENT_EMPTY_STRING,
-                    isSubmittingComment = false
+                    isSubmittingComment = false,
+                    hasMoreRepliesByParentId = emptyMap(),
+                    loadingMoreRepliesParentIds = emptySet(),
                 )
             }
 
@@ -313,7 +319,9 @@ class ProfileScreenViewModel @Inject constructor(
                 hasMoreComments = false,
                 isLoadingMoreComments = false,
                 commentInput = INPUT_COMMENT_EMPTY_STRING,
-                isSubmittingComment = false
+                isSubmittingComment = false,
+                hasMoreRepliesByParentId = emptyMap(),
+                loadingMoreRepliesParentIds = emptySet(),
             )
 
             is ProfileScreenResult.CommentsSheetDismissed -> previousState.copy(
@@ -330,7 +338,9 @@ class ProfileScreenViewModel @Inject constructor(
                 hasMoreComments = false,
                 isLoadingMoreComments = false,
                 commentInput = INPUT_COMMENT_EMPTY_STRING,
-                isSubmittingComment = false
+                isSubmittingComment = false,
+                hasMoreRepliesByParentId = emptyMap(),
+                loadingMoreRepliesParentIds = emptySet(),
             )
 
             is ProfileScreenResult.CommentSortOptionChanged -> {
@@ -506,8 +516,24 @@ class ProfileScreenViewModel @Inject constructor(
                 loadingRepliesParentIds = previousState.loadingRepliesParentIds - result.parentCommentId,
                 expandedReplyParentIds = previousState.expandedReplyParentIds + result.parentCommentId,
                 repliesByParentId = previousState.repliesByParentId + (result.parentCommentId to result.replies),
+                hasMoreRepliesByParentId = previousState.hasMoreRepliesByParentId + (result.parentCommentId to result.hasMore),
                 likedCommentIds = previousState.likedCommentIds + result.likedCommentIds
             )
+
+            is ProfileScreenResult.CommentRepliesLoadingMore -> previousState.copy(
+                loadingMoreRepliesParentIds = previousState.loadingMoreRepliesParentIds + result.parentCommentId
+            )
+
+            is ProfileScreenResult.CommentRepliesPageLoaded -> {
+                val existing = previousState.repliesByParentId[result.parentCommentId].orEmpty()
+                val merged = (existing + result.newReplies).distinctBy { it.commentId }
+                previousState.copy(
+                    loadingMoreRepliesParentIds = previousState.loadingMoreRepliesParentIds - result.parentCommentId,
+                    repliesByParentId = previousState.repliesByParentId + (result.parentCommentId to merged),
+                    hasMoreRepliesByParentId = previousState.hasMoreRepliesByParentId + (result.parentCommentId to result.hasMore),
+                    likedCommentIds = previousState.likedCommentIds + result.likedCommentIds
+                )
+            }
 
             is ProfileScreenResult.CommentRepliesVisibilityChanged -> {
                 val updatedExpanded = if (result.isExpanded) {
@@ -569,6 +595,11 @@ class ProfileScreenViewModel @Inject constructor(
                         active
                     }
                 }
+                val updatedHasMoreRepliesMap = if (parentId == null) {
+                    previousState.hasMoreRepliesByParentId - deletedComment.commentId
+                } else {
+                    previousState.hasMoreRepliesByParentId
+                }
                 previousState.copy(
                     deletingCommentIds = previousState.deletingCommentIds - deletedComment.commentId,
                     commentsSheetBaseCount = newBase,
@@ -577,7 +608,8 @@ class ProfileScreenViewModel @Inject constructor(
                     likedCommentIds = previousState.likedCommentIds - deletedComment.commentId,
                     userShorts = previousState.userShorts.map(updateCommentCount),
                     repostedShorts = previousState.repostedShorts.map(updateCommentCount),
-                    activeShort = updatedActive
+                    activeShort = updatedActive,
+                    hasMoreRepliesByParentId = updatedHasMoreRepliesMap
                 )
             }
 
@@ -821,6 +853,8 @@ data class ProfileScreenState(
     val repliesByParentId: Map<String, List<ShortComment>> = emptyMap(),
     val expandedReplyParentIds: Set<String> = emptySet(),
     val loadingRepliesParentIds: Set<String> = emptySet(),
+    val hasMoreRepliesByParentId: Map<String, Boolean> = emptyMap(),
+    val loadingMoreRepliesParentIds: Set<String> = emptySet(),
     val replyingToComment: ShortComment? = null,
     val deletingCommentIds: Set<String> = emptySet(),
     val commentPendingDeletion: ShortComment? = null,
@@ -940,6 +974,12 @@ sealed interface ProfileScreenAction {
 
     data class PrecacheUpcomingShorts(val videoUrls: List<String>) : ProfileScreenAction
     data object FlushPendingUpdates : ProfileScreenAction
+
+    data class LoadMoreRepliesClick(
+        val shortId: String,
+        val parentCommentId: String,
+        val lastCreatedAt: Long
+    ) : ProfileScreenAction
 }
 
 sealed interface ProfileScreenEffect {
@@ -1023,7 +1063,16 @@ sealed interface ProfileScreenResult {
     data class CommentRepliesLoaded(
         val parentCommentId: String,
         val replies: List<ShortComment>,
-        val likedCommentIds: Set<String>
+        val likedCommentIds: Set<String>,
+        val hasMore: Boolean
+    ) : ProfileScreenResult
+
+    data class CommentRepliesLoadingMore(val parentCommentId: String) : ProfileScreenResult
+    data class CommentRepliesPageLoaded(
+        val parentCommentId: String,
+        val newReplies: List<ShortComment>,
+        val likedCommentIds: Set<String>,
+        val hasMore: Boolean
     ) : ProfileScreenResult
 
     data class CommentRepliesVisibilityChanged(
