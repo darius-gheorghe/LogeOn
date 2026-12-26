@@ -398,6 +398,8 @@ object UserProfileScreen :
                 isCommentsLoading = state.isCommentsLoading,
                 hasMoreComments = state.hasMoreComments,
                 isLoadingMoreComments = state.isLoadingMoreComments,
+                hasMoreRepliesByParentId = state.hasMoreRepliesByParentId,
+                loadingMoreRepliesParentIds = state.loadingMoreRepliesParentIds,
                 currentUserUid = state.currentUid,
                 commentSortOption = state.commentSortOption,
                 onCommentSortOptionChanged = { option ->
@@ -433,6 +435,19 @@ object UserProfileScreen :
                             currentlyExpanded = currentlyExpanded
                         )
                     )
+                },
+                onLoadMoreReplies = { parentCommentId ->
+                    val lastCreatedAt =
+                        state.repliesByParentId[parentCommentId]?.lastOrNull()?.createdAt
+                    if (lastCreatedAt != null && lastCreatedAt > 0L) {
+                        processUiAction(
+                            UserProfileScreenAction.LoadMoreRepliesClick(
+                                shortId = activeShort.shortId,
+                                parentCommentId = parentCommentId,
+                                lastCreatedAt = lastCreatedAt
+                            )
+                        )
+                    }
                 },
                 replyingToComment = state.replyingToComment,
                 onReplyToCommentClick = { comment ->

@@ -2385,8 +2385,8 @@ class VideoRepository @OptIn(UnstableApi::class)
         private const val WHERE_IN_CHUNK_LIMIT = 10
         private const val FEED_CANDIDATE_LIMIT = 60L
         private const val MIN_UNSEEN_FEED_CANDIDATES = 12
-        const val COMMENTS_PAGE_SIZE = 20L
-        const val REPLIES_PAGE_SIZE = 30L
+        const val COMMENTS_PAGE_SIZE = 15L
+        const val REPLIES_PAGE_SIZE = 10L
         private const val MAX_WATCHED_HISTORY = 150
         private const val HIGH_WATCH_RATIO = 0.80
         private const val LOW_WATCH_RATIO = 0.15

@@ -171,7 +171,9 @@ class UserProfileScreenViewModel @Inject constructor(
                     hasMoreComments = false,
                     isLoadingMoreComments = false,
                     commentInput = INPUT_COMMENT_EMPTY_STRING,
-                    isSubmittingComment = false
+                    isSubmittingComment = false,
+                    hasMoreRepliesByParentId = emptyMap(),
+                    loadingMoreRepliesParentIds = emptySet(),
                 )
 
             is UserProfileScreenResult.ShortPlayerClosed ->
@@ -189,7 +191,9 @@ class UserProfileScreenViewModel @Inject constructor(
                     hasMoreComments = false,
                     isLoadingMoreComments = false,
                     commentInput = INPUT_COMMENT_EMPTY_STRING,
-                    isSubmittingComment = false
+                    isSubmittingComment = false,
+                    hasMoreRepliesByParentId = emptyMap(),
+                    loadingMoreRepliesParentIds = emptySet(),
                 )
 
             is UserProfileScreenResult.LikeUpdated -> {
@@ -305,7 +309,9 @@ class UserProfileScreenViewModel @Inject constructor(
                     hasMoreComments = false,
                     isLoadingMoreComments = false,
                     commentInput = INPUT_COMMENT_EMPTY_STRING,
-                    isSubmittingComment = false
+                    isSubmittingComment = false,
+                    hasMoreRepliesByParentId = emptyMap(),
+                    loadingMoreRepliesParentIds = emptySet(),
                 )
 
             is UserProfileScreenResult.CommentsSheetDismissed ->
@@ -323,7 +329,9 @@ class UserProfileScreenViewModel @Inject constructor(
                     hasMoreComments = false,
                     isLoadingMoreComments = false,
                     commentInput = INPUT_COMMENT_EMPTY_STRING,
-                    isSubmittingComment = false
+                    isSubmittingComment = false,
+                    hasMoreRepliesByParentId = emptyMap(),
+                    loadingMoreRepliesParentIds = emptySet(),
                 )
 
             is UserProfileScreenResult.CommentSortOptionChanged -> {
@@ -506,8 +514,25 @@ class UserProfileScreenViewModel @Inject constructor(
                     loadingRepliesParentIds = previousState.loadingRepliesParentIds - result.parentCommentId,
                     expandedReplyParentIds = previousState.expandedReplyParentIds + result.parentCommentId,
                     repliesByParentId = previousState.repliesByParentId + (result.parentCommentId to result.replies),
+                    hasMoreRepliesByParentId = previousState.hasMoreRepliesByParentId + (result.parentCommentId to result.hasMore),
                     likedCommentIds = previousState.likedCommentIds + result.likedCommentIds
                 )
+
+            is UserProfileScreenResult.CommentRepliesLoadingMore ->
+                previousState.copy(
+                    loadingMoreRepliesParentIds = previousState.loadingMoreRepliesParentIds + result.parentCommentId
+                )
+
+            is UserProfileScreenResult.CommentRepliesPageLoaded -> {
+                val existing = previousState.repliesByParentId[result.parentCommentId].orEmpty()
+                val merged = (existing + result.newReplies).distinctBy { it.commentId }
+                previousState.copy(
+                    loadingMoreRepliesParentIds = previousState.loadingMoreRepliesParentIds - result.parentCommentId,
+                    repliesByParentId = previousState.repliesByParentId + (result.parentCommentId to merged),
+                    hasMoreRepliesByParentId = previousState.hasMoreRepliesByParentId + (result.parentCommentId to result.hasMore),
+                    likedCommentIds = previousState.likedCommentIds + result.likedCommentIds
+                )
+            }
 
             is UserProfileScreenResult.CommentRepliesVisibilityChanged -> {
                 val updatedExpanded = if (result.isExpanded) {
@@ -580,7 +605,12 @@ class UserProfileScreenViewModel @Inject constructor(
                     likedCommentIds = previousState.likedCommentIds - deletedComment.commentId,
                     userShorts = updateCommentCount(previousState.userShorts),
                     repostedShorts = updateCommentCount(previousState.repostedShorts),
-                    activeShort = updatedActive
+                    activeShort = updatedActive,
+                    hasMoreRepliesByParentId = if (parentId == null) {
+                        previousState.hasMoreRepliesByParentId - deletedComment.commentId
+                    } else {
+                        previousState.hasMoreRepliesByParentId
+                    },
                 )
             }
 
@@ -725,6 +755,8 @@ data class UserProfileScreenState(
     val repliesByParentId: Map<String, List<ShortComment>> = emptyMap(),
     val expandedReplyParentIds: Set<String> = emptySet(),
     val loadingRepliesParentIds: Set<String> = emptySet(),
+    val hasMoreRepliesByParentId: Map<String, Boolean> = emptyMap(),
+    val loadingMoreRepliesParentIds: Set<String> = emptySet(),
     val replyingToComment: ShortComment? = null,
     val deletingCommentIds: Set<String> = emptySet(),
     val commentPendingDeletion: ShortComment? = null,
@@ -815,6 +847,12 @@ sealed interface UserProfileScreenAction {
 
     data class PrecacheUpcomingShorts(val videoUrls: List<String>) : UserProfileScreenAction
     data object FlushPendingUpdates : UserProfileScreenAction
+
+    data class LoadMoreRepliesClick(
+        val shortId: String,
+        val parentCommentId: String,
+        val lastCreatedAt: Long
+    ) : UserProfileScreenAction
 }
 
 sealed interface UserProfileScreenEffect {
@@ -888,11 +926,6 @@ sealed interface UserProfileScreenResult {
     ) : UserProfileScreenResult
 
     data class CommentRepliesLoading(val parentCommentId: String) : UserProfileScreenResult
-    data class CommentRepliesLoaded(
-        val parentCommentId: String,
-        val replies: List<ShortComment>,
-        val likedCommentIds: Set<String>
-    ) : UserProfileScreenResult
 
     data class CommentRepliesVisibilityChanged(
         val parentCommentId: String,
@@ -951,6 +984,21 @@ sealed interface UserProfileScreenResult {
         val likedShortIds: Set<String> = emptySet(),
         val repostedShortIds: Set<String> = emptySet(),
         val lastRepostedAt: Long?,
+        val hasMore: Boolean
+    ) : UserProfileScreenResult
+
+    data class CommentRepliesLoaded(
+        val parentCommentId: String,
+        val replies: List<ShortComment>,
+        val likedCommentIds: Set<String>,
+        val hasMore: Boolean
+    ) : UserProfileScreenResult
+
+    data class CommentRepliesLoadingMore(val parentCommentId: String) : UserProfileScreenResult
+    data class CommentRepliesPageLoaded(
+        val parentCommentId: String,
+        val newReplies: List<ShortComment>,
+        val likedCommentIds: Set<String>,
         val hasMore: Boolean
     ) : UserProfileScreenResult
 }

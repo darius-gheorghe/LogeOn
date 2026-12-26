@@ -100,6 +100,9 @@ private const val SECONDS_PER_HOUR = 3_600L
 private const val SECONDS_PER_DAY = 86_400L
 private const val SECONDS_PER_MONTH = 2_592_000L
 private const val SECONDS_PER_YEAR = 31_536_000L
+private const val REPLY_KEY = "reply_"
+private const val UNDERSCORE = "_"
+private const val REPLY_LOADER_KEY = "reply_loader_"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -124,7 +127,10 @@ fun LogeOnCommentsBottomSheet(
     repliesByParentId: Map<String, List<ShortComment>> = emptyMap(),
     expandedReplyParentIds: Set<String> = emptySet(),
     loadingRepliesParentIds: Set<String> = emptySet(),
+    hasMoreRepliesByParentId: Map<String, Boolean> = emptyMap(),
+    loadingMoreRepliesParentIds: Set<String> = emptySet(),
     onToggleRepliesExpanded: (String, Boolean) -> Unit = { _, _ -> },
+    onLoadMoreReplies: (String) -> Unit = {},
     replyingToComment: ShortComment? = null,
     onReplyClick: (ShortComment) -> Unit = {},
     onCancelReply: () -> Unit = {},
@@ -331,113 +337,152 @@ fun LogeOnCommentsBottomSheet(
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(comments, key = { it.commentId }) { comment ->
+                            comments.forEach { comment ->
                                 val isExpanded = comment.commentId in expandedReplyParentIds
                                 val isLoadingReplies = comment.commentId in loadingRepliesParentIds
+                                val isLoadingMoreReplies =
+                                    comment.commentId in loadingMoreRepliesParentIds
                                 val replies = repliesByParentId[comment.commentId].orEmpty()
-                                val isVideoAuthor =
-                                    currentUserUid.isNotBlank() && shortVideo.authorUid == currentUserUid
-                                val isCommentAuthor =
-                                    currentUserUid.isNotBlank() && comment.authorUid == currentUserUid
-                                val canLongPress =
-                                    (isVideoAuthor || isCommentAuthor) &&
-                                            comment.commentId !in deletingCommentIds
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    CommentItemRow(
-                                        comment = comment,
-                                        nowMillis = nowMillis,
-                                        isReply = false,
-                                        isLiked = comment.commentId in likedCommentIds,
-                                        isDeleting = comment.commentId in deletingCommentIds,
-                                        canLongPress = canLongPress,
-                                        onAuthorClick = onAuthorClick,
-                                        onLikeClick = {
-                                            onToggleCommentLike(
-                                                comment,
-                                                comment.commentId in likedCommentIds
-                                            )
-                                        },
-                                        onReplyClick = { onReplyClick(comment) },
-                                        onLongPress = { selectedActionComment = comment }
-                                    )
-                                    if (comment.replyCount > 0L || replies.isNotEmpty()) {
-                                        Row(
-                                            modifier = Modifier
-                                                .padding(start = 44.dp)
-                                                .clickable(enabled = !isLoadingReplies) {
-                                                    onToggleRepliesExpanded(
-                                                        comment.commentId,
-                                                        isExpanded
-                                                    )
-                                                },
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            val displayReplyCount = maxOf(
-                                                comment.replyCount,
-                                                replies.size.toLong()
-                                            ).toInt()
-                                            Text(
-                                                text = if (isExpanded) {
-                                                    stringResource(R.string.pulse_comment_hide_replies)
-                                                } else {
-                                                    pluralStringResource(
-                                                        R.plurals.pulse_comment_view_replies,
-                                                        displayReplyCount,
-                                                        displayReplyCount
-                                                    )
-                                                },
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                            if (isLoadingReplies) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(12.dp),
-                                                    strokeWidth = 1.5.dp
+                                val remainingReplies =
+                                    (comment.replyCount - replies.size).coerceAtLeast(0L)
+                                val hasMoreReplies =
+                                    hasMoreRepliesByParentId[comment.commentId]
+                                        ?: (remainingReplies > 0L)
+
+                                item(key = comment.commentId) {
+                                    val isVideoAuthor =
+                                        currentUserUid.isNotBlank() && shortVideo.authorUid == currentUserUid
+                                    val isCommentAuthor =
+                                        currentUserUid.isNotBlank() && comment.authorUid == currentUserUid
+                                    val canLongPress =
+                                        (isVideoAuthor || isCommentAuthor) &&
+                                                comment.commentId !in deletingCommentIds
+
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CommentItemRow(
+                                            comment = comment,
+                                            nowMillis = nowMillis,
+                                            isReply = false,
+                                            isLiked = comment.commentId in likedCommentIds,
+                                            isDeleting = comment.commentId in deletingCommentIds,
+                                            canLongPress = canLongPress,
+                                            onAuthorClick = onAuthorClick,
+                                            onLikeClick = {
+                                                onToggleCommentLike(
+                                                    comment,
+                                                    comment.commentId in likedCommentIds
                                                 )
+                                            },
+                                            onReplyClick = { onReplyClick(comment) },
+                                            onLongPress = { selectedActionComment = comment }
+                                        )
+                                        if (comment.replyCount > 0L || replies.isNotEmpty()) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .padding(start = 44.dp)
+                                                    .clickable(enabled = !isLoadingReplies) {
+                                                        onToggleRepliesExpanded(
+                                                            comment.commentId,
+                                                            isExpanded
+                                                        )
+                                                    },
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                val displayReplyCount = maxOf(
+                                                    comment.replyCount,
+                                                    replies.size.toLong()
+                                                ).toInt()
+                                                Text(
+                                                    text = if (isExpanded) {
+                                                        stringResource(R.string.pulse_comment_hide_replies)
+                                                    } else {
+                                                        pluralStringResource(
+                                                            R.plurals.pulse_comment_view_replies,
+                                                            displayReplyCount,
+                                                            displayReplyCount
+                                                        )
+                                                    },
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                                if (isLoadingReplies) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(12.dp),
+                                                        strokeWidth = 1.5.dp
+                                                    )
+                                                }
                                             }
                                         }
                                     }
-                                    if (isExpanded && replies.isNotEmpty()) {
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(start = 44.dp),
-                                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
-                                            replies.forEach { reply ->
-                                                val isReplyAuthor =
-                                                    currentUserUid.isNotBlank() && reply.authorUid == currentUserUid
-                                                val canLongPressReply =
-                                                    isReplyAuthor &&
-                                                            reply.commentId !in deletingCommentIds
-                                                CommentItemRow(
-                                                    comment = reply,
-                                                    nowMillis = nowMillis,
-                                                    isReply = true,
-                                                    parentCommentAuthorUid = comment.authorUid,
-                                                    isLiked = reply.commentId in likedCommentIds,
-                                                    isDeleting = reply.commentId in deletingCommentIds,
-                                                    canLongPress = canLongPressReply,
-                                                    onAuthorClick = onAuthorClick,
-                                                    onLikeClick = {
-                                                        onToggleCommentLike(
-                                                            reply,
-                                                            reply.commentId in likedCommentIds
-                                                        )
-                                                    },
-                                                    onReplyClick = { onReplyClick(reply) },
-                                                    onLongPress = { selectedActionComment = reply }
+                                }
+
+                                if (isExpanded && replies.isNotEmpty()) {
+                                    items(
+                                        items = replies,
+                                        key = { reply -> "$REPLY_KEY${comment.commentId}$UNDERSCORE${reply.commentId}" }
+                                    ) { reply ->
+                                        val isReplyAuthor =
+                                            currentUserUid.isNotBlank() && reply.authorUid == currentUserUid
+                                        val canLongPressReply =
+                                            isReplyAuthor && reply.commentId !in deletingCommentIds
+                                        Box(modifier = Modifier.padding(start = 44.dp)) {
+                                            CommentItemRow(
+                                                comment = reply,
+                                                nowMillis = nowMillis,
+                                                isReply = true,
+                                                parentCommentAuthorUid = comment.authorUid,
+                                                isLiked = reply.commentId in likedCommentIds,
+                                                isDeleting = reply.commentId in deletingCommentIds,
+                                                canLongPress = canLongPressReply,
+                                                onAuthorClick = onAuthorClick,
+                                                onLikeClick = {
+                                                    onToggleCommentLike(
+                                                        reply,
+                                                        reply.commentId in likedCommentIds
+                                                    )
+                                                },
+                                                onReplyClick = { onReplyClick(reply) },
+                                                onLongPress = { selectedActionComment = reply }
+                                            )
+                                        }
+                                    }
+
+                                    if (hasMoreReplies) {
+                                        item(key = "$REPLY_LOADER_KEY${comment.commentId}") {
+                                            LaunchedEffect(
+                                                comment.commentId,
+                                                replies.size,
+                                                isLoadingMoreReplies
+                                            ) {
+                                                if (!isLoadingMoreReplies) {
+                                                    onLoadMoreReplies(comment.commentId)
+                                                }
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(
+                                                        start = 44.dp,
+                                                        top = 2.dp,
+                                                        bottom = 4.dp
+                                                    ),
+                                                contentAlignment = Alignment.CenterStart
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp
                                                 )
                                             }
                                         }
                                     }
                                 }
                             }
+
                             if (isLoadingMore) {
                                 item(key = COMMENT_ITEM_KEY) {
                                     Box(

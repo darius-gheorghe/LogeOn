@@ -135,7 +135,10 @@ fun LogeOnFullScreenShortPlayerDialog(
     onDismissComments: () -> Unit = {},
     onDismiss: () -> Unit,
     onShortViewed: ((ShortVideo, Long) -> Unit)? = null,
-    trailingTopAction: (@Composable RowScope.() -> Unit)? = null
+    trailingTopAction: (@Composable RowScope.() -> Unit)? = null,
+    hasMoreRepliesByParentId: Map<String, Boolean> = emptyMap(),
+    loadingMoreRepliesParentIds: Set<String> = emptySet(),
+    onLoadMoreReplies: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -394,6 +397,9 @@ fun LogeOnFullScreenShortPlayerDialog(
                     hasMoreComments = hasMoreComments,
                     isLoadingMore = isLoadingMoreComments,
                     onLoadMore = onLoadMoreComments,
+                    hasMoreRepliesByParentId = hasMoreRepliesByParentId,
+                    loadingMoreRepliesParentIds = loadingMoreRepliesParentIds,
+                    onLoadMoreReplies = onLoadMoreReplies
                 )
             }
         }

@@ -50,6 +50,7 @@ class UserProfileScreenInteractor @Inject constructor(
     private val inFlightLikeShortIds = Collections.synchronizedSet(mutableSetOf<String>())
     private val inFlightRepostShortIds = Collections.synchronizedSet(mutableSetOf<String>())
     private val inFlightCommentLikeIds = Collections.synchronizedSet(mutableSetOf<String>())
+    private val inFlightReplyPageParentIds = Collections.synchronizedSet(mutableSetOf<String>())
     private val isFollowToggleInFlight = AtomicBoolean(false)
 
     @Volatile
@@ -197,6 +198,13 @@ class UserProfileScreenInteractor @Inject constructor(
             is UserProfileScreenAction.FlushPendingUpdates -> flow {
                 videoRepository.flushPendingUpdates()
             }
+
+            is UserProfileScreenAction.LoadMoreRepliesClick ->
+                handleLoadMoreReplies(
+                    shortId = action.shortId,
+                    parentCommentId = action.parentCommentId,
+                    lastCreatedAt = action.lastCreatedAt
+                )
         }
 
     fun createInitialState(): UserProfileScreenState {
@@ -520,7 +528,6 @@ class UserProfileScreenInteractor @Inject constructor(
                     photoUrl = comment.authorPhotoUrl
                 )
             }
-
             val uid = authRepository.currentUser?.uid
             val likedReplyIds = if (uid != null && replies.isNotEmpty()) {
                 videoRepository.getLikedCommentIds(
@@ -535,7 +542,8 @@ class UserProfileScreenInteractor @Inject constructor(
                 UserProfileScreenResult.CommentRepliesLoaded(
                     parentCommentId = parentCommentId,
                     replies = replies,
-                    likedCommentIds = likedReplyIds
+                    likedCommentIds = likedReplyIds,
+                    hasMore = replies.size >= VideoRepository.REPLIES_PAGE_SIZE.toInt()
                 )
             )
         } catch (e: CancellationException) {
@@ -547,6 +555,62 @@ class UserProfileScreenInteractor @Inject constructor(
                     isExpanded = false
                 )
             )
+        }
+    }
+
+    private fun handleLoadMoreReplies(
+        shortId: String,
+        parentCommentId: String,
+        lastCreatedAt: Long
+    ): Flow<UserProfileScreenResult> = flow {
+        if (shortId.isBlank() || parentCommentId.isBlank() || lastCreatedAt <= 0L) return@flow
+        if (!inFlightReplyPageParentIds.add(parentCommentId)) return@flow
+        emit(UserProfileScreenResult.CommentRepliesLoadingMore(parentCommentId))
+        try {
+            val nextReplies = videoRepository.getCommentReplies(
+                shortId = shortId,
+                parentCommentId = parentCommentId,
+                lastCreatedAt = lastCreatedAt
+            )
+            nextReplies.forEach { comment ->
+                userRepository.seedProfileSummary(
+                    uid = comment.authorUid,
+                    username = comment.authorUsername,
+                    displayName = comment.authorDisplayName,
+                    photoUrl = comment.authorPhotoUrl
+                )
+            }
+            val uid = authRepository.currentUser?.uid
+            val likedReplyIds = if (uid != null && nextReplies.isNotEmpty()) {
+                videoRepository.getLikedCommentIds(
+                    uid = uid,
+                    shortId = shortId,
+                    commentIds = nextReplies.map { it.commentId }
+                )
+            } else {
+                emptySet()
+            }
+            emit(
+                UserProfileScreenResult.CommentRepliesPageLoaded(
+                    parentCommentId = parentCommentId,
+                    newReplies = nextReplies,
+                    likedCommentIds = likedReplyIds,
+                    hasMore = nextReplies.size >= VideoRepository.REPLIES_PAGE_SIZE.toInt()
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emit(
+                UserProfileScreenResult.CommentRepliesPageLoaded(
+                    parentCommentId = parentCommentId,
+                    newReplies = emptyList(),
+                    likedCommentIds = emptySet(),
+                    hasMore = false
+                )
+            )
+        } finally {
+            inFlightReplyPageParentIds.remove(parentCommentId)
         }
     }
 
