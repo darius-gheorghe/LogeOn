@@ -1,7 +1,7 @@
 package com.sapphyx.logeon.ui.composable.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,8 +26,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -46,7 +48,8 @@ private const val SHORT_THUMB_CACHE_PREFIX = "short_thumb_"
 fun LogeOnShortsGrid(
     shortItems: List<ProfileShortItem>,
     onShortClick: (ShortVideo) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onShortLongClick: ((ShortVideo) -> Unit)? = null,
 ) {
     val rows = remember(shortItems) { shortItems.chunked(3) }
     Column(
@@ -62,6 +65,9 @@ fun LogeOnShortsGrid(
                     LogeOnShortGridTile(
                         item = item,
                         onClick = { onShortClick(item.shortVideo) },
+                        onLongClick = onShortLongClick?.let { callback ->
+                            { callback(item.shortVideo) }
+                        },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -77,9 +83,11 @@ fun LogeOnShortsGrid(
 fun LogeOnShortGridTile(
     item: ProfileShortItem,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null
 ) {
     val shortVideo = item.shortVideo
+    val hapticFeedback = LocalHapticFeedback.current
     val thumbnailRequest = rememberShortThumbnailRequest(
         shortId = shortVideo.shortId,
         videoUrl = shortVideo.videoUrl
@@ -90,10 +98,16 @@ fun LogeOnShortGridTile(
             .aspectRatio(9f / 16f)
             .clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .clickable(
+            .combinedClickable(
                 role = Role.Button,
                 onClickLabel = stringResource(R.string.profile_play_short_cd),
-                onClick = onClick
+                onClick = onClick,
+                onLongClick = onLongClick?.let { callback ->
+                    {
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                        callback()
+                    }
+                }
             )
     ) {
         AsyncImage(

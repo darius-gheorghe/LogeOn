@@ -175,6 +175,7 @@ class UserProfileScreenViewModel @Inject constructor(
                     hasMoreRepliesByParentId = emptyMap(),
                     loadingMoreRepliesParentIds = emptySet(),
                     replyNextCursorByParentId = emptyMap(),
+                    previewShort = null,
                 )
 
             is UserProfileScreenResult.ShortPlayerClosed ->
@@ -747,6 +748,14 @@ class UserProfileScreenViewModel @Inject constructor(
                 emitEffect(UserProfileScreenEffect.ShowSnackbar(result.message))
                 previousState
             }
+
+            is UserProfileScreenResult.ShortPreviewOpened -> previousState.copy(
+                previewShort = result.shortVideo
+            )
+
+            is UserProfileScreenResult.ShortPreviewClosed -> previousState.copy(
+                previewShort = null
+            )
         }
     }
 
@@ -814,6 +823,7 @@ data class UserProfileScreenState(
     val isLoadingMoreReposts: Boolean = false,
     val repostsNextCursor: Long? = null,
     val replyNextCursorByParentId: Map<String, Long> = emptyMap(),
+    val previewShort: ShortVideo? = null,
 )
 
 sealed interface UserProfileScreenAction {
@@ -891,6 +901,9 @@ sealed interface UserProfileScreenAction {
         val parentCommentId: String,
         val lastCreatedAt: Long?
     ) : UserProfileScreenAction
+
+    data class ShortLongClicked(val shortVideo: ShortVideo) : UserProfileScreenAction
+    data object DismissShortPreviewClick : UserProfileScreenAction
 }
 
 sealed interface UserProfileScreenEffect {
@@ -1039,4 +1052,7 @@ sealed interface UserProfileScreenResult {
         val likedCommentIds: Set<String>,
         val hasMore: Boolean
     ) : UserProfileScreenResult
+
+    data class ShortPreviewOpened(val shortVideo: ShortVideo) : UserProfileScreenResult
+    data object ShortPreviewClosed : UserProfileScreenResult
 }

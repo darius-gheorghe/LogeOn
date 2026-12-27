@@ -178,6 +178,7 @@ class ProfileScreenViewModel @Inject constructor(
                 hasMoreRepliesByParentId = emptyMap(),
                 loadingMoreRepliesParentIds = emptySet(),
                 replyNextCursorByParentId = emptyMap(),
+                previewShort = null,
             )
 
             is ProfileScreenResult.CloseShortPlayer -> previousState.copy(
@@ -226,6 +227,7 @@ class ProfileScreenViewModel @Inject constructor(
                     hasMoreRepliesByParentId = emptyMap(),
                     loadingMoreRepliesParentIds = emptySet(),
                     replyNextCursorByParentId = emptyMap(),
+                    previewShort = null,
                 )
             }
 
@@ -845,6 +847,14 @@ class ProfileScreenViewModel @Inject constructor(
                 emitEffect(ProfileScreenEffect.ShowErrorMessage(result.message))
                 previousState
             }
+
+            is ProfileScreenResult.OpenShortPreview -> previousState.copy(
+                previewShort = result.shortVideo
+            )
+
+            is ProfileScreenResult.CloseShortPreview -> previousState.copy(
+                previewShort = null
+            )
         }
     }
 
@@ -923,6 +933,7 @@ data class ProfileScreenState(
     val hasMoreReposts: Boolean = false,
     val isLoadingMoreReposts: Boolean = false,
     val repostsNextCursor: Long? = null,
+    val previewShort: ShortVideo? = null,
 )
 
 sealed interface ProfileScreenAction {
@@ -1019,6 +1030,9 @@ sealed interface ProfileScreenAction {
         val parentCommentId: String,
         val lastCreatedAt: Long?
     ) : ProfileScreenAction
+
+    data class ShortLongClicked(val shortVideo: ShortVideo) : ProfileScreenAction
+    data object DismissShortPreviewClick : ProfileScreenAction
 }
 
 sealed interface ProfileScreenEffect {
@@ -1188,4 +1202,7 @@ sealed interface ProfileScreenResult {
         val lastRepostedAt: Long?,
         val hasMore: Boolean
     ) : ProfileScreenResult
+
+    data class OpenShortPreview(val shortVideo: ShortVideo) : ProfileScreenResult
+    data object CloseShortPreview : ProfileScreenResult
 }

@@ -94,6 +94,7 @@ fun LogeOnProfileDetailsSection(
     emptyShortsText: String,
     onShortClick: (ShortVideo) -> Unit,
     modifier: Modifier = Modifier,
+    onShortLongClick: ((ShortVideo) -> Unit)? = null,
     photoUrl: String? = null,
     repostedShorts: List<ProfileShortItem> = emptyList(),
     isRepostsLoading: Boolean = false,
@@ -427,7 +428,8 @@ fun LogeOnProfileDetailsSection(
                 else -> {
                     LogeOnShortsGrid(
                         shortItems = activeItems,
-                        onShortClick = onShortClick
+                        onShortClick = onShortClick,
+                        onShortLongClick = onShortLongClick
                     )
                     if (activeLoadingMore) {
                         Box(

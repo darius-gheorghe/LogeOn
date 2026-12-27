@@ -205,6 +205,12 @@ class UserProfileScreenInteractor @Inject constructor(
                     parentCommentId = action.parentCommentId,
                     lastCreatedAt = action.lastCreatedAt
                 )
+
+            is UserProfileScreenAction.ShortLongClicked ->
+                flowOf(UserProfileScreenResult.ShortPreviewOpened(action.shortVideo))
+
+            is UserProfileScreenAction.DismissShortPreviewClick ->
+                flowOf(UserProfileScreenResult.ShortPreviewClosed)
         }
 
     fun createInitialState(): UserProfileScreenState {

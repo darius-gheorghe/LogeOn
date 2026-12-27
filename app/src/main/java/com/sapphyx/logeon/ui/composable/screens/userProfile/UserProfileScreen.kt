@@ -60,6 +60,7 @@ import com.sapphyx.logeon.R
 import com.sapphyx.logeon.ui.composable.baseScreen.BaseScreen
 import com.sapphyx.logeon.ui.composable.components.LogeOnFullScreenShortPlayerDialog
 import com.sapphyx.logeon.ui.composable.components.LogeOnProfileDetailsSection
+import com.sapphyx.logeon.ui.composable.components.LogeOnShortPreviewDialog
 import com.sapphyx.logeon.ui.composable.components.LogeOnUserAvatar
 import com.sapphyx.logeon.ui.composable.components.ProfileMediaTab
 import com.sapphyx.logeon.viewModelImpl.userProfile.UserProfileScreenAction
@@ -266,6 +267,9 @@ object UserProfileScreen :
                             onUsernameScrolledPastChange = { isUsernameScrolledPast = it },
                             onShortClick = { shortVideo ->
                                 processUiAction(UserProfileScreenAction.ShortClicked(shortVideo))
+                            },
+                            onShortLongClick = { shortVideo ->
+                                processUiAction(UserProfileScreenAction.ShortLongClicked(shortVideo))
                             },
                             actionContent = {
                                 if (state.currentUid.isNotBlank() && state.currentUid != profile.uid) {
@@ -501,6 +505,22 @@ object UserProfileScreen :
                 onShortViewed = { short, watchedMs ->
                     processUiAction(UserProfileScreenAction.ShortViewed(short, watchedMs))
                 },
+            )
+        }
+
+        state.previewShort?.let { previewShort ->
+            LogeOnShortPreviewDialog(
+                shortVideo = previewShort,
+                cacheDataSourceFactory = state.cacheDataSourceFactory,
+                onDismiss = {
+                    processUiAction(UserProfileScreenAction.DismissShortPreviewClick)
+                },
+                onWatchProgress = { short, watchedMs ->
+                    processUiAction(UserProfileScreenAction.RecordWatchProgress(short, watchedMs))
+                },
+                onShortViewed = { short, watchedMs ->
+                    processUiAction(UserProfileScreenAction.ShortViewed(short, watchedMs))
+                }
             )
         }
     }

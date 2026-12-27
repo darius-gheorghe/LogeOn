@@ -321,6 +321,12 @@ class ProfileScreenInteractor @Inject constructor(
                     parentCommentId = action.parentCommentId,
                     lastCreatedAt = action.lastCreatedAt
                 )
+
+            is ProfileScreenAction.ShortLongClicked ->
+                flowOf(ProfileScreenResult.OpenShortPreview(action.shortVideo))
+
+            is ProfileScreenAction.DismissShortPreviewClick ->
+                flowOf(ProfileScreenResult.CloseShortPreview)
         }
 
     fun createInitialState(): ProfileScreenState {

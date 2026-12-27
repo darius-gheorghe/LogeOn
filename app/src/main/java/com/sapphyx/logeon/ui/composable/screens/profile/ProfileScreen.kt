@@ -97,6 +97,7 @@ import com.sapphyx.logeon.data.repository.util.user.BioValidator
 import com.sapphyx.logeon.ui.composable.baseScreen.BaseScreen
 import com.sapphyx.logeon.ui.composable.components.LogeOnFullScreenShortPlayerDialog
 import com.sapphyx.logeon.ui.composable.components.LogeOnProfileDetailsSection
+import com.sapphyx.logeon.ui.composable.components.LogeOnShortPreviewDialog
 import com.sapphyx.logeon.ui.composable.components.LogeOnUserAvatar
 import com.sapphyx.logeon.ui.composable.components.ProfileMediaTab
 import com.sapphyx.logeon.ui.util.toErrorMessage
@@ -341,6 +342,9 @@ object ProfileScreen :
                             onUsernameScrolledPastChange = { isUsernameScrolledPast = it },
                             onShortClick = { shortVideo ->
                                 processUiAction(ProfileScreenAction.ShortClicked(shortVideo))
+                            },
+                            onShortLongClick = { shortVideo ->
+                                processUiAction(ProfileScreenAction.ShortLongClicked(shortVideo))
                             },
                             actionContent = {
                                 OutlinedButton(
@@ -640,6 +644,22 @@ object ProfileScreen :
                     }
                 )
             }
+        }
+
+        state.previewShort?.let { previewShort ->
+            LogeOnShortPreviewDialog(
+                shortVideo = previewShort,
+                cacheDataSourceFactory = state.cacheDataSourceFactory,
+                onDismiss = {
+                    processUiAction(ProfileScreenAction.DismissShortPreviewClick)
+                },
+                onWatchProgress = { short, watchedMs ->
+                    processUiAction(ProfileScreenAction.RecordWatchProgress(short, watchedMs))
+                },
+                onShortViewed = { short, watchedMs ->
+                    processUiAction(ProfileScreenAction.ShortViewed(short, watchedMs))
+                }
+            )
         }
     }
 
