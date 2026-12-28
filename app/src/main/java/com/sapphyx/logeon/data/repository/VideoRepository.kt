@@ -121,10 +121,6 @@ class VideoRepository @OptIn(UnstableApi::class)
 
     private val prefetchedUrls = createLruSet<String>(MAX_PREFETCH_URL_ENTRIES)
     private val prefetchSemaphore = Semaphore(MAX_CONCURRENT_PREFETCHES)
-
-    @Volatile
-    private var upcomingPrefetchJob: Job? = null
-
     private val viewedShortIdsSession = createLruSet<String>(MAX_INTERACTION_CACHE_ENTRIES)
     private val pendingViewShortIds = ConcurrentHashMap.newKeySet<String>()
     private val pendingViewAuthorsByShortId = ConcurrentHashMap<String, String>()
@@ -174,43 +170,9 @@ class VideoRepository @OptIn(UnstableApi::class)
             get() = if (rotationDegrees == 90 || rotationDegrees == 270) width else height
     }
 
-    private fun <K, V> createLruMap(maxEntries: Int): MutableMap<K, V> =
-        Collections.synchronizedMap(
-            object : LinkedHashMap<K, V>(maxEntries, 0.75f, true) {
-                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean =
-                    size > maxEntries
-            }
-        )
-
-    private fun <T> createLruSet(maxEntries: Int): MutableSet<T> =
-        Collections.newSetFromMap(createLruMap(maxEntries))
-
-    private fun cacheShorts(shorts: List<ShortVideo>) {
-        if (shorts.isEmpty()) return
-        val now = System.currentTimeMillis()
-        for (short in shorts) {
-            if (short.shortId.isNotBlank()) {
-                shortMetadataCache[short.shortId] = CachedShortEntry(
-                    shortVideo = short,
-                    cachedAtMillis = now
-                )
-            }
-        }
-    }
-
-    private fun getCachedShortIfFresh(shortId: String): ShortVideo? {
-        val entry = shortMetadataCache[shortId] ?: return null
-        if (System.currentTimeMillis() - entry.cachedAtMillis > SHORT_CACHE_TTL_MS) {
-            shortMetadataCache.remove(shortId)
-            return null
-        }
-        return entry.shortVideo
-    }
-
     fun clearSessionCaches() {
         viewFlushJob?.cancel()
         signalFlushJob?.cancel()
-        upcomingPrefetchJob?.cancel()
         pendingViewShortIds.clear()
         pendingViewAuthorsByShortId.clear()
         pendingSignalsByUid.clear()
@@ -923,6 +885,9 @@ class VideoRepository @OptIn(UnstableApi::class)
         val now = System.currentTimeMillis()
         val cached = feedCache[uid]
         if (!forceRefresh && cached != null && (now - cached.fetchedAtMillis) < FEED_CACHE_TTL_MS) {
+            precacheUpcomingShorts(
+                cached.shorts.take(MAX_UPCOMING_PREFETCH_COUNT).map { it.videoUrl }
+            )
             return cached.shorts
         }
 
@@ -1007,12 +972,18 @@ class VideoRepository @OptIn(UnstableApi::class)
                             )
                         }
                         feedCache[uid] = CachedFeedEntry(shorts = ranked, fetchedAtMillis = now)
+                        precacheUpcomingShorts(
+                            ranked.take(MAX_UPCOMING_PREFETCH_COUNT).map { it.videoUrl }
+                        )
                         ranked
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         Log.e(LOG_TAG, LOG_FEED_ERROR, e)
                         if (cached != null) {
+                            precacheUpcomingShorts(
+                                cached.shorts.take(MAX_UPCOMING_PREFETCH_COUNT).map { it.videoUrl }
+                            )
                             cached.shorts
                         } else {
                             val localCacheSnap = runCatching {
@@ -1390,10 +1361,14 @@ class VideoRepository @OptIn(UnstableApi::class)
             .take(MAX_UPCOMING_PREFETCH_COUNT)
             .toList()
         if (targets.isEmpty()) return
-        upcomingPrefetchJob?.cancel()
-        upcomingPrefetchJob = externalScope.launch {
-            targets.forEach { url ->
-                launch { precacheShort(url) }
+
+        externalScope.launch {
+            launch { precacheShort(targets.first()) }
+            if (targets.size > 1) {
+                delay(150L.milliseconds)
+                targets.drop(1).forEach { url ->
+                    launch { precacheShort(url) }
+                }
             }
         }
     }
@@ -2330,6 +2305,39 @@ class VideoRepository @OptIn(UnstableApi::class)
             }
             if (changed) entry.copy(shorts = updatedShorts) else entry
         }
+    }
+
+    private fun <K, V> createLruMap(maxEntries: Int): MutableMap<K, V> =
+        Collections.synchronizedMap(
+            object : LinkedHashMap<K, V>(maxEntries, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean =
+                    size > maxEntries
+            }
+        )
+
+    private fun <T> createLruSet(maxEntries: Int): MutableSet<T> =
+        Collections.newSetFromMap(createLruMap(maxEntries))
+
+    private fun cacheShorts(shorts: List<ShortVideo>) {
+        if (shorts.isEmpty()) return
+        val now = System.currentTimeMillis()
+        for (short in shorts) {
+            if (short.shortId.isNotBlank()) {
+                shortMetadataCache[short.shortId] = CachedShortEntry(
+                    shortVideo = short,
+                    cachedAtMillis = now
+                )
+            }
+        }
+    }
+
+    private fun getCachedShortIfFresh(shortId: String): ShortVideo? {
+        val entry = shortMetadataCache[shortId] ?: return null
+        if (System.currentTimeMillis() - entry.cachedAtMillis > SHORT_CACHE_TTL_MS) {
+            shortMetadataCache.remove(shortId)
+            return null
+        }
+        return entry.shortVideo
     }
 
     companion object {

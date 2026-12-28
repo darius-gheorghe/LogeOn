@@ -22,7 +22,7 @@ object LogeOnExoPlayerFactory {
     /**
      * Builds an [ExoPlayer] configured for progressive ~5-second chunked streaming
      * over [cacheDataSourceFactory] to minimize Firebase Storage egress while keeping
-     * playback responsive.
+     * first-frame startup near-instant.
      */
     fun createStreamingPlayer(
         context: Context,
@@ -32,8 +32,8 @@ object LogeOnExoPlayerFactory {
             .setBufferDurationsMs(
                 /* minBufferMs = */ 5_000,
                 /* maxBufferMs = */ 10_000,
-                /* bufferForPlaybackMs = */ 1_000,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_000
+                /* bufferForPlaybackMs = */ 250,
+                /* bufferForPlaybackAfterRebufferMs = */ 750
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()

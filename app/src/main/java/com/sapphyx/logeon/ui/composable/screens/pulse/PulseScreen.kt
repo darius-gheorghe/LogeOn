@@ -443,9 +443,9 @@ object PulseScreen :
                 processUiAction(PulseScreenAction.FlushPendingUpdates)
             }
         }
-        val settledIndex =
-            pagerState.settledPage.coerceIn(0, (state.shorts.size - 1).coerceAtLeast(0))
-        val activeShort = state.shorts.getOrNull(settledIndex)
+        val currentIndex =
+            pagerState.currentPage.coerceIn(0, (state.shorts.size - 1).coerceAtLeast(0))
+        val activeShort = state.shorts.getOrNull(currentIndex)
         val shouldKeepScreenOn = activeShort != null && !isUserPaused && isLifecycleResumed
         DisposableEffect(view, shouldKeepScreenOn) {
             view.keepScreenOn = shouldKeepScreenOn
@@ -460,8 +460,6 @@ object PulseScreen :
             }
             lastPreparedShortId = short.shortId
             isUserPaused = false
-            exoPlayer.stop()
-            exoPlayer.clearMediaItems()
             exoPlayer.setMediaItem(MediaItem.fromUri(short.videoUrl))
             exoPlayer.prepare()
             if (isLifecycleResumed) {
@@ -492,24 +490,20 @@ object PulseScreen :
             processUiAction(PulseScreenAction.ShortViewed(short, accumulatedActiveMs))
         }
         LaunchedEffect(
-            settledIndex,
+            currentIndex,
             state.shorts.size,
             state.hasMoreFeed,
             state.isLoadingMoreFeed
         ) {
             if (state.shorts.isEmpty()) return@LaunchedEffect
-
-            // 1. Pre-buffer up to 3 upcoming videos in one batch (cancels stale prefetches automatically)
             val upcomingUrls = state.shorts
-                .drop(settledIndex + 1)
+                .drop(currentIndex + 1)
                 .take(3)
                 .mapNotNull { it.videoUrl.takeIf { url -> url.isNotBlank() } }
             if (upcomingUrls.isNotEmpty()) {
                 processUiAction(PulseScreenAction.PrecacheUpcomingShorts(upcomingUrls))
             }
-
-            // 2. Load next page when within 5 Shorts of the end
-            if (state.hasMoreFeed && !state.isLoadingMoreFeed && settledIndex >= state.shorts.size - 5) {
+            if (state.hasMoreFeed && !state.isLoadingMoreFeed && currentIndex >= state.shorts.size - 5) {
                 processUiAction(PulseScreenAction.LoadMoreFeed)
             }
         }
@@ -520,7 +514,7 @@ object PulseScreen :
             modifier = Modifier.fillMaxSize()
         ) { page ->
             val short = state.shorts.getOrNull(page) ?: return@VerticalPager
-            val isCurrentPage = page == settledIndex
+            val isCurrentPage = page == currentIndex
             val isLiked = short.shortId in state.likedShortIds
             val isReposted = short.shortId in state.repostedShortIds
             val isFollowingAuthor = short.authorUid in state.followingUserIds
@@ -598,13 +592,18 @@ object PulseScreen :
         var captionExpanded by remember(shortVideo.shortId) { mutableStateOf(false) }
         var showMoreMenu by remember(shortVideo.shortId) { mutableStateOf(false) }
         var showDoubleTapHeart by remember(shortVideo.shortId) { mutableStateOf(false) }
-        var hasRenderedFirstFrame by remember(shortVideo.shortId, isCurrentPage) {
+        var hasRenderedFirstFrame by remember(shortVideo.shortId) {
             mutableStateOf(false)
         }
         val thumbnailRequest = rememberShortThumbnailRequest(
             shortId = shortVideo.shortId,
             videoUrl = shortVideo.videoUrl
         )
+        LaunchedEffect(isCurrentPage) {
+            if (!isCurrentPage) {
+                hasRenderedFirstFrame = false
+            }
+        }
         LaunchedEffect(showDoubleTapHeart) {
             if (showDoubleTapHeart) {
                 delay(DOUBLE_TAP_HEART_DURATION_MS.milliseconds)

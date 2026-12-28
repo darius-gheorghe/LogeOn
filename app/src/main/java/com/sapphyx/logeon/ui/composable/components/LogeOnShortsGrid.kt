@@ -43,6 +43,7 @@ import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.ui.model.ProfileShortItem
 
 private const val SHORT_THUMB_CACHE_PREFIX = "short_thumb_"
+private const val UNDERSCORE = "_"
 
 @Composable
 fun LogeOnShortsGrid(
@@ -169,17 +170,17 @@ fun LogeOnBottomVideoScrim(
 fun rememberShortThumbnailRequest(
     shortId: String,
     videoUrl: String,
-    frameMillis: Long = 1_000L
+    frameMillis: Long = 0L
 ): ImageRequest {
     val context = LocalContext.current
     return remember(shortId, videoUrl, frameMillis, context) {
-        val cacheKey = "$SHORT_THUMB_CACHE_PREFIX$shortId"
+        val cacheKey = "$SHORT_THUMB_CACHE_PREFIX${shortId}$UNDERSCORE$frameMillis"
         ImageRequest.Builder(context)
             .data(videoUrl)
             .videoFrameMillis(frameMillis)
             .memoryCacheKey(cacheKey)
             .diskCacheKey(cacheKey)
-            .crossfade(true)
+            .crossfade(false)
             .build()
     }
 }
