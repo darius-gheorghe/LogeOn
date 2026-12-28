@@ -221,6 +221,10 @@ fun LogeOnFullScreenShortPlayerDialog(
         }
     }
 
+    val activeIndex =
+        pagerState.currentPage.coerceIn(0, (effectiveShorts.size - 1).coerceAtLeast(0))
+    val activeShort = effectiveShorts.getOrNull(activeIndex) ?: initialShort
+
     val settledIndex =
         pagerState.settledPage.coerceIn(0, (effectiveShorts.size - 1).coerceAtLeast(0))
     val settledShort = effectiveShorts.getOrNull(settledIndex) ?: initialShort
@@ -233,7 +237,6 @@ fun LogeOnFullScreenShortPlayerDialog(
             latestOnActiveShortChanged(settledShort)
         }
     }
-
     val shouldKeepScreenOn = !isUserPaused && isLifecycleResumed
     DisposableEffect(view, shouldKeepScreenOn) {
         view.keepScreenOn = shouldKeepScreenOn
@@ -241,16 +244,13 @@ fun LogeOnFullScreenShortPlayerDialog(
             view.keepScreenOn = false
         }
     }
-
-    LaunchedEffect(settledShort.shortId, exoPlayer) {
-        if (lastPreparedShortId == settledShort.shortId && exoPlayer.playbackState != Player.STATE_IDLE) {
+    LaunchedEffect(activeShort.shortId, exoPlayer) {
+        if (lastPreparedShortId == activeShort.shortId && exoPlayer.playbackState != Player.STATE_IDLE) {
             return@LaunchedEffect
         }
-        lastPreparedShortId = settledShort.shortId
+        lastPreparedShortId = activeShort.shortId
         isUserPaused = false
-        exoPlayer.stop()
-        exoPlayer.clearMediaItems()
-        exoPlayer.setMediaItem(MediaItem.fromUri(settledShort.videoUrl))
+        exoPlayer.setMediaItem(MediaItem.fromUri(activeShort.videoUrl), true)
         exoPlayer.prepare()
         if (isLifecycleResumed) {
             exoPlayer.play()
@@ -305,7 +305,7 @@ fun LogeOnFullScreenShortPlayerDialog(
                 modifier = Modifier.fillMaxSize()
             ) { page ->
                 val short = effectiveShorts.getOrNull(page) ?: return@VerticalPager
-                val isCurrentPage = page == settledIndex
+                val isCurrentPage = page == activeIndex
                 val isLiked = short.shortId in likedShortIds
                 val isReposted = short.shortId in repostedShortIds
                 FullScreenShortPage(
@@ -439,6 +439,7 @@ private fun FullScreenShortPage(
     }
     if (isCurrentPage) {
         DisposableEffect(exoPlayer, shortVideo.shortId) {
+            hasRenderedFirstFrame = false
             val listener = object : Player.Listener {
                 override fun onRenderedFirstFrame() {
                     hasRenderedFirstFrame = true

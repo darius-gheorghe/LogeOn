@@ -231,6 +231,9 @@ class VideoRepository @OptIn(UnstableApi::class)
                             ?.mapNotNull { it.toObject(ShortVideo::class.java) }
                             .orEmpty()
                         cacheShorts(shortVideos)
+                        precacheUpcomingShorts(
+                            shortVideos.take(MAX_UPCOMING_PREFETCH_COUNT).map { it.videoUrl }
+                        )
                         trySend(UserShortsState.Success(shortVideos))
                     }
                 awaitClose {
@@ -318,6 +321,10 @@ class VideoRepository @OptIn(UnstableApi::class)
                                     orderedIds = orderedShortIds,
                                     fallbackById = denormalizedById,
                                     pruneMissingForUid = uid
+                                )
+                                precacheUpcomingShorts(
+                                    hydratedShorts.take(MAX_UPCOMING_PREFETCH_COUNT)
+                                        .map { it.videoUrl }
                                 )
                                 trySend(UserShortsState.Success(hydratedShorts))
                             } catch (e: CancellationException) {
@@ -2416,7 +2423,7 @@ class VideoRepository @OptIn(UnstableApi::class)
         private const val LOG_COMMENTS_ERROR = "Error observing short comments"
         private const val LOG_ADD_COMMENT_ERROR = "Error adding short comment"
         private const val LOG_SIGNAL_ERROR = "Error recording short interaction signal"
-        const val PRECACHE_BYTES = 768L * 1024L
+        const val PRECACHE_BYTES = 384L * 1024L
         private const val MAX_CONCURRENT_PREFETCHES = 2
         private const val MAX_UPCOMING_PREFETCH_COUNT = 3
         private const val MAX_SHORT_CACHE_ENTRIES = 300
