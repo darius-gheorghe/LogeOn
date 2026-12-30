@@ -74,8 +74,8 @@ class AppModule {
     fun provideVideoSimpleCache(
         @ApplicationContext appContext: Context
     ): SimpleCache {
-        val cacheDir = File(appContext.cacheDir, "media3_video_cache")
-        val evictor = LeastRecentlyUsedCacheEvictor(150L * 1024L * 1024L)
+        val cacheDir = File(appContext.cacheDir, CACHE_DIR_CHILD)
+        val evictor = LeastRecentlyUsedCacheEvictor(MAX_BYTES)
         val databaseProvider = StandaloneDatabaseProvider(appContext)
         return SimpleCache(cacheDir, evictor, databaseProvider)
     }
@@ -92,5 +92,10 @@ class AppModule {
             .setCache(simpleCache)
             .setUpstreamDataSourceFactory(upstreamFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
+    private companion object {
+        const val CACHE_DIR_CHILD = "media3_video_cache"
+        const val MAX_BYTES = 150L * 1024L * 1024L
     }
 }
