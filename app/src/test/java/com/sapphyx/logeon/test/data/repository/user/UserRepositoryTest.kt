@@ -26,6 +26,8 @@ import com.sapphyx.logeon.data.repository.OnboardingResponse
 import com.sapphyx.logeon.data.repository.UpdateProfileResponse
 import com.sapphyx.logeon.data.repository.UserProfileState
 import com.sapphyx.logeon.data.repository.UserRepository
+import com.sapphyx.logeon.data.repository.util.user.BioValidationResult
+import com.sapphyx.logeon.data.repository.util.user.BioValidator
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidator
 import io.mockk.every
@@ -67,6 +69,7 @@ class UserRepositoryTest {
     private lateinit var firestore: FirebaseFirestore
     private lateinit var storage: FirebaseStorage
     private lateinit var usernameValidator: UsernameValidator
+    private lateinit var bioValidator: BioValidator
     private lateinit var usersCollection: CollectionReference
     private lateinit var usernamesCollection: CollectionReference
     private lateinit var storageRootRef: StorageReference
@@ -84,6 +87,12 @@ class UserRepositoryTest {
         firestore = mockk(relaxed = true)
         storage = mockk(relaxed = true)
         usernameValidator = mockk()
+        bioValidator = mockk {
+            every { this@mockk.invoke(any()) } returns BioValidationResult.CORRECT
+            every { sanitize(any()) } answers {
+                firstArg<String?>()?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        }
         usersCollection = mockk(relaxed = true)
         usernamesCollection = mockk(relaxed = true)
         storageRootRef = mockk(relaxed = true)
@@ -112,7 +121,8 @@ class UserRepositoryTest {
             externalScope = externalScope,
             firestore = firestore,
             storage = storage,
-            usernameValidator = usernameValidator
+            usernameValidator = usernameValidator,
+            bioValidator = bioValidator
         )
     }
 
@@ -1660,4 +1670,112 @@ class UserRepositoryTest {
             assertTrue(followingResult.isEmpty())
             assertTrue(followerResult.isEmpty())
         }
+
+    // -------------------------------------------------------------------------
+    // Bio validation, own-username shortcut, and profile seeding
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `checkBioValidation delegates directly to bioValidator`() {
+        every { bioValidator("valid bio") } returns BioValidationResult.CORRECT
+        every { bioValidator("too long") } returns BioValidationResult.TOO_LONG
+
+        assertEquals(BioValidationResult.CORRECT, repository.checkBioValidation("valid bio"))
+        assertEquals(BioValidationResult.TOO_LONG, repository.checkBioValidation("too long"))
+    }
+
+    @Test
+    fun `completeOnboarding and updateUserProfile emit BioError when bioValidator rejects bio`() =
+        runTest {
+            every { usernameValidator("alex") } returns UsernameValidationResult.CORRECT
+            every { bioValidator("bad bio") } returns BioValidationResult.TOO_MANY_LINES
+
+            repository.completeOnboarding(
+                uid = "uid-1",
+                email = "alex@example.com",
+                username = "alex",
+                displayName = null,
+                bio = "bad bio",
+                dateOfBirthMillis = 961027200000L,
+                country = "Romania"
+            ).test {
+                assertEquals(
+                    OnboardingResponse.BioError(BioValidationResult.TOO_MANY_LINES),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+
+            repository.updateUserProfile(
+                uid = "uid-1",
+                oldUsername = "alex",
+                newUsername = "alex",
+                displayName = null,
+                bio = "bad bio",
+                country = "Romania",
+                photoUrl = null
+            ).test {
+                assertEquals(
+                    UpdateProfileResponse.BioError(BioValidationResult.TOO_MANY_LINES),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+
+            verify(exactly = 0) { firestore.runTransaction<Any?>(any()) }
+        }
+
+    @Test
+    fun `checkUsernameAvailable returns CORRECT immediately when matching cached own username case-insensitively`() =
+        runTest {
+            val ownProfile = UserProfile(
+                uid = "uid-1",
+                username = "Alex",
+                onboardingCompleted = true
+            )
+            repository.seedProfile(ownProfile)
+            every { usernameValidator("alex") } returns UsernameValidationResult.CORRECT
+
+            val result = repository.checkUsernameAvailable(username = "alex", currentUid = "uid-1")
+
+            assertEquals(UsernameValidationResult.CORRECT, result)
+            verify(exactly = 0) { usernamesCollection.document(any()) }
+        }
+
+    @Test
+    fun `seedProfile and seedProfileSummary populate cache without overwriting existing entries`() {
+        val fullProfile = UserProfile(
+            uid = "uid-1",
+            username = "alex",
+            displayName = "Alex Full",
+            bio = "Original bio",
+            onboardingCompleted = true
+        )
+
+        repository.seedProfile(fullProfile)
+        assertEquals(fullProfile, repository.getCachedUserProfile("uid-1"))
+
+        // Second seedProfile or seedProfileSummary for the same uid must not overwrite richer data
+        repository.seedProfile(fullProfile.copy(displayName = "Overwritten"))
+        repository.seedProfileSummary(
+            uid = "uid-1",
+            username = "alex",
+            displayName = "Summary Name",
+            photoUrl = "https://example.com"
+        )
+        assertEquals("Alex Full", repository.getCachedUserProfile("uid-1")?.displayName)
+
+        // seedProfileSummary populates cache for an uncached uid
+        repository.seedProfileSummary(
+            uid = "uid-2",
+            username = "sam",
+            displayName = "Sam",
+            photoUrl = "https://example.com"
+        )
+        val seededSummary = repository.getCachedUserProfile("uid-2")
+        assertEquals("sam", seededSummary?.username)
+        assertEquals("Sam", seededSummary?.displayName)
+        assertEquals("https://example.com", seededSummary?.photoUrl)
+        assertTrue(seededSummary?.onboardingCompleted == true)
+    }
 }

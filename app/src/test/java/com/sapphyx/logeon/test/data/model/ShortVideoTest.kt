@@ -20,10 +20,14 @@ class ShortVideoTest {
         assertEquals("", shortVideo.caption)
         assertEquals("", shortVideo.videoUrl)
         assertEquals(0L, shortVideo.durationMs)
+        assertEquals(0L, shortVideo.fileSizeBytes)
         assertEquals(0L, shortVideo.createdAt)
         assertEquals(0L, shortVideo.likeCount)
         assertEquals(0L, shortVideo.commentCount)
+        assertEquals(0L, shortVideo.repostCount)
+        assertEquals(0L, shortVideo.viewCount)
         assertNull(shortVideo.clubPlaceId)
+        assertTrue(shortVideo.tags.isEmpty())
     }
 
     @Test
@@ -37,10 +41,14 @@ class ShortVideoTest {
             caption = "Friday night vibes",
             videoUrl = "https://example.com",
             durationMs = 15_000L,
+            fileSizeBytes = 2_450_000L,
             createdAt = 1_700_000_000_000L,
             likeCount = 12L,
             commentCount = 3L,
-            clubPlaceId = "place-123"
+            repostCount = 5L,
+            viewCount = 420L,
+            clubPlaceId = "place-123",
+            tags = listOf("nightlife", "techno")
         )
 
         assertEquals("short-1", original.shortId)
@@ -51,19 +59,25 @@ class ShortVideoTest {
         assertEquals("Friday night vibes", original.caption)
         assertEquals("https://example.com", original.videoUrl)
         assertEquals(15_000L, original.durationMs)
+        assertEquals(2_450_000L, original.fileSizeBytes)
         assertEquals(1_700_000_000_000L, original.createdAt)
         assertEquals(12L, original.likeCount)
         assertEquals(3L, original.commentCount)
+        assertEquals(5L, original.repostCount)
+        assertEquals(420L, original.viewCount)
         assertEquals("place-123", original.clubPlaceId)
+        assertEquals(listOf("nightlife", "techno"), original.tags)
 
-        val copied = original.copy(likeCount = 13L)
+        val copied = original.copy(
+            likeCount = 13L,
+            repostCount = 6L,
+            viewCount = 421L
+        )
         assertEquals(13L, copied.likeCount)
+        assertEquals(6L, copied.repostCount)
+        assertEquals(421L, copied.viewCount)
         assertEquals(original.shortId, copied.shortId)
-    }
-
-    @Test
-    fun `ShortVideo defaults tags to empty list`() {
-        val video = ShortVideo()
-        assertTrue(video.tags.isEmpty())
+        assertEquals(original.fileSizeBytes, copied.fileSizeBytes)
+        assertEquals(original.tags, copied.tags)
     }
 }

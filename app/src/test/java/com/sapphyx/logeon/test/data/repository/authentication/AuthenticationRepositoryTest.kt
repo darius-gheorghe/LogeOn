@@ -855,4 +855,41 @@ class AuthenticationRepositoryTest {
             assertFalse(repository.isAccountDeletionInProgress.value)
             verify(exactly = 0) { firebaseAuth.signOut() }
         }
+
+    // --- observeCurrentUserId ---
+
+    @Test
+    fun `observeCurrentUserId emits initial uid, updates on auth state changes, and deduplicates identical uids`() =
+        runTest {
+            val listenerSlot = slot<FirebaseAuth.AuthStateListener>()
+            val user1: FirebaseUser = mockk { every { uid } returns "uid-1" }
+            val user2: FirebaseUser = mockk { every { uid } returns "uid-2" }
+
+            every { firebaseAuth.currentUser } returns null
+            every { firebaseAuth.addAuthStateListener(capture(listenerSlot)) } returns Unit
+
+            repository.observeCurrentUserId().test {
+                assertEquals("", awaitItem())
+
+                every { firebaseAuth.currentUser } returns user1
+                listenerSlot.captured.onAuthStateChanged(firebaseAuth)
+                assertEquals("uid-1", awaitItem())
+
+                // Duplicate uid emission is suppressed by distinctUntilChanged()
+                listenerSlot.captured.onAuthStateChanged(firebaseAuth)
+                expectNoEvents()
+
+                every { firebaseAuth.currentUser } returns user2
+                listenerSlot.captured.onAuthStateChanged(firebaseAuth)
+                assertEquals("uid-2", awaitItem())
+
+                every { firebaseAuth.currentUser } returns null
+                listenerSlot.captured.onAuthStateChanged(firebaseAuth)
+                assertEquals("", awaitItem())
+
+                cancelAndIgnoreRemainingEvents()
+            }
+
+            verify(exactly = 1) { firebaseAuth.removeAuthStateListener(listenerSlot.captured) }
+        }
 }

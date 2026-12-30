@@ -25,6 +25,9 @@ class UserProfileTest {
         assertEquals("", profile.country)
         assertFalse(profile.onboardingCompleted)
         assertNull(profile.photoUrl)
+        assertEquals(0L, profile.followerCount)
+        assertEquals(0L, profile.followingCount)
+        assertEquals(0L, profile.totalViews)
     }
 
     @Test
@@ -38,7 +41,10 @@ class UserProfileTest {
             dateOfBirthMillis = 946_684_800_000L,
             country = "Romania",
             onboardingCompleted = true,
-            photoUrl = "https://example.com"
+            photoUrl = "https://example.com",
+            followerCount = 120L,
+            followingCount = 85L,
+            totalViews = 9_500L
         )
 
         assertEquals("uid-42", original.uid)
@@ -50,13 +56,22 @@ class UserProfileTest {
         assertEquals("Romania", original.country)
         assertTrue(original.onboardingCompleted)
         assertEquals("https://example.com", original.photoUrl)
+        assertEquals(120L, original.followerCount)
+        assertEquals(85L, original.followingCount)
+        assertEquals(9_500L, original.totalViews)
 
         val updated = original.copy(
             displayName = "Alexandru M",
-            bio = "Updated bio"
+            bio = "Updated bio",
+            followerCount = 121L,
+            followingCount = 86L,
+            totalViews = 9_501L
         )
         assertEquals("Alexandru M", updated.displayName)
         assertEquals("Updated bio", updated.bio)
+        assertEquals(121L, updated.followerCount)
+        assertEquals(86L, updated.followingCount)
+        assertEquals(9_501L, updated.totalViews)
         assertEquals(original.uid, updated.uid)
         assertNotEquals(original, updated)
         assertEquals(original, original.copy())
