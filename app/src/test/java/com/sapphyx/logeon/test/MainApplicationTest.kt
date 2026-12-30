@@ -30,7 +30,9 @@ class MainApplicationTest {
 
     @Test
     fun `onCreate prewarms CountryProvider cache`() = runTest {
-        val app = createMainApplication()
+        val app = createMainApplication().apply {
+            applicationScope = this@runTest.backgroundScope
+        }
 
         app.onCreate()
         app.applicationScope.coroutineContext[Job]?.children?.forEach { it.join() }
