@@ -468,8 +468,9 @@ class PulseScreenViewModelTest {
             val page1 = List(VideoRepository.COMMENTS_PAGE_SIZE.toInt()) { index ->
                 ShortComment(commentId = "c$index", text = "Comment $index")
             }
+            val lastPage1Comment = page1.last()
             val page2 = listOf(
-                ShortComment(commentId = "c19", text = "Duplicate overlap"),
+                ShortComment(commentId = lastPage1Comment.commentId, text = "Duplicate overlap"),
                 ShortComment(commentId = "c20", text = "Page 2 comment")
             )
 
