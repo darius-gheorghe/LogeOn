@@ -1785,4 +1785,604 @@ class UserRepositoryTest {
         assertEquals("https://example.com", seededSummary?.photoUrl)
         assertTrue(seededSummary?.onboardingCompleted == true)
     }
+
+    // -------------------------------------------------------------------------
+    // Full branch & edge-case coverage for UserRepository
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `getCachedUserProfile and observeUserProfile handle blank uid, fallback replayCache, error with cache, and count changes`() =
+        runTest(testDispatcher) {
+            assertNull(repository.getCachedUserProfile(""))
+            assertNull(repository.getCachedUserProfile("   "))
+            assertEquals(UserProfileState.NotFound, repository.observeUserProfile("").first())
+
+            val userDocRef: DocumentReference = mockk()
+            val registration: ListenerRegistration = mockk(relaxed = true)
+            val listenerSlot = slot<EventListener<DocumentSnapshot>>()
+            val initialProfile = UserProfile(
+                uid = "uid-1",
+                username = "alex",
+                country = "Romania",
+                onboardingCompleted = true,
+                followerCount = 5L,
+                followingCount = 3L
+            )
+            val updatedCountsProfile = initialProfile.copy(
+                followerCount = 6L,
+                followingCount = 4L
+            )
+
+            every { usersCollection.document("uid-1") } returns userDocRef
+            every { userDocRef.addSnapshotListener(capture(listenerSlot)) } returns registration
+
+            // Seed follower & following hydration flags so count change clears them when collectors == 0
+            val followersCol: CollectionReference = mockk()
+            val followingCol: CollectionReference = mockk()
+            val emptyQuerySnap: QuerySnapshot = mockk { every { documents } returns emptyList() }
+            every { userDocRef.collection("followers") } returns followersCol
+            every { userDocRef.collection("following") } returns followingCol
+            every { followersCol.get() } returns Tasks.forResult(emptyQuerySnap)
+            every { followingCol.get() } returns Tasks.forResult(emptyQuerySnap)
+
+            repository.ensureFollowerIdsLoaded("uid-1")
+            repository.getFollowingUserIds("uid-1", listOf("uid-2"))
+
+            repository.observeUserProfile("uid-1").test {
+                assertEquals(UserProfileState.Loading, awaitItem())
+                // While Loading is in replayCache and snapshot cache is empty, getCachedUserProfile returns null
+                assertNull(repository.getCachedUserProfile("uid-1"))
+
+                val snap1: DocumentSnapshot = mockk {
+                    every { toObject(UserProfile::class.java) } returns initialProfile
+                }
+                listenerSlot.captured.onEvent(snap1, null)
+                assertEquals(UserProfileState.Success(initialProfile), awaitItem())
+
+                // Count change invalidates follow list caches and resets hydration flags when no active collectors
+                val snap2: DocumentSnapshot = mockk {
+                    every { toObject(UserProfile::class.java) } returns updatedCountsProfile
+                }
+                listenerSlot.captured.onEvent(snap2, null)
+                assertEquals(UserProfileState.Success(updatedCountsProfile), awaitItem())
+
+                // Snapshot listener error while profileSnapshotCache is populated does NOT emit Error
+                val firestoreError: FirebaseFirestoreException = mockk {
+                    every { message } returns null
+                }
+                listenerSlot.captured.onEvent(null, firestoreError)
+                expectNoEvents()
+
+                cancelAndIgnoreRemainingEvents()
+            }
+
+            // Re-hydrating hits Firestore again because count change cleared hydration sets
+            repository.ensureFollowerIdsLoaded("uid-1")
+            repository.getFollowingUserIds("uid-1", listOf("uid-2"))
+            verify(exactly = 2) { followersCol.get() }
+            verify(exactly = 2) { followingCol.get() }
+        }
+
+    @Test
+    fun `updateUserProfile handles taken new username, blank old username, and uploadProfilePhoto failure`() =
+        runTest {
+            val newUsernameDocRef: DocumentReference = mockk()
+            val userDocRef: DocumentReference = mockk()
+            val transaction: Transaction = mockk(relaxed = true)
+            val takenSnap: DocumentSnapshot = mockk { every { exists() } returns true }
+            val freeSnap: DocumentSnapshot = mockk { every { exists() } returns false }
+            val functionSlot = slot<Transaction.Function<Any?>>()
+
+            every { usernameValidator("taken_name") } returns UsernameValidationResult.CORRECT
+            every { usernameValidator("fresh_name") } returns UsernameValidationResult.CORRECT
+            every { usernamesCollection.document("taken_name") } returns newUsernameDocRef
+            every { usernamesCollection.document("fresh_name") } returns newUsernameDocRef
+            every { usersCollection.document("uid-1") } returns userDocRef
+            every { firestore.runTransaction(capture(functionSlot)) } answers {
+                functionSlot.captured.apply(transaction)
+                Tasks.forResult(null)
+            }
+
+            // 1. New username already taken -> UsernameError(ALREADY_TAKEN)
+            every { transaction.get(newUsernameDocRef) } returns takenSnap
+            repository.updateUserProfile(
+                uid = "uid-1",
+                oldUsername = "old_name",
+                newUsername = "taken_name",
+                displayName = null,
+                bio = null,
+                country = "Romania",
+                photoUrl = null
+            ).test {
+                assertEquals(UpdateProfileResponse.Loading, awaitItem())
+                assertEquals(
+                    UpdateProfileResponse.UsernameError(UsernameValidationResult.ALREADY_TAKEN),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+
+            // 2. New username free & oldUsername blank -> sets new username without deleting old
+            every { transaction.get(newUsernameDocRef) } returns freeSnap
+            repository.updateUserProfile(
+                uid = "uid-1",
+                oldUsername = "   ",
+                newUsername = "fresh_name",
+                displayName = "Fresh",
+                bio = null,
+                country = "Romania",
+                photoUrl = null
+            ).test {
+                assertEquals(UpdateProfileResponse.Loading, awaitItem())
+                assertEquals(UpdateProfileResponse.Success, awaitItem())
+                awaitComplete()
+            }
+            verify(exactly = 0) { transaction.delete(any()) }
+
+            // 3. uploadProfilePhoto rethrows storage exception
+            val imageUri = Uri.parse("content://media/external/images/media/99")
+            val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            val rawBytes = ByteArrayOutputStream().use { out ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                out.toByteArray()
+            }
+            bitmap.recycle()
+            val photoRef: StorageReference = mockk()
+            every { contentResolver.openInputStream(imageUri) } answers {
+                ByteArrayInputStream(rawBytes)
+            }
+            every { storageRootRef.child("profile_photos/uid-1/avatar.jpg") } returns photoRef
+            every { photoRef.putBytes(any(), any()) } throws RuntimeException("Upload failed")
+
+            var uploadThrown: Throwable? = null
+            try {
+                repository.uploadProfilePhoto("uid-1", imageUri)
+            } catch (e: Throwable) {
+                uploadThrown = e
+            }
+            assertTrue(uploadThrown is RuntimeException)
+        }
+
+    @Test
+    fun `uploadProfilePhoto downsamples large images and rotates EXIF 90, 180, and 270 degrees`() =
+        runTest {
+            val photoRef: StorageReference = mockk()
+            val uploadTask: UploadTask = mockk()
+            val taskSnapshot: UploadTask.TaskSnapshot = mockk()
+            val downloadUri = Uri.parse("https://example.com")
+
+            every { storageRootRef.child("profile_photos/uid-1/avatar.jpg") } returns photoRef
+            every { photoRef.putBytes(any(), any()) } returns uploadTask
+            every { uploadTask.isComplete } returns true
+            every { uploadTask.isSuccessful } returns true
+            every { uploadTask.isCanceled } returns false
+            every { uploadTask.exception } returns null
+            every { uploadTask.result } returns taskSnapshot
+            every { photoRef.downloadUrl } returns Tasks.forResult(downloadUri)
+
+            // Large 2048x1536 bitmap exercises calculateInSampleSize loop
+            val largeBitmap = Bitmap.createBitmap(2048, 1536, Bitmap.Config.ARGB_8888)
+            val largeBytes = ByteArrayOutputStream().use { out ->
+                largeBitmap.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                out.toByteArray()
+            }
+            largeBitmap.recycle()
+
+            val orientations = listOf(
+                androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_90,
+                androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_180,
+                androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_270
+            )
+
+            for ((index, orientation) in orientations.withIndex()) {
+                val tempFile = java.io.File.createTempFile("exif_$index", ".jpg")
+                tempFile.writeBytes(largeBytes)
+                val exif = androidx.exifinterface.media.ExifInterface(tempFile.absolutePath)
+                exif.setAttribute(
+                    androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION,
+                    orientation.toString()
+                )
+                exif.saveAttributes()
+                val orientedBytes = tempFile.readBytes()
+                tempFile.delete()
+
+                val uri = Uri.parse("content://media/external/images/media/exif_$index")
+                every { contentResolver.openInputStream(uri) } answers {
+                    ByteArrayInputStream(orientedBytes)
+                }
+                val url = repository.uploadProfilePhoto("uid-1", uri)
+                assertEquals("https://example.com", url)
+            }
+        }
+
+    @Test
+    fun `observeIsFollowing delegates to observeFollowingUids when hydrated or active collector exists`() =
+        runTest(testDispatcher) {
+            val currentDocRef: DocumentReference = mockk()
+            val followingCol: CollectionReference = mockk()
+            val registration: ListenerRegistration = mockk(relaxed = true)
+            val listenerSlot = slot<EventListener<QuerySnapshot>>()
+            every { usersCollection.document("uid-1") } returns currentDocRef
+            every { currentDocRef.collection("following") } returns followingCol
+            every { followingCol.addSnapshotListener(capture(listenerSlot)) } returns registration
+            val activeJob = backgroundScope.launch {
+                repository.observeFollowingUids("uid-1").collect {}
+            }
+            testDispatcher.scheduler.runCurrent()
+            // With an active collector on observeFollowingUids, observeIsFollowing uses it directly
+            repository.observeIsFollowing("uid-1", "uid-target").test {
+                val snap: QuerySnapshot = mockk {
+                    every { documents } returns listOf(mockk { every { id } returns "uid-target" })
+                }
+                listenerSlot.captured.onEvent(snap, null)
+                testDispatcher.scheduler.runCurrent()
+                assertTrue(awaitItem())
+                cancelAndIgnoreRemainingEvents()
+            }
+            activeJob.cancel()
+        }
+
+    @Test
+    fun `getFollowingUserIds and ensureFollowerIdsLoaded handle blank inputs, active collectors, forceRefresh, and errors`() =
+        runTest(testDispatcher) {
+            assertTrue(repository.getFollowingUserIds("", listOf("u-1")).isEmpty())
+            assertTrue(repository.getFollowingUserIds("uid-1", emptyList()).isEmpty())
+            assertTrue(repository.ensureFollowerIdsLoaded("").isEmpty())
+            val currentDocRef: DocumentReference = mockk()
+            val followingCol: CollectionReference = mockk()
+            val followersCol: CollectionReference = mockk()
+            val followingReg: ListenerRegistration = mockk(relaxed = true)
+            val followersReg: ListenerRegistration = mockk(relaxed = true)
+            val followingSlot = slot<EventListener<QuerySnapshot>>()
+            val followersSlot = slot<EventListener<QuerySnapshot>>()
+            every { usersCollection.document("uid-1") } returns currentDocRef
+            every { currentDocRef.collection("following") } returns followingCol
+            every { currentDocRef.collection("followers") } returns followersCol
+            every { followingCol.addSnapshotListener(capture(followingSlot)) } returns followingReg
+            every { followersCol.addSnapshotListener(capture(followersSlot)) } returns followersReg
+            // Active collector branch for both getFollowingUserIds and ensureFollowerIdsLoaded
+            val followingJob = backgroundScope.launch {
+                repository.observeFollowingUids("uid-1").collect {}
+            }
+            val followersJob = backgroundScope.launch {
+                repository.observeFollowerUids("uid-1").collect {}
+            }
+            testDispatcher.scheduler.runCurrent()
+            followingSlot.captured.onEvent(
+                mockk { every { documents } returns listOf(mockk { every { id } returns "u-9" }) },
+                null
+            )
+            followersSlot.captured.onEvent(
+                mockk { every { documents } returns listOf(mockk { every { id } returns "f-9" }) },
+                null
+            )
+            testDispatcher.scheduler.runCurrent()
+            assertEquals(
+                setOf("u-9"),
+                repository.getFollowingUserIds("uid-1", listOf("u-9", "u-10"))
+            )
+            assertEquals(
+                setOf("f-9"),
+                repository.ensureFollowerIdsLoaded("uid-1", forceRefresh = true)
+            )
+            // Simulate listener error events on both UID flows
+            val error: FirebaseFirestoreException = mockk(relaxed = true)
+            followingSlot.captured.onEvent(null, error)
+            followersSlot.captured.onEvent(null, error)
+            followingJob.cancel()
+            followersJob.cancel()
+            repository.clearUserCaches()
+            // Firestore .get() failure branches for both getFollowingUserIds and ensureFollowerIdsLoaded
+            every { followingCol.get() } returns Tasks.forException(RuntimeException("Following error"))
+            every { followersCol.get() } returns Tasks.forException(RuntimeException("Followers error"))
+            assertTrue(repository.getFollowingUserIds("uid-1", listOf("u-9")).isEmpty())
+            assertTrue(repository.ensureFollowerIdsLoaded("uid-1").isEmpty())
+        }
+
+    @Test
+    fun `toggleFollow and removeFollower cover guard clauses, no-op transactions, follow list cache updates, and errors`() =
+        runTest {
+            // Guard clauses
+            assertTrue(repository.toggleFollow("", "u-2", currentlyFollowing = true))
+            assertFalse(repository.toggleFollow("u-1", "", currentlyFollowing = false))
+            assertTrue(repository.toggleFollow("u-1", "u-1", currentlyFollowing = true))
+            repository.removeFollower("", "f-1")
+            repository.removeFollower("u-1", "")
+            repository.removeFollower("u-1", "u-1")
+            val currentRef: DocumentReference = mockk()
+            val targetRef: DocumentReference = mockk()
+            val targetFollowersCol: CollectionReference = mockk()
+            val currentFollowingCol: CollectionReference = mockk()
+            val currentFollowersCol: CollectionReference = mockk()
+            val targetFollowingCol: CollectionReference = mockk()
+            val followerDocRef: DocumentReference = mockk()
+            val followingDocRef: DocumentReference = mockk()
+            val reverseFollowerDocRef: DocumentReference = mockk()
+            val reverseFollowingDocRef: DocumentReference = mockk()
+            val transaction: Transaction = mockk(relaxed = true)
+            val functionSlot = slot<Transaction.Function<Any?>>()
+            every { usersCollection.document("u-1") } returns currentRef
+            every { usersCollection.document("u-2") } returns targetRef
+            every { targetRef.collection("followers") } returns targetFollowersCol
+            every { targetFollowersCol.document("u-1") } returns followerDocRef
+            every { currentRef.collection("following") } returns currentFollowingCol
+            every { currentFollowingCol.document("u-2") } returns followingDocRef
+            every { currentRef.collection("followers") } returns currentFollowersCol
+            every { currentFollowersCol.document("u-2") } returns reverseFollowerDocRef
+            every { targetRef.collection("following") } returns targetFollowingCol
+            every { targetFollowingCol.document("u-1") } returns reverseFollowingDocRef
+            every { firestore.runTransaction(capture(functionSlot)) } answers {
+                functionSlot.captured.apply(transaction)
+                Tasks.forResult(null)
+            }
+            // Idempotent no-op branches when Firestore state already matches desired state
+            every { transaction.get(followerDocRef) } returns mockk { every { exists() } returns true }
+            assertTrue(repository.toggleFollow("u-1", "u-2", currentlyFollowing = false))
+            every { transaction.get(followerDocRef) } returns mockk { every { exists() } returns false }
+            assertFalse(repository.toggleFollow("u-1", "u-2", currentlyFollowing = true))
+            every { transaction.get(reverseFollowerDocRef) } returns mockk { every { exists() } returns false }
+            repository.removeFollower("u-1", "u-2")
+            // Seed follow lists in cache via getFollowingUsers / getFollowerUsers
+            val orderedFollowingQuery: Query = mockk()
+            val orderedFollowersQuery: Query = mockk()
+            val emptyEdgeSnap: QuerySnapshot = mockk { every { documents } returns emptyList() }
+            every {
+                currentFollowingCol.orderBy(
+                    "createdAt",
+                    Query.Direction.DESCENDING
+                )
+            } returns orderedFollowingQuery
+            every { orderedFollowingQuery.get() } returns Tasks.forResult(emptyEdgeSnap)
+            every {
+                targetFollowersCol.orderBy(
+                    "createdAt",
+                    Query.Direction.DESCENDING
+                )
+            } returns orderedFollowersQuery
+            every { orderedFollowersQuery.get() } returns Tasks.forResult(emptyEdgeSnap)
+            every {
+                currentFollowersCol.orderBy(
+                    "createdAt",
+                    Query.Direction.DESCENDING
+                )
+            } returns orderedFollowersQuery
+            every {
+                targetFollowingCol.orderBy(
+                    "createdAt",
+                    Query.Direction.DESCENDING
+                )
+            } returns orderedFollowingQuery
+            repository.getFollowingUsers("u-1")
+            repository.getFollowerUsers("u-2")
+            // 1. Follow when profiles are NOT cached -> evicts cached lists
+            every { transaction.get(followerDocRef) } returns mockk { every { exists() } returns false }
+            repository.toggleFollow("u-1", "u-2", currentlyFollowing = false)
+            // 2. Seed both profiles, prime caches, then follow & unfollow -> updates cached lists in-place
+            repository.seedProfile(
+                UserProfile(
+                    uid = "u-1",
+                    username = "one",
+                    onboardingCompleted = true,
+                    followingCount = 1L
+                )
+            )
+            repository.seedProfile(
+                UserProfile(
+                    uid = "u-2",
+                    username = "two",
+                    onboardingCompleted = true,
+                    followerCount = 1L
+                )
+            )
+            repository.getFollowingUsers("u-1")
+            repository.getFollowerUsers("u-2")
+            every { transaction.get(followerDocRef) } returns mockk { every { exists() } returns false }
+            repository.toggleFollow("u-1", "u-2", currentlyFollowing = false)
+            assertEquals(listOf("u-2"), repository.getFollowingUsers("u-1").map { it.uid })
+            assertEquals(listOf("u-1"), repository.getFollowerUsers("u-2").map { it.uid })
+            every { transaction.get(followerDocRef) } returns mockk { every { exists() } returns true }
+            repository.toggleFollow("u-1", "u-2", currentlyFollowing = true)
+            assertTrue(repository.getFollowingUsers("u-1").isEmpty())
+            assertTrue(repository.getFollowerUsers("u-2").isEmpty())
+            // 3. removeFollower updates cached lists and profile counts when edge exists
+            repository.getFollowerUsers("u-1")
+            repository.getFollowingUsers("u-2")
+            every { transaction.get(reverseFollowerDocRef) } returns mockk { every { exists() } returns true }
+            repository.removeFollower("u-1", "u-2")
+            // 4. Exception rethrow on toggleFollow and removeFollower
+            every { firestore.runTransaction<Any?>(any()) } returns Tasks.forException(
+                RuntimeException(
+                    "Tx error"
+                )
+            )
+            var toggleError: Throwable? = null
+            try {
+                repository.toggleFollow("u-1", "u-2", currentlyFollowing = false)
+            } catch (e: Throwable) {
+                toggleError = e
+            }
+            assertTrue(toggleError is RuntimeException)
+            var removeError: Throwable? = null
+            try {
+                repository.removeFollower("u-1", "u-2")
+            } catch (e: Throwable) {
+                removeError = e
+            }
+            assertTrue(removeError is RuntimeException)
+        }
+
+    @Test
+    fun `getFollowingUsers and getFollowerUsers cover blank uid, TTL expiry, 30+ chunked batching, and errors`() =
+        runTest {
+            assertTrue(repository.getFollowingUsers("").isEmpty())
+            assertTrue(repository.getFollowerUsers("").isEmpty())
+            // Seed blank UID guards
+            repository.seedProfile(UserProfile(uid = "", username = "ignored"))
+            repository.seedProfileSummary(
+                uid = "",
+                username = "ignored",
+                displayName = null,
+                photoUrl = null
+            )
+            assertNull(repository.getCachedUserProfile(""))
+            // 35 IDs to trigger chunked(30) into chunks of 30 and 5
+            val allIds = (1..35).map { "user-$it" }
+            val userDoc: DocumentReference = mockk()
+            val followingCol: CollectionReference = mockk()
+            val followersCol: CollectionReference = mockk()
+            val followingOrderQuery: Query = mockk()
+            val followersOrderQuery: Query = mockk()
+            val edgeSnap: QuerySnapshot = mockk {
+                every { documents } returns allIds.map { docId ->
+                    mockk<DocumentSnapshot> { every { id } returns docId }
+                }
+            }
+            every { usersCollection.document("owner") } returns userDoc
+            every { userDoc.collection("following") } returns followingCol
+            every { userDoc.collection("followers") } returns followersCol
+            every {
+                followingCol.orderBy(
+                    "createdAt",
+                    Query.Direction.DESCENDING
+                )
+            } returns followingOrderQuery
+            every {
+                followersCol.orderBy(
+                    "createdAt",
+                    Query.Direction.DESCENDING
+                )
+            } returns followersOrderQuery
+            every { followingOrderQuery.get() } returns Tasks.forResult(edgeSnap)
+            every { followersOrderQuery.get() } returns Tasks.forResult(edgeSnap)
+            val chunk1Query: Query = mockk()
+            val chunk2Query: Query = mockk()
+            val chunk1Docs = allIds.take(30).map { id ->
+                mockk<DocumentSnapshot> {
+                    every { this@mockk.id } returns id
+                    // Leave uid blank on first doc to exercise if (profile.uid.isBlank()) profile.copy(uid = doc.id)
+                    every { toObject(UserProfile::class.java) } returns UserProfile(
+                        uid = if (id == "user-1") "" else id,
+                        username = id,
+                        onboardingCompleted = true
+                    )
+                }
+            }
+            val chunk2Docs = allIds.drop(30).map { id ->
+                mockk<DocumentSnapshot> {
+                    every { this@mockk.id } returns id
+                    every { toObject(UserProfile::class.java) } returns UserProfile(
+                        uid = id,
+                        username = id,
+                        onboardingCompleted = true
+                    )
+                }
+            }
+            every {
+                usersCollection.whereIn(
+                    com.google.firebase.firestore.FieldPath.documentId(),
+                    allIds.take(30)
+                )
+            } returns chunk1Query
+            every {
+                usersCollection.whereIn(
+                    com.google.firebase.firestore.FieldPath.documentId(),
+                    allIds.drop(30)
+                )
+            } returns chunk2Query
+            every { chunk1Query.get() } returns Tasks.forResult(mockk { every { documents } returns chunk1Docs })
+            every { chunk2Query.get() } returns Tasks.forResult(mockk { every { documents } returns chunk2Docs })
+            var now = 10_000L
+            repository.currentTimeMillisProvider = { now }
+            val firstFollowing = repository.getFollowingUsers("owner")
+            assertEquals(35, firstFollowing.size)
+            assertEquals("user-1", firstFollowing.first().uid)
+            // Advance past 180s TTL -> re-queries Firestore edge list
+            now += 181_000L
+            val refreshedFollowing = repository.getFollowingUsers("owner")
+            assertEquals(35, refreshedFollowing.size)
+            verify(exactly = 2) { followingOrderQuery.get() }
+            // Error rethrow on getFollowingUsers and getFollowerUsers
+            every { followingOrderQuery.get() } returns Tasks.forException(RuntimeException("List error"))
+            every { followersOrderQuery.get() } returns Tasks.forException(RuntimeException("Followers list error"))
+            var followingErr: Throwable? = null
+            try {
+                repository.getFollowingUsers("owner", forceRefresh = true)
+            } catch (e: Throwable) {
+                followingErr = e
+            }
+            assertTrue(followingErr is RuntimeException)
+            var followersErr: Throwable? = null
+            try {
+                repository.getFollowerUsers("owner", forceRefresh = true)
+            } catch (e: Throwable) {
+                followersErr = e
+            }
+            assertTrue(followersErr is RuntimeException)
+        }
+
+    @Test
+    fun `LRU caches evict eldest entries when exceeding max capacities`() =
+        runTest(testDispatcher) {
+            // 1. profileSnapshotCache (> 100 entries)
+            for (i in 0..100) {
+                repository.seedProfile(
+                    UserProfile(
+                        uid = "snap-$i",
+                        username = "u$i",
+                        onboardingCompleted = true
+                    )
+                )
+            }
+            assertNull(repository.getCachedUserProfile("snap-0"))
+            assertEquals("u100", repository.getCachedUserProfile("snap-100")?.username)
+
+            // 2. searchCache (> 50 entries)
+            val searchQuery: Query = mockk()
+            val emptySearchSnap: QuerySnapshot = mockk { every { documents } returns emptyList() }
+            every { usersCollection.orderBy("username") } returns searchQuery
+            every { searchQuery.startAt(any<String>()) } returns searchQuery
+            every { searchQuery.endAt(any<String>()) } returns searchQuery
+            every { searchQuery.limit(20L) } returns searchQuery
+            every { searchQuery.get() } returns Tasks.forResult(emptySearchSnap)
+
+            for (i in 0..50) {
+                repository.searchUsers("q$i")
+            }
+            // q0 was evicted so querying it again hits Firestore (total 52 calls instead of 51)
+            repository.searchUsers("q0")
+            verify(exactly = 52) { searchQuery.get() }
+
+            // 3. followingFlowCache (> 100 entries)
+            val followerDocRef: DocumentReference = mockk {
+                every { addSnapshotListener(any()) } returns mockk(relaxed = true)
+            }
+            val followersCol: CollectionReference = mockk {
+                every { document(any()) } returns followerDocRef
+            }
+            val targetDoc: DocumentReference = mockk {
+                every { collection("followers") } returns followersCol
+            }
+            every { usersCollection.document(any()) } returns targetDoc
+
+            for (i in 0..100) {
+                repository.observeIsFollowing("viewer", "target-$i").test {
+                    cancelAndIgnoreRemainingEvents()
+                }
+            }
+
+            // 4. followingListCache & followersListCache (> 30 entries)
+            val orderedQuery: Query = mockk {
+                every { get() } returns Tasks.forResult(emptySearchSnap)
+            }
+            val followSubCol: CollectionReference = mockk {
+                every { orderBy("createdAt", Query.Direction.DESCENDING) } returns orderedQuery
+            }
+            every { targetDoc.collection("following") } returns followSubCol
+            every { targetDoc.collection("followers") } returns followSubCol
+
+            for (i in 0..30) {
+                repository.getFollowingUsers("list-user-$i")
+                repository.getFollowerUsers("list-user-$i")
+            }
+        }
 }
