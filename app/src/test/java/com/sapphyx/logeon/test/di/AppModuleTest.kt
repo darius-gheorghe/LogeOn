@@ -102,6 +102,11 @@ class AppModuleTest {
         createdCache = cache
 
         val expectedDir = File(context.cacheDir, "media3_video_cache")
+        val deadline = System.currentTimeMillis() + 2_000L
+        while (!expectedDir.exists() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10L)
+        }
+
         assertTrue(expectedDir.exists())
         assertTrue(expectedDir.isDirectory)
         assertEquals(0L, cache.cacheSpace)
