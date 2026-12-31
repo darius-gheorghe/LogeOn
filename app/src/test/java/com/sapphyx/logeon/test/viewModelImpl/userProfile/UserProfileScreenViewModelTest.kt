@@ -585,7 +585,8 @@ class UserProfileScreenViewModelTest {
             assertFalse(afterShortsPage.hasMoreShorts)
             assertEquals(
                 listOf("s1", "s2"),
-                afterShortsPage.userShorts.map { it.shortVideo.shortId })
+                afterShortsPage.userShorts.map { it.shortVideo.shortId }
+            )
             assertTrue("s2" in afterShortsPage.likedShortIds)
 
             // Reposts pagination
@@ -626,8 +627,13 @@ class UserProfileScreenViewModelTest {
                     createdAt = 1_000L + index
                 )
             }
+            val lastPage1Comment = page1.last()
             val page2 = listOf(
-                ShortComment(commentId = "c19", text = "Duplicate overlap", createdAt = 1_019L),
+                ShortComment(
+                    commentId = lastPage1Comment.commentId,
+                    text = "Duplicate overlap",
+                    createdAt = lastPage1Comment.createdAt
+                ),
                 ShortComment(commentId = "c20", text = "Page 2 comment", createdAt = 2_000L)
             )
             val opened = viewModel.handleResult(
