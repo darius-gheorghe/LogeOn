@@ -4,16 +4,22 @@ import android.app.Application
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.core.splashscreen.SplashScreen
-import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelLazy
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.CreationExtras
 import com.sapphyx.logeon.MainActivity
+import com.sapphyx.logeon.MainActivity_GeneratedInjector
 import com.sapphyx.logeon.data.repository.AppThemeMode
 import com.sapphyx.logeon.data.repository.ThemeRepository
 import com.sapphyx.logeon.viewModelImpl.main.MainScreenState
 import com.sapphyx.logeon.viewModelImpl.main.MainScreenViewModel
+import dagger.hilt.android.internal.managers.ActivityComponentManager
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
+import io.mockk.mockkConstructor
+import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.runs
 import io.mockk.slot
@@ -53,8 +59,18 @@ class MainActivityTest {
         }
         splashScreen = mockk(relaxed = true)
 
-        mockkStatic($$"androidx.core.splashscreen.SplashScreen$Companion")
-        every { any<ComponentActivity>().installSplashScreen() } returns splashScreen
+        mockkConstructor(ActivityComponentManager::class)
+        every {
+            anyConstructed<ActivityComponentManager>().generatedComponent()
+        } returns mockk<MainActivity_GeneratedInjector>(relaxed = true)
+        every {
+            anyConstructed<ActivityComponentManager>().initSavedStateHandleHolders()
+        } just runs
+
+        mockkObject(SplashScreen.Companion)
+        every {
+            with(SplashScreen.Companion) { any<ComponentActivity>().installSplashScreen() }
+        } returns splashScreen
 
         mockkStatic("androidx.activity.compose.ComponentActivityKt")
         every {
@@ -76,12 +92,15 @@ class MainActivityTest {
         every { splashScreen.setKeepOnScreenCondition(capture(keepConditionSlot)) } just runs
 
         val controller = Robolectric.buildActivity(MainActivity::class.java)
-        injectActivityDependencies(controller.get())
+        val activity = controller.get()
+        injectActivityDependencies(activity)
         controller.create()
 
-        verify(exactly = 1) { any<ComponentActivity>().installSplashScreen() }
         verify(exactly = 1) {
-            any<ComponentActivity>().setContent(
+            with(SplashScreen.Companion) { activity.installSplashScreen() }
+        }
+        verify(exactly = 1) {
+            activity.setContent(
                 parent = any(),
                 content = any()
             )
@@ -105,13 +124,14 @@ class MainActivityTest {
                 viewModelClass = MainScreenViewModel::class,
                 storeProducer = { activity.viewModelStore },
                 factoryProducer = {
-                    object : androidx.lifecycle.ViewModelProvider.Factory {
+                    object : ViewModelProvider.Factory {
                         @Suppress("UNCHECKED_CAST")
-                        override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
+                        override fun <T : ViewModel> create(modelClass: Class<T>): T {
                             return viewModel as T
                         }
                     }
-                }
+                },
+                extrasProducer = { CreationExtras.Empty }
             )
         )
     }
