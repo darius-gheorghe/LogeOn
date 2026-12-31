@@ -1,6 +1,7 @@
 package com.sapphyx.logeon.test.viewModelImpl.onboarding
 
 import app.cash.turbine.test
+import com.sapphyx.logeon.data.repository.util.user.BioValidationResult
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
 import com.sapphyx.logeon.util.MainDispatcherRule
 import com.sapphyx.logeon.viewModelImpl.onboarding.OnboardingScreenAction
@@ -30,13 +31,20 @@ class OnboardingScreenViewModelTest {
     }
 
     @Test
-    fun `UsernameChecked updates availability only when username still matches current input`() =
+    fun `UsernameChecked updates availability and errors only when username still matches current input`() =
         runTest {
             every {
                 interactor.actionToResult(OnboardingScreenAction.UsernameChanged("alex"))
             } returns flowOf(
                 OnboardingScreenResult.UsernameUpdated("alex"),
-                OnboardingScreenResult.UsernameChecked("stale_name", UsernameValidationResult.CORRECT),
+                OnboardingScreenResult.UsernameChecked(
+                    "stale_name",
+                    UsernameValidationResult.CORRECT
+                ),
+                OnboardingScreenResult.UsernameChecked(
+                    "alex",
+                    UsernameValidationResult.ALREADY_TAKEN
+                ),
                 OnboardingScreenResult.UsernameChecked("alex", UsernameValidationResult.CORRECT)
             )
 
@@ -51,7 +59,12 @@ class OnboardingScreenViewModelTest {
                 assertEquals("alex", updated.username)
                 assertFalse(updated.isUsernameAvailable)
 
-                // Stale check is ignored (no new emission), valid check emits available = true
+                // Stale check is ignored; invalid check sets usernameError
+                val invalid = awaitItem()
+                assertFalse(invalid.isUsernameAvailable)
+                assertEquals(UsernameValidationResult.ALREADY_TAKEN, invalid.usernameError)
+
+                // Valid check clears usernameError and sets isUsernameAvailable = true
                 val available = awaitItem()
                 assertTrue(available.isUsernameAvailable)
                 assertNull(available.usernameError)
@@ -60,8 +73,19 @@ class OnboardingScreenViewModelTest {
 
     @Test
     fun `form field updates store values and clear previous validation errors`() = runTest {
+        val invalidBioResult = BioValidationResult.entries.first {
+            it != BioValidationResult.CORRECT
+        }
         every {
-            interactor.actionToResult(OnboardingScreenAction.CompleteOnboardingClick("", "", "", null, ""))
+            interactor.actionToResult(
+                OnboardingScreenAction.CompleteOnboardingClick(
+                    "",
+                    "",
+                    "",
+                    null,
+                    ""
+                )
+            )
         } returns flowOf(
             OnboardingScreenResult.DateOfBirthError,
             OnboardingScreenResult.CountryError
@@ -76,8 +100,11 @@ class OnboardingScreenViewModelTest {
             interactor.actionToResult(OnboardingScreenAction.DisplayNameChanged("Alex"))
         } returns flowOf(OnboardingScreenResult.DisplayNameUpdated("Alex"))
         every {
+            interactor.actionToResult(OnboardingScreenAction.BioChanged("Bad bio"))
+        } returns flowOf(OnboardingScreenResult.BioUpdated("Bad bio", invalidBioResult))
+        every {
             interactor.actionToResult(OnboardingScreenAction.BioChanged("Developer"))
-        } returns flowOf(OnboardingScreenResult.BioUpdated("Developer"))
+        } returns flowOf(OnboardingScreenResult.BioUpdated("Developer", null))
 
         val viewModel = OnboardingScreenViewModel(interactor)
 
@@ -103,13 +130,23 @@ class OnboardingScreenViewModelTest {
             viewModel.processUiAction(OnboardingScreenAction.DisplayNameChanged("Alex"))
             assertEquals("Alex", awaitItem().displayName)
 
+            viewModel.processUiAction(OnboardingScreenAction.BioChanged("Bad bio"))
+            val bioInvalid = awaitItem()
+            assertEquals("Bad bio", bioInvalid.bio)
+            assertEquals(invalidBioResult, bioInvalid.bioError)
+
             viewModel.processUiAction(OnboardingScreenAction.BioChanged("Developer"))
-            assertEquals("Developer", awaitItem().bio)
+            val bioCleared = awaitItem()
+            assertEquals("Developer", bioCleared.bio)
+            assertNull(bioCleared.bioError)
         }
     }
 
     @Test
     fun `CompleteOnboardingClick handles Loading, Errors, and Success`() = runTest {
+        val invalidBioResult = BioValidationResult.entries.first {
+            it != BioValidationResult.CORRECT
+        }
         val action = OnboardingScreenAction.CompleteOnboardingClick(
             username = "alex",
             displayName = "",
@@ -136,6 +173,11 @@ class OnboardingScreenViewModelTest {
             val takenState = awaitItem()
             assertFalse(takenState.isLoading)
             assertEquals(UsernameValidationResult.ALREADY_TAKEN, takenState.usernameError)
+
+            submitResults.emit(OnboardingScreenResult.BioError(invalidBioResult))
+            val bioErrorState = awaitItem()
+            assertFalse(bioErrorState.isLoading)
+            assertEquals(invalidBioResult, bioErrorState.bioError)
 
             submitResults.emit(OnboardingScreenResult.Error("Network error"))
             val errorState = awaitItem()

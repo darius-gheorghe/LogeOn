@@ -5,11 +5,13 @@ import com.google.firebase.auth.FirebaseUser
 import com.sapphyx.logeon.data.repository.AuthenticationRepository
 import com.sapphyx.logeon.data.repository.OnboardingResponse
 import com.sapphyx.logeon.data.repository.UserRepository
+import com.sapphyx.logeon.data.repository.util.user.BioValidationResult
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
 import com.sapphyx.logeon.viewModelImpl.onboarding.OnboardingScreenAction
 import com.sapphyx.logeon.viewModelImpl.onboarding.OnboardingScreenInteractor
 import com.sapphyx.logeon.viewModelImpl.onboarding.OnboardingScreenResult
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -52,24 +54,58 @@ class OnboardingScreenInteractorTest {
         }
 
     @Test
-    fun `field selection actions emit corresponding updated results`() = runTest {
-        interactor.actionToResult(OnboardingScreenAction.DisplayNameChanged("Alex")).test {
-            assertEquals(OnboardingScreenResult.DisplayNameUpdated("Alex"), awaitItem())
+    fun `UsernameChanged skips availability check when normalized input is blank`() = runTest {
+        interactor.actionToResult(OnboardingScreenAction.UsernameChanged("   ")).test {
+            assertEquals(OnboardingScreenResult.UsernameUpdated("   "), awaitItem())
             awaitComplete()
         }
-        interactor.actionToResult(OnboardingScreenAction.BioChanged("Hello")).test {
-            assertEquals(OnboardingScreenResult.BioUpdated("Hello"), awaitItem())
-            awaitComplete()
-        }
-        interactor.actionToResult(OnboardingScreenAction.DateOfBirthSelected(946684800000L)).test {
-            assertEquals(OnboardingScreenResult.DateOfBirthUpdated(946684800000L), awaitItem())
-            awaitComplete()
-        }
-        interactor.actionToResult(OnboardingScreenAction.CountrySelected("Romania")).test {
-            assertEquals(OnboardingScreenResult.CountryUpdated("Romania"), awaitItem())
-            awaitComplete()
-        }
+
+        coVerify(exactly = 0) { userRepository.checkUsernameAvailable(any()) }
     }
+
+    @Test
+    fun `field selection actions emit corresponding updated results including bio validation`() =
+        runTest {
+            val invalidBioResult = BioValidationResult.entries.first {
+                it != BioValidationResult.CORRECT
+            }
+            every { userRepository.checkBioValidation("Hello") } returns BioValidationResult.CORRECT
+            every { userRepository.checkBioValidation("Invalid bio") } returns invalidBioResult
+
+            interactor.actionToResult(OnboardingScreenAction.DisplayNameChanged("Alex")).test {
+                assertEquals(OnboardingScreenResult.DisplayNameUpdated("Alex"), awaitItem())
+                awaitComplete()
+            }
+            interactor.actionToResult(OnboardingScreenAction.BioChanged("Hello")).test {
+                assertEquals(
+                    OnboardingScreenResult.BioUpdated(bio = "Hello", bioError = null),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            interactor.actionToResult(OnboardingScreenAction.BioChanged("Invalid bio")).test {
+                assertEquals(
+                    OnboardingScreenResult.BioUpdated(
+                        bio = "Invalid bio",
+                        bioError = invalidBioResult
+                    ),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            interactor.actionToResult(OnboardingScreenAction.DateOfBirthSelected(946684800000L))
+                .test {
+                    assertEquals(
+                        OnboardingScreenResult.DateOfBirthUpdated(946684800000L),
+                        awaitItem()
+                    )
+                    awaitComplete()
+                }
+            interactor.actionToResult(OnboardingScreenAction.CountrySelected("Romania")).test {
+                assertEquals(OnboardingScreenResult.CountryUpdated("Romania"), awaitItem())
+                awaitComplete()
+            }
+        }
 
     @Test
     fun `CompleteOnboardingClick emits Error when currentUser is null`() = runTest {
@@ -88,6 +124,9 @@ class OnboardingScreenInteractorTest {
 
     @Test
     fun `CompleteOnboardingClick maps all OnboardingResponse states`() = runTest {
+        val invalidBioResult = BioValidationResult.entries.first {
+            it != BioValidationResult.CORRECT
+        }
         val mockUser: FirebaseUser = mockk {
             every { uid } returns "uid-1"
             every { email } returns "user@logeon.com"
@@ -106,6 +145,7 @@ class OnboardingScreenInteractorTest {
         } returns flowOf(
             OnboardingResponse.Loading,
             OnboardingResponse.UsernameError(UsernameValidationResult.ALREADY_TAKEN),
+            OnboardingResponse.BioError(invalidBioResult),
             OnboardingResponse.DateOfBirthRequired,
             OnboardingResponse.CountryRequired,
             OnboardingResponse.Error("Write failed"),
@@ -120,6 +160,10 @@ class OnboardingScreenInteractorTest {
                 OnboardingScreenResult.UsernameError(UsernameValidationResult.ALREADY_TAKEN),
                 awaitItem()
             )
+            assertEquals(
+                OnboardingScreenResult.BioError(invalidBioResult),
+                awaitItem()
+            )
             assertEquals(OnboardingScreenResult.DateOfBirthError, awaitItem())
             assertEquals(OnboardingScreenResult.CountryError, awaitItem())
             assertEquals(OnboardingScreenResult.Error("Write failed"), awaitItem())
@@ -129,7 +173,7 @@ class OnboardingScreenInteractorTest {
     }
 
     @Test
-    fun `SignOutClick calls authRepository signOut and emits SignedOut`() = runTest {
+    fun `SignOutClick clears user caches, signs out, and emits SignedOut`() = runTest {
         interactor.actionToResult(OnboardingScreenAction.SignOutClick).test {
             assertEquals(OnboardingScreenResult.SignedOut, awaitItem())
             awaitComplete()
