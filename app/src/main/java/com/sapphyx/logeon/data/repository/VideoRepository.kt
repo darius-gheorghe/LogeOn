@@ -63,6 +63,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -904,59 +905,60 @@ class VideoRepository @OptIn(UnstableApi::class)
             } else {
                 externalScope.async {
                     try {
-                        val candidatesDeferred = async {
-                            val baseQuery = firestore.collection(SHORTS_COLLECTION)
-                                .orderBy(FIELD_CREATED_AT, Query.Direction.DESCENDING)
-                                .limit(FEED_CANDIDATE_LIMIT)
-
-                            val networkSnap = baseQuery.get().await()
-                            var docs = networkSnap.documents
-
-                            val watchedSet =
-                                tasteProfileCache[uid]?.watchedShortIds?.toSet().orEmpty()
-                            val unseenCount = docs.count { it.id !in watchedSet }
-                            val oldestCreatedAt = docs.lastOrNull()?.getLong(FIELD_CREATED_AT)
-                            if (docs.size >= FEED_CANDIDATE_LIMIT.toInt() &&
-                                unseenCount < MIN_UNSEEN_FEED_CANDIDATES &&
-                                oldestCreatedAt != null &&
-                                oldestCreatedAt > 0L
-                            ) {
-                                val olderSnap = firestore.collection(SHORTS_COLLECTION)
+                        val (candidateDocs, tasteProfile) = supervisorScope {
+                            val candidatesDeferred = async {
+                                val baseQuery = firestore.collection(SHORTS_COLLECTION)
                                     .orderBy(FIELD_CREATED_AT, Query.Direction.DESCENDING)
-                                    .startAfter(oldestCreatedAt)
                                     .limit(FEED_CANDIDATE_LIMIT)
-                                    .get()
-                                    .await()
-                                if (!olderSnap.isEmpty) {
-                                    docs = docs + olderSnap.documents
-                                }
-                            }
-                            docs
-                        }
-                        val tasteProfileDeferred = async {
-                            if (uid.isNotBlank()) {
-                                val cachedProfile = tasteProfileCache[uid]
-                                    ?: tasteProfileFlowCache[uid]?.replayCache?.firstOrNull()
-                                if (cachedProfile != null) {
-                                    cachedProfile
-                                } else {
-                                    val fetchedProfile = firestore.collection(USERS_COLLECTION)
-                                        .document(uid)
-                                        .collection(TASTE_PROFILE_SUBCOLLECTION)
-                                        .document(TASTE_SUMMARY_DOC)
+
+                                val networkSnap = baseQuery.get().await()
+                                var docs = networkSnap.documents
+
+                                val watchedSet =
+                                    tasteProfileCache[uid]?.watchedShortIds?.toSet().orEmpty()
+                                val unseenCount = docs.count { it.id !in watchedSet }
+                                val oldestCreatedAt = docs.lastOrNull()?.getLong(FIELD_CREATED_AT)
+                                if (docs.size >= FEED_CANDIDATE_LIMIT.toInt() &&
+                                    unseenCount < MIN_UNSEEN_FEED_CANDIDATES &&
+                                    oldestCreatedAt != null &&
+                                    oldestCreatedAt > 0L
+                                ) {
+                                    val olderSnap = firestore.collection(SHORTS_COLLECTION)
+                                        .orderBy(FIELD_CREATED_AT, Query.Direction.DESCENDING)
+                                        .startAfter(oldestCreatedAt)
+                                        .limit(FEED_CANDIDATE_LIMIT)
                                         .get()
                                         .await()
-                                        .toObject(UserTasteProfile::class.java)
-                                        ?: UserTasteProfile()
-                                    tasteProfileCache[uid] = fetchedProfile
-                                    fetchedProfile
+                                    if (!olderSnap.isEmpty) {
+                                        docs = docs + olderSnap.documents
+                                    }
                                 }
-                            } else {
-                                UserTasteProfile()
+                                docs
                             }
+                            val tasteProfileDeferred = async {
+                                if (uid.isNotBlank()) {
+                                    val cachedProfile = tasteProfileCache[uid]
+                                        ?: tasteProfileFlowCache[uid]?.replayCache?.firstOrNull()
+                                    if (cachedProfile != null) {
+                                        cachedProfile
+                                    } else {
+                                        val fetchedProfile = firestore.collection(USERS_COLLECTION)
+                                            .document(uid)
+                                            .collection(TASTE_PROFILE_SUBCOLLECTION)
+                                            .document(TASTE_SUMMARY_DOC)
+                                            .get()
+                                            .await()
+                                            .toObject(UserTasteProfile::class.java)
+                                            ?: UserTasteProfile()
+                                        tasteProfileCache[uid] = fetchedProfile
+                                        fetchedProfile
+                                    }
+                                } else {
+                                    UserTasteProfile()
+                                }
+                            }
+                            candidatesDeferred.await() to tasteProfileDeferred.await()
                         }
-                        val candidateDocs = candidatesDeferred.await()
-                        val tasteProfile = tasteProfileDeferred.await()
                         val oldestCursor = candidateDocs.lastOrNull()?.getLong(FIELD_CREATED_AT)
                         if (oldestCursor != null &&
                             oldestCursor > 0L &&

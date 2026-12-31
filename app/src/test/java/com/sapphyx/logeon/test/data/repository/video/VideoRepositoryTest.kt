@@ -3,6 +3,7 @@ package com.sapphyx.logeon.test.data.repository.video
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.util.Log
 import androidx.core.content.FileProvider
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.transformer.Composition
@@ -47,6 +48,7 @@ import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
@@ -86,7 +88,7 @@ class VideoRepositoryTest {
     @Before
     fun setUp() {
         testDispatcher = StandardTestDispatcher()
-        externalScope = TestScope(testDispatcher)
+        externalScope = TestScope(testDispatcher + SupervisorJob())
         Dispatchers.setMain(testDispatcher)
         context = RuntimeEnvironment.getApplication()
         firestore = mockk(relaxed = true)
@@ -488,6 +490,7 @@ class VideoRepositoryTest {
         val writeBatch: WriteBatch = mockk(relaxed = true)
         val rootRef: StorageReference = mockk()
         val fileRef: StorageReference = mockk()
+
         every { firestore.collection("shorts") } returns shortsCollection
         every { shortsCollection.document("s1") } returns shortDoc
         every { shortDoc.get() } returns Tasks.forResult(shortSnap)
@@ -496,10 +499,15 @@ class VideoRepositoryTest {
         every { writeBatch.commit() } returns Tasks.forResult(null)
         every { storage.reference } returns rootRef
         every { rootRef.child("shorts/uid-1/s1.mp4") } returns fileRef
-        val unauthorizedStorageException: StorageException = mockk {
-            every { errorCode } returns StorageException.ERROR_NOT_AUTHORIZED
-        }
+
+        val unauthorizedStorageException = StorageException.fromErrorStatus(
+            com.google.android.gms.common.api.Status(
+                com.google.android.gms.common.api.CommonStatusCodes.ERROR,
+                "Not authorized"
+            )
+        )
         every { fileRef.delete() } returns Tasks.forException(unauthorizedStorageException)
+
         var caughtStorageError = false
         try {
             repository.deleteShort(uid = "uid-1", shortId = "s1")
@@ -654,8 +662,11 @@ class VideoRepositoryTest {
 
             val s1 =
                 ShortVideo(shortId = "s1", authorUid = "a1", createdAt = System.currentTimeMillis())
-            val doc1: DocumentSnapshot =
-                mockk { every { toObject(ShortVideo::class.java) } returns s1 }
+            val doc1: DocumentSnapshot = mockk {
+                every { id } returns "s1"
+                every { getLong("createdAt") } returns s1.createdAt
+                every { toObject(ShortVideo::class.java) } returns s1
+            }
             val querySnap: QuerySnapshot = mockk { every { documents } returns listOf(doc1) }
             val tasteSnap: DocumentSnapshot = mockk {
                 every { toObject(UserTasteProfile::class.java) } returns UserTasteProfile()
@@ -719,16 +730,28 @@ class VideoRepositoryTest {
             val authorWhereInQuery: Query = mockk()
             val emptyAuthorsSnap: QuerySnapshot = mockk { every { documents } returns emptyList() }
 
-            val s1 = ShortVideo(shortId = "s1", authorUid = "a1", createdAt = 2_000L)
-            val s2 = ShortVideo(shortId = "s2", authorUid = "a2", createdAt = 1_000L)
-            val doc1: DocumentSnapshot =
-                mockk { every { toObject(ShortVideo::class.java) } returns s1 }
-            val doc2: DocumentSnapshot = mockk {
-                every { toObject(ShortVideo::class.java) } returns s2
+            val page1Shorts = (60 downTo 1).map { index ->
+                ShortVideo(
+                    shortId = "s$index",
+                    authorUid = "a$index",
+                    createdAt = 1_940L + index
+                )
+            }
+            val page1Docs = page1Shorts.map { short ->
+                mockk<DocumentSnapshot> {
+                    every { id } returns short.shortId
+                    every { toObject(ShortVideo::class.java) } returns short
+                    every { getLong("createdAt") } returns short.createdAt
+                }
+            }
+            val sMore = ShortVideo(shortId = "s-more", authorUid = "a-more", createdAt = 1_000L)
+            val docMore: DocumentSnapshot = mockk {
+                every { id } returns "s-more"
+                every { toObject(ShortVideo::class.java) } returns sMore
                 every { getLong("createdAt") } returns 1_000L
             }
-            val page1Snap: QuerySnapshot = mockk { every { documents } returns listOf(doc1) }
-            val page2Snap: QuerySnapshot = mockk { every { documents } returns listOf(doc2) }
+            val page1Snap: QuerySnapshot = mockk { every { documents } returns page1Docs }
+            val page2Snap: QuerySnapshot = mockk { every { documents } returns listOf(docMore) }
             val tasteSnap: DocumentSnapshot = mockk {
                 every { toObject(UserTasteProfile::class.java) } returns UserTasteProfile()
             }
@@ -742,7 +765,7 @@ class VideoRepositoryTest {
             } returns orderedQuery
             every { orderedQuery.limit(60L) } returns limitedQuery
             every { limitedQuery.get() } returns Tasks.forResult(page1Snap)
-            every { orderedQuery.startAfter(2_000L) } returns startAfterQuery
+            every { orderedQuery.startAfter(1_941L) } returns startAfterQuery
             every { startAfterQuery.limit(10L) } returns page2LimitedQuery
             every { page2LimitedQuery.get() } returns Tasks.forResult(page2Snap)
 
@@ -759,13 +782,13 @@ class VideoRepositoryTest {
             every { tasteCollection.document("summary") } returns summaryDoc
             every { summaryDoc.get() } returns Tasks.forResult(tasteSnap)
 
-            // Prime initial feed and cursor (2_000L)
-            repository.getRecommendedShorts(uid = "uid-1", forceRefresh = true)
+            // Prime initial feed (60 items -> saves oldest cursor 1_941L)
+            val initial = repository.getRecommendedShorts(uid = "uid-1", forceRefresh = true)
 
             val more = repository.loadMoreRecommendedShorts(uid = "uid-1", pageSize = 10L)
-            assertEquals(listOf(s2), more)
+            assertEquals(listOf(sMore), more)
             assertEquals(
-                listOf(s1, s2),
+                initial + sMore,
                 repository.getRecommendedShorts(uid = "uid-1", forceRefresh = false)
             )
         }
@@ -1207,6 +1230,9 @@ class VideoRepositoryTest {
     @Test
     fun `getRecommendedShorts updates cached counts on like and comment and falls back to cache on error`() =
         runTest {
+            mockkStatic(Log::class)
+            every { Log.e(any(), any(), any()) } returns 0
+
             val shortsCollection: CollectionReference = mockk()
             val orderedQuery: Query = mockk()
             val limitedQuery: Query = mockk()
@@ -1230,8 +1256,11 @@ class VideoRepositoryTest {
                 commentCount = 1L,
                 createdAt = System.currentTimeMillis()
             )
-            val doc1: DocumentSnapshot =
-                mockk { every { toObject(ShortVideo::class.java) } returns s1 }
+            val doc1: DocumentSnapshot = mockk {
+                every { id } returns "s1"
+                every { getLong("createdAt") } returns s1.createdAt
+                every { toObject(ShortVideo::class.java) } returns s1
+            }
             val querySnap: QuerySnapshot = mockk { every { documents } returns listOf(doc1) }
             val tasteSnap: DocumentSnapshot = mockk {
                 every { toObject(UserTasteProfile::class.java) } returns UserTasteProfile()
@@ -1264,6 +1293,7 @@ class VideoRepositoryTest {
             every { userDoc.collection("taste_profile") } returns tasteCollection
             every { tasteCollection.document("summary") } returns summaryDoc
             every { summaryDoc.get() } returns Tasks.forResult(tasteSnap)
+
             val writeBatch: WriteBatch = mockk(relaxed = true)
             every { firestore.batch() } returns writeBatch
             every { writeBatch.commit() } returns Tasks.forResult(null)
@@ -1280,8 +1310,10 @@ class VideoRepositoryTest {
                 fnSlot.captured.apply(transaction)
                 Tasks.forResult(null)
             }
+
             // Prime feedCache
             repository.getRecommendedShorts(uid = "uid-1", forceRefresh = false)
+
             // Like & comment update cached counts in place
             repository.toggleShortLike("uid-1", s1, currentlyLiked = false)
             repository.addComment(s1, UserProfile(uid = "uid-1", username = "alex"), "Nice!")
@@ -1289,6 +1321,7 @@ class VideoRepositoryTest {
                 repository.getRecommendedShorts(uid = "uid-1", forceRefresh = false)
             assertEquals(3L, cachedAfterInteractions.first().likeCount)
             assertEquals(2L, cachedAfterInteractions.first().commentCount)
+
             // Offline fallback when forceRefresh fails
             every { limitedQuery.get() } returns Tasks.forException(RuntimeException("Offline"))
             val fallbackFeed = repository.getRecommendedShorts(uid = "uid-1", forceRefresh = true)
@@ -1310,7 +1343,11 @@ class VideoRepositoryTest {
         val emptyAuthorsSnap: QuerySnapshot = mockk { every { documents } returns emptyList() }
         val s1 =
             ShortVideo(shortId = "s1", authorUid = "a1", createdAt = System.currentTimeMillis())
-        val doc1: DocumentSnapshot = mockk { every { toObject(ShortVideo::class.java) } returns s1 }
+        val doc1: DocumentSnapshot = mockk {
+            every { id } returns "s1"
+            every { getLong("createdAt") } returns s1.createdAt
+            every { toObject(ShortVideo::class.java) } returns s1
+        }
         val querySnap: QuerySnapshot = mockk { every { documents } returns listOf(doc1) }
         val tasteSnap: DocumentSnapshot = mockk {
             every { toObject(UserTasteProfile::class.java) } returns UserTasteProfile()
@@ -1335,11 +1372,13 @@ class VideoRepositoryTest {
         every { userDoc.collection("taste_profile") } returns tasteCollection
         every { tasteCollection.document("summary") } returns summaryDoc
         every { summaryDoc.get() } returns Tasks.forResult(tasteSnap)
+
         repository.getRecommendedShorts("uid-1")
         repository.isShortLiked("uid-1", "s1")
         repository.clearSessionCaches()
         repository.getRecommendedShorts("uid-1")
         repository.isShortLiked("uid-1", "s1")
+
         verify(exactly = 2) { limitedQuery.get() }
         verify(exactly = 2) { userLikeDoc.get() }
     }
@@ -1357,7 +1396,11 @@ class VideoRepositoryTest {
         val emptyAuthorsSnap: QuerySnapshot = mockk { every { documents } returns emptyList() }
         val s1 =
             ShortVideo(shortId = "s1", authorUid = "a1", createdAt = System.currentTimeMillis())
-        val doc1: DocumentSnapshot = mockk { every { toObject(ShortVideo::class.java) } returns s1 }
+        val doc1: DocumentSnapshot = mockk {
+            every { id } returns "s1"
+            every { getLong("createdAt") } returns s1.createdAt
+            every { toObject(ShortVideo::class.java) } returns s1
+        }
         val querySnap: QuerySnapshot = mockk { every { documents } returns listOf(doc1) }
         val tasteSnap: DocumentSnapshot = mockk {
             every { toObject(UserTasteProfile::class.java) } returns UserTasteProfile()
@@ -1378,12 +1421,15 @@ class VideoRepositoryTest {
         every { userDoc.collection("taste_profile") } returns tasteCollection
         every { tasteCollection.document("summary") } returns summaryDoc
         every { summaryDoc.get() } returns Tasks.forResult(tasteSnap)
+
         repository.getRecommendedShorts("uid-1")
         verify(exactly = 1) { limitedQuery.get() }
+
         repository.feedInvalidated.test {
             repository.invalidateFeedCache()
             assertEquals(Unit, awaitItem())
         }
+
         repository.getRecommendedShorts("uid-1")
         verify(exactly = 2) { limitedQuery.get() }
     }
