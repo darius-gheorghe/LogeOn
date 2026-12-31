@@ -56,16 +56,12 @@ class ProfileScreenInteractor @Inject constructor(
     @Volatile
     private var isLoadingMoreRepostsInFlight = false
 
-
-    private val currentUidFlow: Flow<String> = authRepository.observeCurrentUserId()
-        .distinctUntilChanged()
-
     override fun initResults(): Flow<ProfileScreenResult> {
         val cacheReadyFlow = flowOf(
             ProfileScreenResult.VideoCacheReady(videoRepository.cacheDataSourceFactory)
         )
 
-        val userScopedFlows = currentUidFlow.flatMapLatest { uid ->
+        val userScopedFlows = currentUidFlow().flatMapLatest { uid ->
             if (uid.isBlank()) {
                 flowOf(
                     ProfileScreenResult.CurrentUserReady(EMPTY_STRING),
@@ -1052,6 +1048,9 @@ class ProfileScreenInteractor @Inject constructor(
             videoRepository.clearCommentLikeScope(uid = uid, shortId = dismissedShortId)
         }
     }
+
+    private fun currentUidFlow(): Flow<String> = authRepository.observeCurrentUserId()
+        .distinctUntilChanged()
 
     private companion object {
         const val USERNAME_CHECK_DEBOUNCE_MS = 400L

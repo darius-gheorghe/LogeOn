@@ -29,6 +29,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -64,6 +65,9 @@ class ProfileScreenInteractorTest {
         userRepository = mockk(relaxed = true)
         videoRepository = mockk(relaxed = true)
         cacheDataSourceFactory = mockk(relaxed = true)
+
+        val currentUidState = MutableStateFlow("uid-1")
+        every { authRepository.observeCurrentUserId() } returns currentUidState
 
         every { videoRepository.cacheDataSourceFactory } returns cacheDataSourceFactory
         every { userRepository.checkBioValidation(any()) } returns BioValidationResult.CORRECT
@@ -257,14 +261,25 @@ class ProfileScreenInteractorTest {
             every { videoRepository.observeUserRepostedShorts("uid-1") } returns flowOf(
                 UserShortsState.Error("Reposts failed")
             )
-            // 1 cache + 1 currentUser + 2 profile + 1 shorts + 1 reposts = 6
-            val results = interactor.initResults().take(6).toList()
-            assertTrue(results.contains(ProfileScreenResult.VideoCacheReady(cacheDataSourceFactory)))
-            assertTrue(results.contains(ProfileScreenResult.CurrentUserReady("uid-1")))
-            assertTrue(results.contains(ProfileScreenResult.LoadError("Profile not found.")))
-            assertTrue(results.contains(ProfileScreenResult.LoadError("Network error")))
-            assertTrue(results.contains(ProfileScreenResult.ShortsLoadError("Shorts failed")))
-            assertTrue(results.contains(ProfileScreenResult.RepostsLoadError("Reposts failed")))
+
+            interactor.initResults().test {
+                val results = buildList {
+                    repeat(6) { add(awaitItem()) }
+                }
+                assertTrue(
+                    results.contains(
+                        ProfileScreenResult.VideoCacheReady(
+                            cacheDataSourceFactory
+                        )
+                    )
+                )
+                assertTrue(results.contains(ProfileScreenResult.CurrentUserReady("uid-1")))
+                assertTrue(results.contains(ProfileScreenResult.LoadError("Profile not found.")))
+                assertTrue(results.contains(ProfileScreenResult.LoadError("Network error")))
+                assertTrue(results.contains(ProfileScreenResult.ShortsLoadError("Shorts failed")))
+                assertTrue(results.contains(ProfileScreenResult.RepostsLoadError("Reposts failed")))
+                cancelAndIgnoreRemainingEvents()
+            }
         }
 
     @Test
