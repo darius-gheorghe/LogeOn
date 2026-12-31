@@ -1487,9 +1487,15 @@ class UserRepositoryTest {
             verify(exactly = 1) { orderedQuery.get() }
             verify(exactly = 1) { batchQuery.get() }
 
-            // forceRefresh = true re-queries Firestore
+            // forceRefresh = true re-queries edge list, while profiles still resolve from profileSnapshotCache
             repository.getFollowingUsers("uid-1", forceRefresh = true)
             verify(exactly = 2) { orderedQuery.get() }
+            verify(exactly = 1) { batchQuery.get() }
+
+            // Clearing user caches forces both edge list and batched profile lookup to re-query Firestore
+            repository.clearUserCaches()
+            repository.getFollowingUsers("uid-1")
+            verify(exactly = 3) { orderedQuery.get() }
             verify(exactly = 2) { batchQuery.get() }
         }
 
@@ -1615,6 +1621,7 @@ class UserRepositoryTest {
             assertEquals(setOf("u-1"), repository.followingUidsFlow.value)
 
             job.cancel()
+            testDispatcher.scheduler.advanceTimeBy(5_001L)
             testDispatcher.scheduler.runCurrent()
             verify(exactly = 1) { registration.remove() }
         }
@@ -1656,10 +1663,10 @@ class UserRepositoryTest {
             assertEquals(setOf("f-1"), repository.followerUidsFlow.value)
 
             job.cancel()
+            testDispatcher.scheduler.advanceTimeBy(5_001L)
             testDispatcher.scheduler.runCurrent()
             verify(exactly = 1) { registration.remove() }
         }
-
 
     @Test
     fun `observeFollowingUids and observeFollowerUids emit emptySet immediately when currentUid is blank`() =
