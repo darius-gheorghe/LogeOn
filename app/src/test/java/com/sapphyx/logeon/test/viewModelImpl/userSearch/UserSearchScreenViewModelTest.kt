@@ -64,12 +64,28 @@ class UserSearchScreenViewModelTest {
         assertTrue(queryUpdated.isSearching)
         assertNull(queryUpdated.errorMessage)
 
+        // Same normalized query ("alex" -> " @alex ") preserves existing isSearching and errorMessage
+        val unchangedNormalized = viewModel.handleResult(
+            UserSearchScreenState(
+                query = "alex",
+                isSearching = false,
+                results = listOf(user),
+                errorMessage = "Sticky error"
+            ),
+            UserSearchScreenResult.QueryUpdated(" @alex ")
+        )
+        assertEquals(" @alex ", unchangedNormalized.query)
+        assertFalse(unchangedNormalized.isSearching)
+        assertEquals(listOf(user), unchangedNormalized.results)
+        assertEquals("Sticky error", unchangedNormalized.errorMessage)
+
         val prefixOnlyUpdated = viewModel.handleResult(
             queryUpdated,
             UserSearchScreenResult.QueryUpdated(" @ ")
         )
         assertEquals(" @ ", prefixOnlyUpdated.query)
         assertFalse(prefixOnlyUpdated.isSearching)
+        assertTrue(prefixOnlyUpdated.results.isEmpty())
         assertNull(prefixOnlyUpdated.errorMessage)
 
         val searching = viewModel.handleResult(queryUpdated, UserSearchScreenResult.Searching)

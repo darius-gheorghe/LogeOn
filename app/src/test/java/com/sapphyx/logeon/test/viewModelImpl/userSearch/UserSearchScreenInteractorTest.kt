@@ -11,6 +11,7 @@ import com.sapphyx.logeon.viewModelImpl.userSearch.UserSearchScreenResult
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
@@ -49,6 +50,10 @@ class UserSearchScreenInteractorTest {
             coEvery { userRepository.searchUsers(query = "alex") } returns listOf(alex)
 
             interactor.initResults().test {
+                // Initial blank query emits SearchCleared after debounce
+                advanceTimeBy(301L.milliseconds)
+                assertEquals(UserSearchScreenResult.SearchCleared, awaitItem())
+
                 // 1. QueryChanged updates query immediately and triggers debounced search
                 interactor.actionToResult(UserSearchScreenAction.QueryChanged("  @alex  ")).test {
                     assertEquals(UserSearchScreenResult.QueryUpdated("  @alex  "), awaitItem())
@@ -57,6 +62,7 @@ class UserSearchScreenInteractorTest {
                 advanceTimeBy(301L.milliseconds)
                 assertEquals(UserSearchScreenResult.Searching, awaitItem())
                 assertEquals(UserSearchScreenResult.SearchLoaded(listOf(alex)), awaitItem())
+                verify(exactly = 1) { userRepository.seedProfile(alex) }
 
                 // 2. ClearQueryClick resets query immediately and emits SearchCleared
                 interactor.actionToResult(UserSearchScreenAction.ClearQueryClick).test {
@@ -93,6 +99,45 @@ class UserSearchScreenInteractorTest {
                     UserSearchScreenResult.SearchError("Unable to search users."),
                     awaitItem()
                 )
+
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
+
+    @Test
+    fun `RetrySearchClick emits SearchCleared when query is empty and re-executes search when query is present`() =
+        runTest {
+            val alex = UserProfile(uid = "u2", username = "alex")
+            coEvery { userRepository.searchUsers(query = "alex") } returnsMany listOf(
+                emptyList(),
+                listOf(alex)
+            )
+
+            // Blank query -> emits SearchCleared immediately
+            interactor.actionToResult(UserSearchScreenAction.RetrySearchClick).test {
+                assertEquals(UserSearchScreenResult.SearchCleared, awaitItem())
+                awaitComplete()
+            }
+
+            interactor.initResults().test {
+                advanceTimeBy(301L.milliseconds)
+                assertEquals(UserSearchScreenResult.SearchCleared, awaitItem())
+
+                interactor.actionToResult(UserSearchScreenAction.QueryChanged("@alex")).test {
+                    assertEquals(UserSearchScreenResult.QueryUpdated("@alex"), awaitItem())
+                    awaitComplete()
+                }
+                advanceTimeBy(301L.milliseconds)
+                assertEquals(UserSearchScreenResult.Searching, awaitItem())
+                assertEquals(UserSearchScreenResult.SearchLoaded(emptyList()), awaitItem())
+
+                // Non-empty query -> emits Searching and re-runs search via retryTrigger
+                interactor.actionToResult(UserSearchScreenAction.RetrySearchClick).test {
+                    assertEquals(UserSearchScreenResult.Searching, awaitItem())
+                    awaitComplete()
+                }
+                assertEquals(UserSearchScreenResult.Searching, awaitItem())
+                assertEquals(UserSearchScreenResult.SearchLoaded(listOf(alex)), awaitItem())
 
                 cancelAndIgnoreRemainingEvents()
             }
