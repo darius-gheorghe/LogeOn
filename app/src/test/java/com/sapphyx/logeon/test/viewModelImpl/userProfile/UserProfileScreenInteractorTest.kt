@@ -9,12 +9,14 @@ import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
 import com.sapphyx.logeon.data.repository.AuthenticationRepository
+import com.sapphyx.logeon.data.repository.RepostedShortsPage
 import com.sapphyx.logeon.data.repository.UserProfileState
 import com.sapphyx.logeon.data.repository.UserRepository
 import com.sapphyx.logeon.data.repository.UserShortsState
 import com.sapphyx.logeon.data.repository.VideoRepository
 import com.sapphyx.logeon.navigation.ParameterizedDestination
-import com.sapphyx.logeon.viewModelImpl.profile.ProfileShortItem
+import com.sapphyx.logeon.ui.composable.components.ProfileMediaTab
+import com.sapphyx.logeon.ui.model.ProfileShortItem
 import com.sapphyx.logeon.viewModelImpl.userProfile.UserProfileScreenAction
 import com.sapphyx.logeon.viewModelImpl.userProfile.UserProfileScreenInteractor
 import com.sapphyx.logeon.viewModelImpl.userProfile.UserProfileScreenResult
@@ -22,7 +24,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
-import kotlinx.coroutines.flow.MutableStateFlow
+import io.mockk.verify
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -30,6 +32,8 @@ import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -49,12 +53,20 @@ class UserProfileScreenInteractorTest {
         videoRepository = mockk(relaxed = true)
         cacheDataSourceFactory = mockk(relaxed = true)
         firebaseUser = mockk(relaxed = true)
+
         every { firebaseUser.uid } returns "viewer-1"
         every { authRepository.currentUser } returns firebaseUser
+        every { authRepository.observeCurrentUserId() } returns flowOf("viewer-1")
         every { videoRepository.cacheDataSourceFactory } returns cacheDataSourceFactory
+
+        every { userRepository.observeUserProfile(any()) } returns emptyFlow()
         every { userRepository.observeIsFollowing(any(), any()) } returns flowOf(false)
-        every { userRepository.followerUidsFlow } returns MutableStateFlow(emptySet())
-        coEvery { userRepository.ensureFollowerIdsLoaded(any()) } returns emptySet()
+        every { userRepository.observeFollowerUids(any()) } returns flowOf(emptySet())
+
+        every { videoRepository.observeUserShorts(any()) } returns emptyFlow()
+        every { videoRepository.observeUserRepostedShorts(any()) } returns emptyFlow()
+        coEvery { videoRepository.getLikedShortIds(any(), any()) } returns emptySet()
+        coEvery { videoRepository.getRepostedShortIds(any(), any()) } returns emptySet()
         coEvery { videoRepository.getLikedCommentIds(any(), any(), any()) } returns emptySet()
     }
 
@@ -70,6 +82,27 @@ class UserProfileScreenInteractorTest {
             userRepository = userRepository,
             videoRepository = videoRepository
         )
+    }
+
+    @Test
+    fun `createInitialState handles blank targetUid, cached profile hit, and cache miss`() {
+        // 1. Blank targetUid -> default loading state
+        val blankState = createInteractor("  ").createInitialState()
+        assertTrue(blankState.isLoading)
+        assertNull(blankState.profile)
+
+        // 2. Cached profile hit
+        val cached = UserProfile(uid = "uid-2", username = "alex", displayName = "Alex")
+        every { userRepository.getCachedUserProfile("uid-2") } returns cached
+        val cachedState = createInteractor("uid-2").createInitialState()
+        assertFalse(cachedState.isLoading)
+        assertEquals(cached, cachedState.profile)
+
+        // 3. Cache miss -> placeholder UserProfile with uid
+        every { userRepository.getCachedUserProfile("uid-3") } returns null
+        val missState = createInteractor("uid-3").createInitialState()
+        assertFalse(missState.isLoading)
+        assertEquals(UserProfile(uid = "uid-3"), missState.profile)
     }
 
     @Test
@@ -89,10 +122,11 @@ class UserProfileScreenInteractorTest {
         }
 
     @Test
-    fun `initResults emits CacheFactoryReady, CurrentUserReady, profile, shorts with likedIds, and comments`() =
+    fun `initResults emits CacheFactoryReady, CurrentUserReady, profile, shorts, reposts, and comments`() =
         runTest {
             val profile = UserProfile(uid = "uid-2", username = "alex")
             val short1 = ShortVideo(shortId = "s1", authorUid = "uid-2", durationMs = 12_000L)
+            val repost1 = ShortVideo(shortId = "r1", authorUid = "uid-3", durationMs = 15_000L)
 
             every { userRepository.observeUserProfile("uid-2") } returns flowOf(
                 UserProfileState.Loading,
@@ -106,21 +140,33 @@ class UserProfileScreenInteractorTest {
                 UserShortsState.Success(emptyList()),
                 UserShortsState.Error("Shorts error")
             )
+            every { videoRepository.observeUserRepostedShorts("uid-2") } returns flowOf(
+                UserShortsState.Loading,
+                UserShortsState.Success(listOf(repost1)),
+                UserShortsState.Error("Reposts error")
+            )
             every { videoRepository.formatDurationSeconds(12_000L) } returns "0:12"
+            every { videoRepository.formatDurationSeconds(15_000L) } returns "0:15"
             coEvery {
                 videoRepository.getLikedShortIds("viewer-1", listOf("s1"))
             } returns setOf("s1")
+            coEvery {
+                videoRepository.getRepostedShortIds("viewer-1", listOf("s1"))
+            } returns emptySet()
+            coEvery {
+                videoRepository.getLikedShortIds("viewer-1", listOf("r1"))
+            } returns emptySet()
+            coEvery {
+                videoRepository.getRepostedShortIds("viewer-1", listOf("r1"))
+            } returns setOf("r1")
 
             val interactor = createInteractor("uid-2")
 
-            // 9 emissions from finite flows + CurrentUserReady + CommentsUpdated + FollowStatusUpdated + FollowerStatusUpdated = 13
-            val results = interactor.initResults().take(13).toList()
+            // 11 finite emissions (4 profile + 4 shorts + 3 reposts) + CacheFactoryReady + CurrentUserReady + FollowStatusUpdated + FollowerStatusUpdated = 15
+            val results = interactor.initResults().take(15).toList()
+
             assertTrue(
-                results.contains(
-                    UserProfileScreenResult.CacheFactoryReady(
-                        cacheDataSourceFactory
-                    )
-                )
+                results.contains(UserProfileScreenResult.CacheFactoryReady(cacheDataSourceFactory))
             )
             assertTrue(results.contains(UserProfileScreenResult.CurrentUserReady("viewer-1")))
             assertTrue(results.contains(UserProfileScreenResult.ProfileLoading))
@@ -137,7 +183,8 @@ class UserProfileScreenInteractorTest {
                                 formattedDuration = "0:12"
                             )
                         ),
-                        likedShortIds = setOf("s1")
+                        likedShortIds = setOf("s1"),
+                        repostedShortIds = emptySet()
                     )
                 )
             )
@@ -145,68 +192,99 @@ class UserProfileScreenInteractorTest {
                 results.contains(
                     UserProfileScreenResult.ShortsLoaded(
                         items = emptyList(),
-                        likedShortIds = emptySet()
+                        likedShortIds = emptySet(),
+                        repostedShortIds = emptySet()
                     )
                 )
             )
             assertTrue(results.contains(UserProfileScreenResult.ShortsError("Shorts error")))
-            assertTrue(results.contains(UserProfileScreenResult.CommentsUpdated(emptyList())))
+            assertTrue(results.contains(UserProfileScreenResult.RepostsLoading))
+            assertTrue(
+                results.contains(
+                    UserProfileScreenResult.RepostsLoaded(
+                        items = listOf(
+                            ProfileShortItem(
+                                shortVideo = repost1,
+                                formattedDuration = "0:15"
+                            )
+                        ),
+                        likedShortIds = emptySet(),
+                        repostedShortIds = setOf("r1")
+                    )
+                )
+            )
+            assertTrue(results.contains(UserProfileScreenResult.RepostsError("Reposts error")))
             assertTrue(results.contains(UserProfileScreenResult.FollowStatusUpdated(false)))
             assertTrue(results.contains(UserProfileScreenResult.FollowerStatusUpdated(false)))
         }
 
     @Test
-    fun `initResults skips likedShortIds query when user is signed out`() = runTest {
-        every { authRepository.currentUser } returns null
-        val short1 = ShortVideo(shortId = "s1", authorUid = "uid-2", durationMs = 5_000L)
-        every { userRepository.observeUserProfile("uid-2") } returns flowOf(UserProfileState.Loading)
-        every { videoRepository.observeUserShorts("uid-2") } returns flowOf(
-            UserShortsState.Success(listOf(short1))
-        )
-        every { videoRepository.formatDurationSeconds(5_000L) } returns "0:05"
-
-        val results = createInteractor("uid-2").initResults().take(5).toList()
-        assertTrue(results.contains(UserProfileScreenResult.CurrentUserReady("")))
-        assertTrue(
-            results.contains(
-                UserProfileScreenResult.ShortsLoaded(
-                    items = listOf(
-                        ProfileShortItem(
-                            shortVideo = short1,
-                            formattedDuration = "0:05"
-                        )
-                    ),
-                    likedShortIds = emptySet()
+    fun `initResults skips likedShortIds and repostedShortIds queries when user is signed out `() =
+        runTest {
+            every { authRepository.currentUser } returns null
+            every { authRepository.observeCurrentUserId() } returns flowOf("")
+            val short1 = ShortVideo(shortId = "s1", authorUid = "uid-2", durationMs = 5_000L)
+            every { userRepository.observeUserProfile("uid-2") } returns flowOf(UserProfileState.Loading)
+            every { videoRepository.observeUserShorts("uid-2") } returns flowOf(
+                UserShortsState.Success(listOf(short1))
+            )
+            every { videoRepository.formatDurationSeconds(5_000L) } returns "0:05"
+            val results = createInteractor("uid-2").initResults().take(6).toList()
+            assertTrue(results.contains(UserProfileScreenResult.CurrentUserReady("")))
+            assertTrue(
+                results.contains(
+                    UserProfileScreenResult.ShortsLoaded(
+                        items = listOf(
+                            ProfileShortItem(
+                                shortVideo = short1,
+                                formattedDuration = "0:05"
+                            )
+                        ),
+                        likedShortIds = emptySet(),
+                        repostedShortIds = emptySet()
+                    )
                 )
             )
-        )
-        coVerify(exactly = 0) { videoRepository.getLikedShortIds(any(), any()) }
-    }
+            coVerify(exactly = 0) { videoRepository.getLikedShortIds(any(), any()) }
+            coVerify(exactly = 0) { videoRepository.getRepostedShortIds(any(), any()) }
+        }
 
     @Test
-    fun `actionToResult maps navigation, player, comment sort, reply, and delete dialog actions`() =
+    fun `actionToResult maps navigation, media tab, player, preview, comment sort, reply, and delete dialog actions`() =
         runTest {
             val interactor = createInteractor("uid-2")
             val short1 = ShortVideo(shortId = "s1")
             val comment = ShortComment(commentId = "c1", shortId = "s1", text = "Nice!")
-
             every {
                 videoRepository.observeShortComments("s1", CommentSortOption.MOST_POPULAR)
             } returns flowOf(listOf(comment))
             coEvery {
                 videoRepository.getLikedCommentIds("viewer-1", "s1", listOf("c1"))
             } returns setOf("c1")
-
             interactor.actionToResult(UserProfileScreenAction.BackClick).test {
                 assertEquals(UserProfileScreenResult.NavigateBack, awaitItem())
                 awaitComplete()
             }
-
+            interactor.actionToResult(UserProfileScreenAction.SelectMediaTab(ProfileMediaTab.REPOSTS))
+                .test {
+                    assertEquals(
+                        UserProfileScreenResult.MediaTabSelected(ProfileMediaTab.REPOSTS),
+                        awaitItem()
+                    )
+                    awaitComplete()
+                }
             interactor.actionToResult(UserProfileScreenAction.ShortClicked(short1)).test {
                 assertEquals(UserProfileScreenResult.ShortPlayerOpened(short1), awaitItem())
                 awaitComplete()
             }
-
+            interactor.actionToResult(UserProfileScreenAction.ShortLongClicked(short1)).test {
+                assertEquals(UserProfileScreenResult.ShortPreviewOpened(short1), awaitItem())
+                awaitComplete()
+            }
+            interactor.actionToResult(UserProfileScreenAction.DismissShortPreviewClick).test {
+                assertEquals(UserProfileScreenResult.ShortPreviewClosed, awaitItem())
+                awaitComplete()
+            }
             interactor.actionToResult(UserProfileScreenAction.OpenCommentsClick(short1)).test {
                 assertEquals(
                     UserProfileScreenResult.CommentsSheetOpened(
@@ -217,8 +295,7 @@ class UserProfileScreenInteractorTest {
                 )
                 awaitComplete()
             }
-
-            // CacheFactoryReady + CurrentUserReady + CommentsUpdated(listOf(comment), setOf("c1")) + FollowStatusUpdated + FollowerStatusUpdated = 5 emissions
+            // CacheFactoryReady + CurrentUserReady + CommentsUpdated + FollowStatusUpdated + FollowerStatusUpdated = 5 emissions
             val activeCommentsResults = interactor.initResults().take(5).toList()
             assertTrue(
                 activeCommentsResults.contains(
@@ -228,7 +305,6 @@ class UserProfileScreenInteractorTest {
                     )
                 )
             )
-            // ChangeCommentSortOption emits CommentSortOptionChanged
             interactor.actionToResult(
                 UserProfileScreenAction.ChangeCommentSortOption(CommentSortOption.NEWEST)
             ).test {
@@ -238,7 +314,6 @@ class UserProfileScreenInteractorTest {
                 )
                 awaitComplete()
             }
-            // Error in observeShortComments falls back to emptyList()
             every {
                 videoRepository.observeShortComments("s1", CommentSortOption.NEWEST)
             } returns flow {
@@ -285,54 +360,106 @@ class UserProfileScreenInteractorTest {
                 assertEquals(UserProfileScreenResult.ShortPlayerClosed, awaitItem())
                 awaitComplete()
             }
+            interactor.actionToResult(UserProfileScreenAction.PrecacheUpcomingShorts(listOf("url1")))
+                .test {
+                    awaitComplete()
+                }
+            verify(exactly = 1) { videoRepository.precacheUpcomingShorts(listOf("url1")) }
+            interactor.actionToResult(UserProfileScreenAction.FlushPendingUpdates).test {
+                awaitComplete()
+            }
+            coVerify(exactly = 1) { videoRepository.flushPendingUpdates() }
         }
 
     @Test
-    fun `ToggleLikeClick emits optimistic LikeUpdated and rolls back on failure`() = runTest {
-        val interactor = createInteractor("uid-2")
-        val short1 = ShortVideo(shortId = "s1", authorUid = "uid-2")
-        // Like success
-        coEvery { videoRepository.toggleShortLike("viewer-1", short1, false) } returns true
-        interactor.actionToResult(UserProfileScreenAction.ToggleLikeClick(short1, false)).test {
-            assertEquals(
-                UserProfileScreenResult.LikeUpdated(
-                    shortId = "s1",
-                    isLiked = true,
-                    deltaCount = 1L
-                ),
-                awaitItem()
-            )
-            awaitComplete()
+    fun `ToggleLikeClick and ToggleRepostClick emit optimistic updates and roll back on failure`() =
+        runTest {
+            val interactor = createInteractor("uid-2")
+            val short1 = ShortVideo(shortId = "s1", authorUid = "uid-2")
+            // 1. Like success
+            coEvery { videoRepository.toggleShortLike("viewer-1", short1, false) } returns true
+            interactor.actionToResult(UserProfileScreenAction.ToggleLikeClick(short1, false)).test {
+                assertEquals(
+                    UserProfileScreenResult.LikeUpdated(
+                        shortId = "s1",
+                        isLiked = true,
+                        deltaCount = 1L
+                    ),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            // 2. Unlike failure -> rollback
+            coEvery {
+                videoRepository.toggleShortLike("viewer-1", short1, true)
+            } throws RuntimeException("Network error")
+            interactor.actionToResult(UserProfileScreenAction.ToggleLikeClick(short1, true)).test {
+                assertEquals(
+                    UserProfileScreenResult.LikeUpdated(
+                        shortId = "s1",
+                        isLiked = false,
+                        deltaCount = -1L
+                    ),
+                    awaitItem()
+                )
+                assertEquals(
+                    UserProfileScreenResult.LikeUpdated(
+                        shortId = "s1",
+                        isLiked = true,
+                        deltaCount = 1L
+                    ),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            // 3. Repost success
+            coEvery { videoRepository.toggleShortRepost("viewer-1", short1, false) } returns true
+            interactor.actionToResult(UserProfileScreenAction.ToggleRepostClick(short1, false))
+                .test {
+                    assertEquals(
+                        UserProfileScreenResult.RepostUpdated(
+                            shortId = "s1",
+                            isReposted = true,
+                            deltaCount = 1L
+                        ),
+                        awaitItem()
+                    )
+                    awaitComplete()
+                }
+            // 4. Unrepost failure -> rollback
+            coEvery {
+                videoRepository.toggleShortRepost("viewer-1", short1, true)
+            } throws RuntimeException("Repost failed")
+            interactor.actionToResult(UserProfileScreenAction.ToggleRepostClick(short1, true))
+                .test {
+                    assertEquals(
+                        UserProfileScreenResult.RepostUpdated(
+                            shortId = "s1",
+                            isReposted = false,
+                            deltaCount = -1L
+                        ),
+                        awaitItem()
+                    )
+                    assertEquals(
+                        UserProfileScreenResult.RepostUpdated(
+                            shortId = "s1",
+                            isReposted = true,
+                            deltaCount = 1L
+                        ),
+                        awaitItem()
+                    )
+                    awaitComplete()
+                }
+            // 5. Signed out -> no-op
+            every { authRepository.currentUser } returns null
+            interactor.actionToResult(UserProfileScreenAction.ToggleLikeClick(short1, false)).test {
+                awaitComplete()
+            }
+            interactor.actionToResult(UserProfileScreenAction.ToggleRepostClick(short1, false))
+                .test {
+                    awaitComplete()
+                }
         }
-        // Unlike failure -> optimistic -1L then rollback +1L
-        coEvery {
-            videoRepository.toggleShortLike("viewer-1", short1, true)
-        } throws RuntimeException("Network error")
-        interactor.actionToResult(UserProfileScreenAction.ToggleLikeClick(short1, true)).test {
-            assertEquals(
-                UserProfileScreenResult.LikeUpdated(
-                    shortId = "s1",
-                    isLiked = false,
-                    deltaCount = -1L
-                ),
-                awaitItem()
-            )
-            assertEquals(
-                UserProfileScreenResult.LikeUpdated(
-                    shortId = "s1",
-                    isLiked = true,
-                    deltaCount = 1L
-                ),
-                awaitItem()
-            )
-            awaitComplete()
-        }
-        // Signed out -> no-op
-        every { authRepository.currentUser } returns null
-        interactor.actionToResult(UserProfileScreenAction.ToggleLikeClick(short1, false)).test {
-            awaitComplete()
-        }
-    }
 
     @Test
     fun `SubmitCommentClick resolves profile, posts top-level and reply comments, and handles blank or error states`() =
@@ -340,11 +467,13 @@ class UserProfileScreenInteractorTest {
             val interactor = createInteractor("uid-2")
             val short1 = ShortVideo(shortId = "s1", authorUid = "uid-2")
             val cachedProfile = UserProfile(uid = "viewer-1", username = "viewer")
+
             // Blank text -> no-op
             interactor.actionToResult(UserProfileScreenAction.SubmitCommentClick(short1, "   "))
                 .test {
                     awaitComplete()
                 }
+
             // Cached profile fast-path (top-level comment)
             val createdTop = ShortComment(
                 commentId = "c_top",
@@ -373,6 +502,7 @@ class UserProfileScreenInteractorTest {
                 )
                 awaitComplete()
             }
+
             // Reply to a nested reply normalizes parentCommentId to root commentId
             val nestedTarget = ShortComment(
                 commentId = "r1",
@@ -414,6 +544,7 @@ class UserProfileScreenInteractorTest {
                 )
                 awaitComplete()
             }
+
             // Repository failure with custom & null message
             coEvery {
                 videoRepository.addComment(
@@ -434,6 +565,7 @@ class UserProfileScreenInteractorTest {
                     )
                     awaitComplete()
                 }
+
             coEvery {
                 videoRepository.addComment(
                     short = short1,
@@ -453,6 +585,7 @@ class UserProfileScreenInteractorTest {
                     )
                     awaitComplete()
                 }
+
             // Cache miss -> observeUserProfile Success path
             every { userRepository.getCachedUserProfile("viewer-1") } returns null
             val observedProfile = UserProfile(uid = "viewer-1", username = "observed_user")
@@ -481,6 +614,7 @@ class UserProfileScreenInteractorTest {
                 )
                 awaitComplete()
             }
+
             // Cache miss + NotFound -> FirebaseUser fallback (both displayName present & null)
             every { userRepository.observeUserProfile("viewer-1") } returns flowOf(UserProfileState.NotFound)
             every { firebaseUser.displayName } returns "Jane Doe!"
@@ -516,6 +650,7 @@ class UserProfileScreenInteractorTest {
                     replyToUsername = null
                 )
             }
+
             every { firebaseUser.displayName } returns null
             val createdFallback2 = ShortComment(commentId = "c_fb2", text = "Fallback 2")
             coEvery {
@@ -548,6 +683,7 @@ class UserProfileScreenInteractorTest {
                     replyToUsername = null
                 )
             }
+
             // Signed out -> no-op
             every { authRepository.currentUser } returns null
             interactor.actionToResult(UserProfileScreenAction.SubmitCommentClick(short1, "Hi"))
@@ -619,11 +755,22 @@ class UserProfileScreenInteractorTest {
         }
 
     @Test
-    fun `ToggleRepliesExpandedClick collapses when expanded and loads replies with likedIds when collapsed`() =
+    fun `ToggleRepliesExpandedClick and LoadMoreRepliesClick manage reply loading and pagination`() =
         runTest {
             val interactor = createInteractor("uid-2")
-            val reply1 = ShortComment(commentId = "r1", shortId = "s1", parentCommentId = "c1")
-            // Collapse when already expanded
+            val reply1 = ShortComment(
+                commentId = "r1",
+                shortId = "s1",
+                parentCommentId = "c1",
+                createdAt = 100L
+            )
+            val reply2 = ShortComment(
+                commentId = "r2",
+                shortId = "s1",
+                parentCommentId = "c1",
+                createdAt = 200L
+            )
+            // 1. Collapse when already expanded
             interactor.actionToResult(
                 UserProfileScreenAction.ToggleRepliesExpandedClick(
                     shortId = "s1",
@@ -640,7 +787,7 @@ class UserProfileScreenInteractorTest {
                 )
                 awaitComplete()
             }
-            // Expand success
+            // 2. Expand success
             coEvery { videoRepository.getCommentReplies("s1", "c1") } returns listOf(reply1)
             coEvery {
                 videoRepository.getLikedCommentIds("viewer-1", "s1", listOf("r1"))
@@ -657,13 +804,55 @@ class UserProfileScreenInteractorTest {
                     UserProfileScreenResult.CommentRepliesLoaded(
                         parentCommentId = "c1",
                         replies = listOf(reply1),
-                        likedCommentIds = setOf("r1")
+                        likedCommentIds = setOf("r1"),
+                        hasMore = false
                     ),
                     awaitItem()
                 )
                 awaitComplete()
             }
-            // Expand failure collapses cleanly
+            // 3. LoadMoreRepliesClick success
+            coEvery {
+                videoRepository.getCommentReplies("s1", "c1", lastCreatedAt = 100L)
+            } returns listOf(reply2)
+            coEvery {
+                videoRepository.getLikedCommentIds("viewer-1", "s1", listOf("r2"))
+            } returns setOf("r2")
+            interactor.actionToResult(
+                UserProfileScreenAction.LoadMoreRepliesClick("s1", "c1", 100L)
+            ).test {
+                assertEquals(UserProfileScreenResult.CommentRepliesLoadingMore("c1"), awaitItem())
+                assertEquals(
+                    UserProfileScreenResult.CommentRepliesPageLoaded(
+                        parentCommentId = "c1",
+                        newReplies = listOf(reply2),
+                        likedCommentIds = setOf("r2"),
+                        hasMore = false
+                    ),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            // 4. LoadMoreRepliesClick error falls back with hasMore = true
+            coEvery {
+                videoRepository.getCommentReplies("s1", "c1", lastCreatedAt = 200L)
+            } throws RuntimeException("Failed")
+            interactor.actionToResult(
+                UserProfileScreenAction.LoadMoreRepliesClick("s1", "c1", 200L)
+            ).test {
+                assertEquals(UserProfileScreenResult.CommentRepliesLoadingMore("c1"), awaitItem())
+                assertEquals(
+                    UserProfileScreenResult.CommentRepliesPageLoaded(
+                        parentCommentId = "c1",
+                        newReplies = emptyList(),
+                        likedCommentIds = emptySet(),
+                        hasMore = true
+                    ),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            // 5. Expand failure collapses cleanly
             coEvery {
                 videoRepository.getCommentReplies("s1", "c1")
             } throws RuntimeException("Failed")
@@ -725,7 +914,7 @@ class UserProfileScreenInteractorTest {
         }
 
     @Test
-    fun `RecordWatchProgress forwards watch duration when signed in and ignores when signed out`() =
+    fun `RecordWatchProgress forwards watch duration when above threshold and signed in`() =
         runTest {
             val interactor = createInteractor("uid-2")
             val short1 = ShortVideo(shortId = "s1", authorUid = "uid-2")
@@ -735,23 +924,24 @@ class UserProfileScreenInteractorTest {
                     awaitComplete()
                 }
             coVerify(exactly = 1) {
-                videoRepository.recordWatchProgress(
-                    "viewer-1",
-                    short1,
-                    7_500L
-                )
+                videoRepository.recordWatchProgress("viewer-1", short1, 7_500L)
             }
+            // Below MIN_WATCH_PROGRESS_MS (500ms) -> ignored
+            interactor.actionToResult(UserProfileScreenAction.RecordWatchProgress(short1, 200L))
+                .test {
+                    awaitComplete()
+                }
+            coVerify(exactly = 0) {
+                videoRepository.recordWatchProgress("viewer-1", short1, 200L)
+            }
+            // Signed out -> ignored
             every { authRepository.currentUser } returns null
             interactor.actionToResult(UserProfileScreenAction.RecordWatchProgress(short1, 3_000L))
                 .test {
                     awaitComplete()
                 }
             coVerify(exactly = 0) {
-                videoRepository.recordWatchProgress(
-                    "viewer-1",
-                    short1,
-                    3_000L
-                )
+                videoRepository.recordWatchProgress("viewer-1", short1, 3_000L)
             }
         }
 
@@ -847,51 +1037,97 @@ class UserProfileScreenInteractorTest {
         }
 
     @Test
+    fun `LoadMoreShorts and LoadMoreReposts emit loading and paginated results`() = runTest {
+        val interactor = createInteractor("uid-2")
+        val short2 =
+            ShortVideo(shortId = "s2", authorUid = "uid-2", durationMs = 10_000L, createdAt = 900L)
+        val repost2 =
+            ShortVideo(shortId = "r2", authorUid = "uid-3", durationMs = 14_000L, createdAt = 800L)
+        every { videoRepository.formatDurationSeconds(10_000L) } returns "0:10"
+        every { videoRepository.formatDurationSeconds(14_000L) } returns "0:14"
+        coEvery {
+            videoRepository.loadMoreUserShorts(uid = "uid-2", lastCreatedAt = 1_000L)
+        } returns listOf(short2)
+        coEvery { videoRepository.getLikedShortIds("viewer-1", listOf("s2")) } returns setOf("s2")
+        coEvery { videoRepository.getRepostedShortIds("viewer-1", listOf("s2")) } returns emptySet()
+        interactor.actionToResult(UserProfileScreenAction.LoadMoreShorts(1_000L)).test {
+            assertEquals(UserProfileScreenResult.ShortsLoadingMore, awaitItem())
+            assertEquals(
+                UserProfileScreenResult.ShortsPageLoaded(
+                    newShortItems = listOf(ProfileShortItem(short2, "0:10")),
+                    likedShortIds = setOf("s2"),
+                    repostedShortIds = emptySet(),
+                    hasMore = false
+                ),
+                awaitItem()
+            )
+            awaitComplete()
+        }
+        coEvery {
+            videoRepository.loadMoreUserRepostedShorts(uid = "uid-2", lastRepostedAt = 900L)
+        } returns RepostedShortsPage(
+            shorts = listOf(repost2),
+            lastRepostedAt = 800L,
+            hasMore = true
+        )
+        coEvery { videoRepository.getLikedShortIds("viewer-1", listOf("r2")) } returns emptySet()
+        coEvery {
+            videoRepository.getRepostedShortIds(
+                "viewer-1",
+                listOf("r2")
+            )
+        } returns setOf("r2")
+        interactor.actionToResult(UserProfileScreenAction.LoadMoreReposts(900L)).test {
+            assertEquals(UserProfileScreenResult.RepostsLoadingMore, awaitItem())
+            assertEquals(
+                UserProfileScreenResult.RepostsPageLoaded(
+                    newRepostItems = listOf(ProfileShortItem(repost2, "0:14")),
+                    likedShortIds = emptySet(),
+                    repostedShortIds = setOf("r2"),
+                    lastRepostedAt = 800L,
+                    hasMore = true
+                ),
+                awaitItem()
+            )
+            awaitComplete()
+        }
+    }
+
+    @Test
     fun `ToggleFollowClick emits FollowUpdating, FollowToggleCompleted, and handles errors`() =
         runTest {
-            val followingFlow = MutableStateFlow<Set<String>>(emptySet())
-            every { userRepository.followingUidsFlow } returns followingFlow
             val interactor = createInteractor("uid-2")
-            // Follow success (not currently following -> toggles to true, +1L)
+            // 1. Follow success (initial latestIsFollowing = false -> toggles to true)
             coEvery { userRepository.toggleFollow("viewer-1", "uid-2", false) } returns true
-            interactor.actionToResult(UserProfileScreenAction.ToggleFollowClick)
-                .test {
-                    assertEquals(UserProfileScreenResult.FollowUpdating, awaitItem())
-                    assertEquals(
-                        UserProfileScreenResult.FollowToggleCompleted(
-                            isFollowing = true,
-                            deltaFollowers = 1L
-                        ),
-                        awaitItem()
-                    )
-                    awaitComplete()
-                }
-            // Unfollow failure -> emits FollowUpdating then error/rollback result
-            followingFlow.value = setOf("uid-2")
+            interactor.actionToResult(UserProfileScreenAction.ToggleFollowClick).test {
+                assertEquals(UserProfileScreenResult.FollowUpdating, awaitItem())
+                assertEquals(
+                    UserProfileScreenResult.FollowToggleCompleted(isFollowing = true),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            // 2. Unfollow failure (latestIsFollowing is now true -> emits FollowToggleError)
             coEvery {
                 userRepository.toggleFollow("viewer-1", "uid-2", true)
             } throws RuntimeException("Network error")
-            interactor.actionToResult(UserProfileScreenAction.ToggleFollowClick)
-                .test {
-                    assertEquals(UserProfileScreenResult.FollowUpdating, awaitItem())
-                    val failureResult = awaitItem()
-                    assertTrue(
-                        failureResult is UserProfileScreenResult.FollowToggleError ||
-                                failureResult is UserProfileScreenResult.FollowToggleCompleted
-                    )
-                    awaitComplete()
-                }
-            // Self-follow or signed out -> no-op
+            interactor.actionToResult(UserProfileScreenAction.ToggleFollowClick).test {
+                assertEquals(UserProfileScreenResult.FollowUpdating, awaitItem())
+                assertEquals(
+                    UserProfileScreenResult.FollowToggleError("Network error"),
+                    awaitItem()
+                )
+                awaitComplete()
+            }
+            // 3. Self-follow or signed out -> no-op
             val selfInteractor = createInteractor("viewer-1")
-            selfInteractor.actionToResult(UserProfileScreenAction.ToggleFollowClick)
-                .test {
-                    awaitComplete()
-                }
+            selfInteractor.actionToResult(UserProfileScreenAction.ToggleFollowClick).test {
+                awaitComplete()
+            }
             every { authRepository.currentUser } returns null
-            interactor.actionToResult(UserProfileScreenAction.ToggleFollowClick)
-                .test {
-                    awaitComplete()
-                }
+            interactor.actionToResult(UserProfileScreenAction.ToggleFollowClick).test {
+                awaitComplete()
+            }
         }
 
     @Test
@@ -915,18 +1151,11 @@ class UserProfileScreenInteractorTest {
     }
 
     @Test
-    fun `initResults emits FollowerStatusUpdated true when targetUid is in followerUidsFlow`() =
+    fun `initResults emits FollowerStatusUpdated true when targetUid is in observeFollowerUids`() =
         runTest {
-            every { userRepository.observeUserProfile("uid-2") } returns emptyFlow()
-            every { videoRepository.observeUserShorts("uid-2") } returns emptyFlow()
-            every { userRepository.observeIsFollowing("viewer-1", "uid-2") } returns emptyFlow()
-            every { userRepository.followerUidsFlow } returns
-                    MutableStateFlow(setOf("uid-2"))
-            coEvery { userRepository.ensureFollowerIdsLoaded("viewer-1") } returns setOf("uid-2")
-            // CacheFactoryReady + CurrentUserReady + CommentsUpdated(emptyList()) + FollowerStatusUpdated(true) = 4
+            every { userRepository.observeFollowerUids("viewer-1") } returns flowOf(setOf("uid-2"))
             val results = createInteractor("uid-2").initResults().take(4).toList()
             assertTrue(results.contains(UserProfileScreenResult.FollowerStatusUpdated(true)))
-            coVerify(exactly = 1) { userRepository.ensureFollowerIdsLoaded("viewer-1") }
         }
 
     @Test
@@ -963,7 +1192,6 @@ class UserProfileScreenInteractorTest {
                 isPinned = false
             )
             val replyComment = topComment.copy(parentCommentId = "root-1")
-
             // 1. Creator pins top-level comment -> optimistic update + repository call
             coEvery {
                 videoRepository.togglePinComment("viewer-1", creatorShort, topComment, true)
@@ -984,7 +1212,6 @@ class UserProfileScreenInteractorTest {
             coVerify(exactly = 1) {
                 videoRepository.togglePinComment("viewer-1", creatorShort, topComment, true)
             }
-
             // 2. Repository failure rolls back optimistic state and emits CommentPinError
             coEvery {
                 videoRepository.togglePinComment("viewer-1", creatorShort, topComment, true)
@@ -1010,7 +1237,6 @@ class UserProfileScreenInteractorTest {
                 )
                 awaitComplete()
             }
-
             // 3. Non-creator -> emits nothing
             interactor.actionToResult(
                 UserProfileScreenAction.TogglePinCommentClick(
@@ -1021,7 +1247,6 @@ class UserProfileScreenInteractorTest {
             ).test {
                 awaitComplete()
             }
-
             // 4. Reply comment -> emits nothing
             interactor.actionToResult(
                 UserProfileScreenAction.TogglePinCommentClick(
@@ -1032,7 +1257,6 @@ class UserProfileScreenInteractorTest {
             ).test {
                 awaitComplete()
             }
-
             // 5. Logged-out user -> emits nothing
             every { authRepository.currentUser } returns null
             interactor.actionToResult(
