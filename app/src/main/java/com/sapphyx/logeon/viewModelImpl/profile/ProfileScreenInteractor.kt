@@ -42,8 +42,6 @@ class ProfileScreenInteractor @Inject constructor(
     private val videoRepository: VideoRepository
 ) : BaseInteractor<ProfileScreenAction, ProfileScreenResult> {
 
-    internal var currentTimeMillisProvider: () -> Long = { System.currentTimeMillis() }
-
     private val commentsQueryFlow =
         MutableStateFlow<Pair<String, CommentSortOption>?>(null)
 

@@ -8,17 +8,19 @@ import com.sapphyx.logeon.data.model.ShortComment
 import com.sapphyx.logeon.data.model.ShortVideo
 import com.sapphyx.logeon.data.model.UserProfile
 import com.sapphyx.logeon.data.repository.VideoRepository
+import com.sapphyx.logeon.data.repository.util.user.BioValidationResult
 import com.sapphyx.logeon.data.repository.util.user.UsernameValidationResult
 import com.sapphyx.logeon.navigation.LogeOnDestinations
 import com.sapphyx.logeon.navigation.NavigationManager
 import com.sapphyx.logeon.navigation.ParameterizedDestination
+import com.sapphyx.logeon.ui.composable.components.ProfileMediaTab
+import com.sapphyx.logeon.ui.model.ProfileShortItem
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenAction
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenEffect
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenInteractor
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenResult
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenState
 import com.sapphyx.logeon.viewModelImpl.profile.ProfileScreenViewModel
-import com.sapphyx.logeon.viewModelImpl.profile.ProfileShortItem
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -71,6 +73,7 @@ class ProfileScreenViewModelTest {
         initFlow = MutableSharedFlow(replay = 1)
         navigationManager = mockk(relaxed = true)
         interactor = mockk {
+            every { createInitialState() } returns ProfileScreenState()
             every { initResults() } returns initFlow
         }
     }
@@ -81,19 +84,32 @@ class ProfileScreenViewModelTest {
     }
 
     @Test
-    fun `initResults loads profile, age, cache factory, currentUid, and user shorts into state`() =
+    fun `initResults loads profile, age, cache factory, currentUid, user shorts, and reposts into state`() =
         runTest {
             val cacheFactory: CacheDataSource.Factory = mockk(relaxed = true)
             val short1 = ShortVideo(shortId = "s1", authorUid = "uid-1", durationMs = 12_000L)
+            val repost1 = ShortVideo(shortId = "r1", authorUid = "uid-2", durationMs = 18_000L)
             val shortItems =
                 listOf(ProfileShortItem(shortVideo = short1, formattedDuration = "0:12"))
+            val repostItems =
+                listOf(ProfileShortItem(shortVideo = repost1, formattedDuration = "0:18"))
 
             every { interactor.initResults() } returns flowOf(
                 ProfileScreenResult.VideoCacheReady(cacheFactory),
                 ProfileScreenResult.CurrentUserReady("uid-1"),
                 ProfileScreenResult.ShortsLoading,
+                ProfileScreenResult.RepostsLoading,
                 ProfileScreenResult.ProfileLoaded(profile = sampleProfile, age = 26),
-                ProfileScreenResult.ShortsLoaded(shortItems)
+                ProfileScreenResult.ShortsLoaded(
+                    shortItems = shortItems,
+                    likedShortIds = setOf("s1"),
+                    repostedShortIds = setOf("s1")
+                ),
+                ProfileScreenResult.RepostsLoaded(
+                    repostItems = repostItems,
+                    likedShortIds = emptySet(),
+                    repostedShortIds = setOf("r1")
+                )
             )
 
             val viewModel = ProfileScreenViewModel(navigationManager, interactor)
@@ -109,19 +125,29 @@ class ProfileScreenViewModelTest {
             assertFalse(state.isShortsLoading)
             assertNull(state.shortsLoadError)
             assertEquals(shortItems, state.userShorts)
+            assertFalse(state.isRepostsLoading)
+            assertNull(state.repostsLoadError)
+            assertEquals(repostItems, state.repostedShorts)
+            assertEquals(setOf("s1"), state.likedShortIds)
+            assertEquals(setOf("s1", "r1"), state.repostedShortIds)
         }
 
     @Test
-    fun `initResults ShortsLoadError sets shortsLoadError and stops shorts loading`() = runTest {
-        val viewModel = ProfileScreenViewModel(navigationManager, interactor)
-        initFlow.emit(ProfileScreenResult.ShortsLoading)
-        initFlow.emit(ProfileScreenResult.ShortsLoadError("Failed to load shorts"))
-        testDispatcher.scheduler.advanceUntilIdle()
+    fun `initResults ShortsLoadError and RepostsLoadError set error states and stop loading`() =
+        runTest {
+            val viewModel = ProfileScreenViewModel(navigationManager, interactor)
+            initFlow.emit(ProfileScreenResult.ShortsLoading)
+            initFlow.emit(ProfileScreenResult.ShortsLoadError("Failed to load shorts"))
+            initFlow.emit(ProfileScreenResult.RepostsLoading)
+            initFlow.emit(ProfileScreenResult.RepostsLoadError("Failed to load reposts"))
+            testDispatcher.scheduler.advanceUntilIdle()
 
-        val state = viewModel.uiState.value
-        assertFalse(state.isShortsLoading)
-        assertEquals("Failed to load shorts", state.shortsLoadError)
-    }
+            val state = viewModel.uiState.value
+            assertFalse(state.isShortsLoading)
+            assertEquals("Failed to load shorts", state.shortsLoadError)
+            assertFalse(state.isRepostsLoading)
+            assertEquals("Failed to load reposts", state.repostsLoadError)
+        }
 
     @Test
     fun `ShortClicked opens player, ShortsLoaded syncs activeShort, and CloseShortPlayerClick closes player`() =
@@ -164,12 +190,39 @@ class ProfileScreenViewModelTest {
         }
 
     @Test
-    fun `DeleteShortClick success closes player and emits ShowShortDeletedMessage effect`() =
+    fun `SelectMediaTab, ShortLongClicked, and DismissShortPreviewClick update tab and preview state`() =
         runTest {
             val short1 = ShortVideo(shortId = "s1", authorUid = "uid-1")
             val viewModel = ProfileScreenViewModel(navigationManager, interactor)
             testDispatcher.scheduler.advanceUntilIdle()
 
+            every {
+                interactor.actionToResult(ProfileScreenAction.SelectMediaTab(ProfileMediaTab.REPOSTS))
+            } returns flowOf(ProfileScreenResult.MediaTabSelected(ProfileMediaTab.REPOSTS))
+            every { interactor.actionToResult(ProfileScreenAction.ShortLongClicked(short1)) } returns
+                    flowOf(ProfileScreenResult.OpenShortPreview(short1))
+            every { interactor.actionToResult(ProfileScreenAction.DismissShortPreviewClick) } returns
+                    flowOf(ProfileScreenResult.CloseShortPreview)
+
+            viewModel.processUiAction(ProfileScreenAction.SelectMediaTab(ProfileMediaTab.REPOSTS))
+            testDispatcher.scheduler.advanceUntilIdle()
+            assertEquals(ProfileMediaTab.REPOSTS, viewModel.uiState.value.selectedMediaTab)
+
+            viewModel.processUiAction(ProfileScreenAction.ShortLongClicked(short1))
+            testDispatcher.scheduler.advanceUntilIdle()
+            assertEquals(short1, viewModel.uiState.value.previewShort)
+
+            viewModel.processUiAction(ProfileScreenAction.DismissShortPreviewClick)
+            testDispatcher.scheduler.advanceUntilIdle()
+            assertNull(viewModel.uiState.value.previewShort)
+        }
+
+    @Test
+    fun `DeleteShortClick success closes player and emits ShowShortDeletedMessage effect`() =
+        runTest {
+            val short1 = ShortVideo(shortId = "s1", authorUid = "uid-1")
+            val viewModel = ProfileScreenViewModel(navigationManager, interactor)
+            testDispatcher.scheduler.advanceUntilIdle()
             every { interactor.actionToResult(ProfileScreenAction.ShortClicked(short1)) } returns
                     flowOf(ProfileScreenResult.OpenShortPlayer(short1))
             every { interactor.actionToResult(ProfileScreenAction.DeleteShortClick("s1")) } returns
@@ -177,17 +230,13 @@ class ProfileScreenViewModelTest {
                         ProfileScreenResult.DeletingShort,
                         ProfileScreenResult.DeleteShortSuccess
                     )
-
             viewModel.processUiAction(ProfileScreenAction.ShortClicked(short1))
             testDispatcher.scheduler.advanceUntilIdle()
-
             viewModel.uiEffect.test {
                 viewModel.processUiAction(ProfileScreenAction.DeleteShortClick("s1"))
                 testDispatcher.scheduler.advanceUntilIdle()
-
                 assertEquals(ProfileScreenEffect.ShowShortDeletedMessage, awaitItem())
             }
-
             assertFalse(viewModel.uiState.value.isDeletingShort)
             assertNull(viewModel.uiState.value.activeShort)
         }
@@ -198,7 +247,6 @@ class ProfileScreenViewModelTest {
             val short1 = ShortVideo(shortId = "s1", authorUid = "uid-1")
             val viewModel = ProfileScreenViewModel(navigationManager, interactor)
             testDispatcher.scheduler.advanceUntilIdle()
-
             every { interactor.actionToResult(ProfileScreenAction.ShortClicked(short1)) } returns
                     flowOf(ProfileScreenResult.OpenShortPlayer(short1))
             every { interactor.actionToResult(ProfileScreenAction.DeleteShortClick("s1")) } returns
@@ -206,20 +254,16 @@ class ProfileScreenViewModelTest {
                         ProfileScreenResult.DeletingShort,
                         ProfileScreenResult.DeleteShortError("Permission denied")
                     )
-
             viewModel.processUiAction(ProfileScreenAction.ShortClicked(short1))
             testDispatcher.scheduler.advanceUntilIdle()
-
             viewModel.uiEffect.test {
                 viewModel.processUiAction(ProfileScreenAction.DeleteShortClick("s1"))
                 testDispatcher.scheduler.advanceUntilIdle()
-
                 assertEquals(
                     ProfileScreenEffect.ShowErrorMessage("Permission denied"),
                     awaitItem()
                 )
             }
-
             assertFalse(viewModel.uiState.value.isDeletingShort)
             assertEquals(short1, viewModel.uiState.value.activeShort)
         }
@@ -470,12 +514,13 @@ class ProfileScreenViewModelTest {
             oldUsername = "alex",
             newUsername = "taken",
             displayName = "Alex",
-            bio = "",
+            bio = "Too long",
             country = ""
         )
         every { interactor.actionToResult(saveAction) } returns flowOf(
             ProfileScreenResult.Saving,
             ProfileScreenResult.SaveUsernameError(UsernameValidationResult.ALREADY_TAKEN),
+            ProfileScreenResult.SaveBioError(BioValidationResult.TOO_LONG),
             ProfileScreenResult.SaveCountryError,
             ProfileScreenResult.SaveError("Network down")
         )
@@ -485,6 +530,7 @@ class ProfileScreenViewModelTest {
         assertFalse(state.isSaving)
         assertEquals(UsernameValidationResult.ALREADY_TAKEN, state.usernameError)
         assertFalse(state.isUsernameAvailable)
+        assertEquals(BioValidationResult.TOO_LONG, state.bioError)
         assertTrue(state.countryError)
         assertEquals("Network down", state.saveError)
         assertTrue(effects.isEmpty())
@@ -499,7 +545,7 @@ class ProfileScreenViewModelTest {
             ProfileScreenResult.EditDisplayNameUpdated("Alex2")
         )
         every { interactor.actionToResult(ProfileScreenAction.BioChanged("New Bio")) } returns flowOf(
-            ProfileScreenResult.EditBioUpdated("New Bio")
+            ProfileScreenResult.EditBioUpdated("New Bio", bioError = BioValidationResult.TOO_LONG)
         )
         every { interactor.actionToResult(ProfileScreenAction.CountrySelected("France")) } returns flowOf(
             ProfileScreenResult.EditCountryUpdated("France")
@@ -511,6 +557,7 @@ class ProfileScreenViewModelTest {
         val state = viewModel.uiState.value
         assertEquals("Alex2", state.editDisplayName)
         assertEquals("New Bio", state.editBio)
+        assertEquals(BioValidationResult.TOO_LONG, state.bioError)
         assertEquals("France", state.editCountry)
         assertFalse(state.countryError)
     }
@@ -528,10 +575,12 @@ class ProfileScreenViewModelTest {
     }
 
     @Test
-    fun `ToggleLikeClick updates likedShortIds and clamps likeCount on userShorts and activeShort`() =
+    fun `ToggleLikeClick and ToggleRepostClick update sets and clamp counts across shorts, reposts, activeShort, and previewShort`() =
         runTest {
-            val short1 = ShortVideo(shortId = "s1", authorUid = "uid-1", likeCount = 0L)
-            val short2 = ShortVideo(shortId = "s2", authorUid = "uid-1", likeCount = 5L)
+            val short1 =
+                ShortVideo(shortId = "s1", authorUid = "uid-1", likeCount = 0L, repostCount = 2L)
+            val short2 =
+                ShortVideo(shortId = "s2", authorUid = "uid-1", likeCount = 5L, repostCount = 1L)
             val items = listOf(
                 ProfileShortItem(short1, "0:10"),
                 ProfileShortItem(short2, "0:15")
@@ -539,14 +588,23 @@ class ProfileScreenViewModelTest {
             every { interactor.initResults() } returns flowOf(
                 ProfileScreenResult.ShortsLoaded(
                     shortItems = items,
-                    likedShortIds = setOf("s2")
+                    likedShortIds = setOf("s2"),
+                    repostedShortIds = setOf("s1")
+                ),
+                ProfileScreenResult.RepostsLoaded(
+                    repostItems = listOf(ProfileShortItem(short1, "0:10")),
+                    likedShortIds = setOf("s2"),
+                    repostedShortIds = setOf("s1")
                 )
             )
             val viewModel = ProfileScreenViewModel(navigationManager, interactor)
             testDispatcher.scheduler.advanceUntilIdle()
-            assertEquals(setOf("s2"), viewModel.uiState.value.likedShortIds)
+
             every { interactor.actionToResult(ProfileScreenAction.ShortClicked(short1)) } returns
                     flowOf(ProfileScreenResult.OpenShortPlayer(short1))
+            every { interactor.actionToResult(ProfileScreenAction.ShortLongClicked(short1)) } returns
+                    flowOf(ProfileScreenResult.OpenShortPreview(short1))
+
             val likeAction = ProfileScreenAction.ToggleLikeClick(short1, currentlyLiked = false)
             every { interactor.actionToResult(likeAction) } returns flowOf(
                 ProfileScreenResult.LikeUpdated(shortId = "s1", isLiked = true, deltaCount = 1L)
@@ -555,19 +613,103 @@ class ProfileScreenViewModelTest {
             every { interactor.actionToResult(unlikeAction) } returns flowOf(
                 ProfileScreenResult.LikeUpdated(shortId = "s1", isLiked = false, deltaCount = -10L)
             )
+
+            val unrepostAction =
+                ProfileScreenAction.ToggleRepostClick(short1, currentlyReposted = true)
+            every { interactor.actionToResult(unrepostAction) } returns flowOf(
+                ProfileScreenResult.RepostUpdated(
+                    shortId = "s1",
+                    isReposted = false,
+                    deltaCount = -5L
+                )
+            )
+
             viewModel.processUiAction(ProfileScreenAction.ShortClicked(short1))
+            viewModel.processUiAction(ProfileScreenAction.ShortLongClicked(short1))
             testDispatcher.scheduler.advanceUntilIdle()
+
             viewModel.processUiAction(likeAction)
             testDispatcher.scheduler.advanceUntilIdle()
             assertEquals(setOf("s2", "s1"), viewModel.uiState.value.likedShortIds)
             assertEquals(1L, viewModel.uiState.value.userShorts[0].shortVideo.likeCount)
-            assertEquals(5L, viewModel.uiState.value.userShorts[1].shortVideo.likeCount)
+            assertEquals(1L, viewModel.uiState.value.repostedShorts[0].shortVideo.likeCount)
             assertEquals(1L, viewModel.uiState.value.activeShort?.likeCount)
+            assertEquals(1L, viewModel.uiState.value.previewShort?.likeCount)
+
             viewModel.processUiAction(unlikeAction)
             testDispatcher.scheduler.advanceUntilIdle()
             assertEquals(setOf("s2"), viewModel.uiState.value.likedShortIds)
             assertEquals(0L, viewModel.uiState.value.userShorts[0].shortVideo.likeCount)
             assertEquals(0L, viewModel.uiState.value.activeShort?.likeCount)
+
+            viewModel.processUiAction(unrepostAction)
+            testDispatcher.scheduler.advanceUntilIdle()
+            assertFalse("s1" in viewModel.uiState.value.repostedShortIds)
+            assertEquals(0L, viewModel.uiState.value.userShorts[0].shortVideo.repostCount)
+            assertEquals(0L, viewModel.uiState.value.repostedShorts[0].shortVideo.repostCount)
+            assertEquals(0L, viewModel.uiState.value.activeShort?.repostCount)
+            assertEquals(0L, viewModel.uiState.value.previewShort?.repostCount)
+        }
+
+    @Test
+    fun `LoadMoreShorts and LoadMoreReposts append deduplicated items and update pagination flags`() =
+        runTest {
+            val s1 = ShortVideo(shortId = "s1", authorUid = "uid-1", createdAt = 1_000L)
+            val s2 = ShortVideo(shortId = "s2", authorUid = "uid-1", createdAt = 900L)
+            val r1 = ShortVideo(shortId = "r1", authorUid = "uid-2", createdAt = 800L)
+            val r2 = ShortVideo(shortId = "r2", authorUid = "uid-2", createdAt = 700L)
+
+            val viewModel = ProfileScreenViewModel(navigationManager, interactor)
+            initFlow.emit(ProfileScreenResult.ShortsLoaded(listOf(ProfileShortItem(s1, "0:10"))))
+            initFlow.emit(ProfileScreenResult.RepostsLoaded(listOf(ProfileShortItem(r1, "0:12"))))
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            val loadMoreShortsAction = ProfileScreenAction.LoadMoreShorts(lastCreatedAt = 1_000L)
+            every { interactor.actionToResult(loadMoreShortsAction) } returns flowOf(
+                ProfileScreenResult.ShortsLoadingMore,
+                ProfileScreenResult.ShortsPageLoaded(
+                    newShortItems = listOf(
+                        ProfileShortItem(s1, "0:10"),
+                        ProfileShortItem(s2, "0:15")
+                    ),
+                    likedShortIds = setOf("s2"),
+                    repostedShortIds = emptySet(),
+                    hasMore = false
+                )
+            )
+            viewModel.processUiAction(loadMoreShortsAction)
+            testDispatcher.scheduler.advanceUntilIdle()
+            assertFalse(viewModel.uiState.value.isLoadingMoreShorts)
+            assertFalse(viewModel.uiState.value.hasMoreShorts)
+            assertEquals(
+                listOf("s1", "s2"),
+                viewModel.uiState.value.userShorts.map { it.shortVideo.shortId }
+            )
+            assertTrue("s2" in viewModel.uiState.value.likedShortIds)
+
+            val loadMoreRepostsAction = ProfileScreenAction.LoadMoreReposts(lastRepostedAt = 800L)
+            every { interactor.actionToResult(loadMoreRepostsAction) } returns flowOf(
+                ProfileScreenResult.RepostsLoadingMore,
+                ProfileScreenResult.RepostsPageLoaded(
+                    newRepostItems = listOf(
+                        ProfileShortItem(r1, "0:12"),
+                        ProfileShortItem(r2, "0:20")
+                    ),
+                    likedShortIds = emptySet(),
+                    repostedShortIds = setOf("r2"),
+                    lastRepostedAt = 700L,
+                    hasMore = false
+                )
+            )
+            viewModel.processUiAction(loadMoreRepostsAction)
+            testDispatcher.scheduler.advanceUntilIdle()
+            assertFalse(viewModel.uiState.value.isLoadingMoreReposts)
+            assertFalse(viewModel.uiState.value.hasMoreReposts)
+            assertEquals(
+                listOf("r1", "r2"),
+                viewModel.uiState.value.repostedShorts.map { it.shortVideo.shortId }
+            )
+            assertTrue("r2" in viewModel.uiState.value.repostedShortIds)
         }
 
     @Test
@@ -597,7 +739,6 @@ class ProfileScreenViewModelTest {
             val viewModel = ProfileScreenViewModel(navigationManager, interactor)
             initFlow.emit(ProfileScreenResult.ShortsLoaded(items))
             testDispatcher.scheduler.advanceUntilIdle()
-
             every { interactor.actionToResult(ProfileScreenAction.ShortClicked(short1)) } returns
                     flowOf(ProfileScreenResult.OpenShortPlayer(short1))
             every { interactor.actionToResult(ProfileScreenAction.OpenCommentsClick(short1)) } returns
@@ -621,7 +762,6 @@ class ProfileScreenViewModelTest {
             )
             every { interactor.actionToResult(ProfileScreenAction.DismissCommentsClick) } returns
                     flowOf(ProfileScreenResult.CommentsSheetDismissed)
-
             viewModel.processUiAction(ProfileScreenAction.ShortClicked(short1))
             viewModel.processUiAction(ProfileScreenAction.OpenCommentsClick(short1))
             testDispatcher.scheduler.advanceUntilIdle()
@@ -629,7 +769,6 @@ class ProfileScreenViewModelTest {
             assertTrue(viewModel.uiState.value.isCommentsLoading)
             assertEquals(2L, viewModel.uiState.value.commentsSheetBaseCount)
             assertEquals(CommentSortOption.MOST_POPULAR, viewModel.uiState.value.commentSortOption)
-
             initFlow.emit(
                 ProfileScreenResult.CommentsUpdated(
                     comments = listOf(olderPopular, newerLessPopular),
@@ -640,7 +779,6 @@ class ProfileScreenViewModelTest {
             assertFalse(viewModel.uiState.value.isCommentsLoading)
             assertEquals(listOf(olderPopular, newerLessPopular), viewModel.uiState.value.comments)
             assertEquals(setOf("c1"), viewModel.uiState.value.likedCommentIds)
-
             // Sort change pre-sorts existing comments without entering loading state
             viewModel.processUiAction(
                 ProfileScreenAction.ChangeCommentSortOption(CommentSortOption.NEWEST)
@@ -649,7 +787,6 @@ class ProfileScreenViewModelTest {
             assertEquals(CommentSortOption.NEWEST, viewModel.uiState.value.commentSortOption)
             assertFalse(viewModel.uiState.value.isCommentsLoading)
             assertEquals(listOf(newerLessPopular, olderPopular), viewModel.uiState.value.comments)
-
             viewModel.processUiAction(ProfileScreenAction.CommentInputChanged("Great!"))
             viewModel.processUiAction(submitSuccess)
             testDispatcher.scheduler.advanceUntilIdle()
@@ -659,7 +796,6 @@ class ProfileScreenViewModelTest {
             assertEquals(3L, viewModel.uiState.value.userShorts[0].shortVideo.commentCount)
             assertEquals(1L, viewModel.uiState.value.userShorts[1].shortVideo.commentCount)
             assertEquals(3L, viewModel.uiState.value.activeShort?.commentCount)
-
             viewModel.uiEffect.test {
                 viewModel.processUiAction(submitFail)
                 testDispatcher.scheduler.advanceUntilIdle()
@@ -669,7 +805,6 @@ class ProfileScreenViewModelTest {
                 )
             }
             assertFalse(viewModel.uiState.value.isSubmittingComment)
-
             viewModel.processUiAction(ProfileScreenAction.DismissCommentsClick)
             testDispatcher.scheduler.advanceUntilIdle()
             assertFalse(viewModel.uiState.value.isCommentsSheetOpen)
@@ -678,20 +813,28 @@ class ProfileScreenViewModelTest {
         }
 
     @Test
-    fun `Comment likes, replies expansion, reply submission, and comment deletion update state cleanly`() =
+    fun `Comment likes, replies expansion, load more replies, reply submission, and comment deletion update state cleanly`() =
         runTest {
             val short1 = ShortVideo(shortId = "s1", authorUid = "uid-1", commentCount = 5L)
             val parentComment = ShortComment(
                 commentId = "c1",
                 shortId = "s1",
                 likeCount = 2L,
-                replyCount = 1L
+                replyCount = 2L
             )
             val replyComment = ShortComment(
                 commentId = "r1",
                 shortId = "s1",
                 parentCommentId = "c1",
-                likeCount = 0L
+                likeCount = 0L,
+                createdAt = 100L
+            )
+            val pagedReply = ShortComment(
+                commentId = "r_page",
+                shortId = "s1",
+                parentCommentId = "c1",
+                likeCount = 0L,
+                createdAt = 200L
             )
             val newReply = ShortComment(
                 commentId = "r2",
@@ -729,7 +872,21 @@ class ProfileScreenViewModelTest {
                 ProfileScreenResult.CommentRepliesLoaded(
                     parentCommentId = "c1",
                     replies = listOf(replyComment),
-                    likedCommentIds = setOf("r1")
+                    likedCommentIds = setOf("r1"),
+                    hasMore = true
+                )
+            )
+            every {
+                interactor.actionToResult(
+                    ProfileScreenAction.LoadMoreRepliesClick("s1", "c1", 100L)
+                )
+            } returns flowOf(
+                ProfileScreenResult.CommentRepliesLoadingMore("c1"),
+                ProfileScreenResult.CommentRepliesPageLoaded(
+                    parentCommentId = "c1",
+                    newReplies = listOf(replyComment, pagedReply),
+                    likedCommentIds = setOf("r_page"),
+                    hasMore = false
                 )
             )
             every {
@@ -772,17 +929,30 @@ class ProfileScreenViewModelTest {
             )
             testDispatcher.scheduler.advanceUntilIdle()
             assertTrue("c1" in viewModel.uiState.value.expandedReplyParentIds)
+            assertTrue("c1" in viewModel.uiState.value.hasMoreRepliesByParentId)
             assertEquals(listOf(replyComment), viewModel.uiState.value.repliesByParentId["c1"])
             assertEquals(setOf("c1", "r1"), viewModel.uiState.value.likedCommentIds)
-            // 3. Submit reply
+            // 3. Load more replies (deduplicates r1, adds r_page, clears hasMore)
+            viewModel.processUiAction(
+                ProfileScreenAction.LoadMoreRepliesClick("s1", "c1", 100L)
+            )
+            testDispatcher.scheduler.advanceUntilIdle()
+            assertFalse("c1" in viewModel.uiState.value.loadingMoreRepliesParentIds)
+            assertFalse("c1" in viewModel.uiState.value.hasMoreRepliesByParentId)
+            assertEquals(
+                listOf("r1", "r_page"),
+                viewModel.uiState.value.repliesByParentId["c1"]?.map { it.commentId }
+            )
+            assertTrue("r_page" in viewModel.uiState.value.likedCommentIds)
+            // 4. Submit reply
             viewModel.processUiAction(ProfileScreenAction.ReplyToCommentClick(parentComment))
             viewModel.processUiAction(
                 ProfileScreenAction.SubmitCommentClick(short1, "New reply", parentComment)
             )
             testDispatcher.scheduler.advanceUntilIdle()
             assertNull(viewModel.uiState.value.replyingToComment)
-            assertEquals(2, viewModel.uiState.value.repliesByParentId["c1"]?.size)
-            // 4. Delete reply
+            assertEquals(3, viewModel.uiState.value.repliesByParentId["c1"]?.size)
+            // 5. Delete reply
             viewModel.processUiAction(ProfileScreenAction.RequestDeleteCommentClick(newReply))
             testDispatcher.scheduler.advanceUntilIdle()
             assertEquals(newReply, viewModel.uiState.value.commentPendingDeletion)
@@ -792,8 +962,8 @@ class ProfileScreenViewModelTest {
             testDispatcher.scheduler.advanceUntilIdle()
             assertNull(viewModel.uiState.value.commentPendingDeletion)
             assertFalse("r2" in viewModel.uiState.value.deletingCommentIds)
-            assertEquals(1, viewModel.uiState.value.repliesByParentId["c1"]?.size)
-            assertEquals(0L, viewModel.uiState.value.comments.first().replyCount)
+            assertEquals(2, viewModel.uiState.value.repliesByParentId["c1"]?.size)
+            assertEquals(2L, viewModel.uiState.value.comments.first().replyCount)
         }
 
     @Test
@@ -945,57 +1115,54 @@ class ProfileScreenViewModelTest {
                 likeCount = 2L,
                 createdAt = 5_000L
             )
-
-            val opened = viewModel.handleResult(
-                ProfileScreenState(),
-                ProfileScreenResult.CommentsSheetOpened(
-                    shortVideo = ShortVideo(shortId = "s1"),
-                    sortOption = CommentSortOption.MOST_POPULAR
+            every {
+                interactor.actionToResult(
+                    ProfileScreenAction.ChangeCommentSortOption(CommentSortOption.NEWEST)
                 )
-            )
-            val populated = viewModel.handleResult(
-                opened,
-                ProfileScreenResult.CommentsUpdated(
-                    comments = listOf(
-                        olderPopular,
-                        newerLessPopular
-                    )
+            } returns flowOf(ProfileScreenResult.CommentSortOptionChanged(CommentSortOption.NEWEST))
+            every {
+                interactor.actionToResult(
+                    ProfileScreenAction.ChangeCommentSortOption(CommentSortOption.MOST_POPULAR)
                 )
-            )
-
-            val switchedToNewest = viewModel.handleResult(
-                populated,
-                ProfileScreenResult.CommentSortOptionChanged(CommentSortOption.NEWEST)
-            )
-
-            assertEquals(CommentSortOption.NEWEST, switchedToNewest.commentSortOption)
-            assertEquals(listOf("c2", "c1"), switchedToNewest.comments.map { it.commentId })
-            assertFalse(switchedToNewest.isCommentsLoading)
-
-            val switchedBackToPopular = viewModel.handleResult(
-                switchedToNewest,
+            } returns flowOf(
                 ProfileScreenResult.CommentSortOptionChanged(CommentSortOption.MOST_POPULAR)
             )
-
-            assertEquals(CommentSortOption.MOST_POPULAR, switchedBackToPopular.commentSortOption)
-            assertEquals(listOf("c1", "c2"), switchedBackToPopular.comments.map { it.commentId })
-            assertFalse(switchedBackToPopular.isCommentsLoading)
+            initFlow.emit(
+                ProfileScreenResult.CommentsUpdated(
+                    comments = listOf(olderPopular, newerLessPopular)
+                )
+            )
+            testDispatcher.scheduler.advanceUntilIdle()
+            viewModel.processUiAction(
+                ProfileScreenAction.ChangeCommentSortOption(CommentSortOption.NEWEST)
+            )
+            testDispatcher.scheduler.advanceUntilIdle()
+            assertEquals(CommentSortOption.NEWEST, viewModel.uiState.value.commentSortOption)
+            assertEquals(listOf("c2", "c1"), viewModel.uiState.value.comments.map { it.commentId })
+            assertFalse(viewModel.uiState.value.isCommentsLoading)
+            viewModel.processUiAction(
+                ProfileScreenAction.ChangeCommentSortOption(CommentSortOption.MOST_POPULAR)
+            )
+            testDispatcher.scheduler.advanceUntilIdle()
+            assertEquals(CommentSortOption.MOST_POPULAR, viewModel.uiState.value.commentSortOption)
+            assertEquals(listOf("c1", "c2"), viewModel.uiState.value.comments.map { it.commentId })
+            assertFalse(viewModel.uiState.value.isCommentsLoading)
         }
 
     @Test
     fun `CommentSortOptionChanged keeps isCommentsLoading true when comments list is empty`() =
         runTest {
             val viewModel = ProfileScreenViewModel(navigationManager, interactor)
-            val state = ProfileScreenState(
-                comments = emptyList(),
-                commentSortOption = CommentSortOption.MOST_POPULAR
+            every {
+                interactor.actionToResult(
+                    ProfileScreenAction.ChangeCommentSortOption(CommentSortOption.NEWEST)
+                )
+            } returns flowOf(ProfileScreenResult.CommentSortOptionChanged(CommentSortOption.NEWEST))
+            viewModel.processUiAction(
+                ProfileScreenAction.ChangeCommentSortOption(CommentSortOption.NEWEST)
             )
-
-            val next = viewModel.handleResult(
-                state,
-                ProfileScreenResult.CommentSortOptionChanged(CommentSortOption.NEWEST)
-            )
-
+            testDispatcher.scheduler.advanceUntilIdle()
+            val next = viewModel.uiState.value
             assertTrue(next.comments.isEmpty())
             assertTrue(next.isCommentsLoading)
             assertFalse(next.hasMoreComments)
@@ -1019,10 +1186,8 @@ class ProfileScreenViewModelTest {
                 createdAt = 2_000L,
                 isPinned = false
             )
-
             val viewModel = ProfileScreenViewModel(navigationManager, interactor)
             testDispatcher.scheduler.advanceUntilIdle()
-
             every { interactor.actionToResult(ProfileScreenAction.OpenCommentsClick(s1)) } returns
                     flowOf(
                         ProfileScreenResult.CommentsSheetOpened(
@@ -1032,11 +1197,9 @@ class ProfileScreenViewModelTest {
                     )
             viewModel.processUiAction(ProfileScreenAction.OpenCommentsClick(s1))
             testDispatcher.scheduler.advanceUntilIdle()
-
             initFlow.emit(ProfileScreenResult.CommentsUpdated(listOf(c1Popular, c2LessPopular)))
             testDispatcher.scheduler.advanceUntilIdle()
             assertEquals(listOf("c1", "c2"), viewModel.uiState.value.comments.map { it.commentId })
-
             // 1. Pin c2 -> c2 moves to top and c1 is unpinned
             val pinC2Action = ProfileScreenAction.TogglePinCommentClick(
                 shortVideo = s1,
@@ -1047,11 +1210,9 @@ class ProfileScreenViewModelTest {
                     flowOf(ProfileScreenResult.CommentPinUpdated(commentId = "c2", isPinned = true))
             viewModel.processUiAction(pinC2Action)
             testDispatcher.scheduler.advanceUntilIdle()
-
             assertEquals(listOf("c2", "c1"), viewModel.uiState.value.comments.map { it.commentId })
             assertTrue(viewModel.uiState.value.comments.first { it.commentId == "c2" }.isPinned)
             assertFalse(viewModel.uiState.value.comments.first { it.commentId == "c1" }.isPinned)
-
             // 2. Switching sort option keeps pinned c2 at the top
             every {
                 interactor.actionToResult(
@@ -1063,7 +1224,6 @@ class ProfileScreenViewModelTest {
             )
             testDispatcher.scheduler.advanceUntilIdle()
             assertEquals(listOf("c2", "c1"), viewModel.uiState.value.comments.map { it.commentId })
-
             // 3. Unpin c2 -> re-sorts normally
             every {
                 interactor.actionToResult(
@@ -1076,7 +1236,6 @@ class ProfileScreenViewModelTest {
                 ProfileScreenAction.ChangeCommentSortOption(CommentSortOption.MOST_POPULAR)
             )
             testDispatcher.scheduler.advanceUntilIdle()
-
             val unpinC2Action = ProfileScreenAction.TogglePinCommentClick(
                 shortVideo = s1,
                 comment = c2LessPopular.copy(isPinned = true),
@@ -1091,10 +1250,8 @@ class ProfileScreenViewModelTest {
                     )
             viewModel.processUiAction(unpinC2Action)
             testDispatcher.scheduler.advanceUntilIdle()
-
             assertFalse(viewModel.uiState.value.comments.first { it.commentId == "c2" }.isPinned)
             assertEquals(listOf("c1", "c2"), viewModel.uiState.value.comments.map { it.commentId })
-
             // 4. Error emits ShowErrorMessage effect
             val errorAction = ProfileScreenAction.TogglePinCommentClick(
                 shortVideo = s1,
