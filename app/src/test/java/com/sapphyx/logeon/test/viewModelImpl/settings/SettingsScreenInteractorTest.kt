@@ -6,6 +6,7 @@ import com.sapphyx.logeon.data.model.UserProfile
 import com.sapphyx.logeon.data.repository.AccountSecurityResponse
 import com.sapphyx.logeon.data.repository.AppThemeMode
 import com.sapphyx.logeon.data.repository.AuthenticationRepository
+import com.sapphyx.logeon.data.repository.NightLifeRepository
 import com.sapphyx.logeon.data.repository.ThemeRepository
 import com.sapphyx.logeon.data.repository.UserProfileState
 import com.sapphyx.logeon.data.repository.UserRepository
@@ -35,6 +36,7 @@ class SettingsScreenInteractorTest {
     private lateinit var authRepository: AuthenticationRepository
     private lateinit var userRepository: UserRepository
     private lateinit var videoRepository: VideoRepository
+    private lateinit var nightlifeRepository: NightLifeRepository
     private lateinit var interactor: SettingsScreenInteractor
 
     @Before
@@ -43,12 +45,14 @@ class SettingsScreenInteractorTest {
         authRepository = mockk(relaxed = true)
         userRepository = mockk(relaxed = true)
         videoRepository = mockk(relaxed = true)
+        nightlifeRepository = mockk(relaxed = true)
         every { userRepository.getCachedUserProfile(any()) } returns null
         interactor = SettingsScreenInteractor(
             themeRepository = themeRepository,
             authRepository = authRepository,
             userRepository = userRepository,
-            videoRepository = videoRepository
+            videoRepository = videoRepository,
+            nightlifeRepository = nightlifeRepository
         )
     }
 
@@ -233,6 +237,7 @@ class SettingsScreenInteractorTest {
             coVerify(exactly = 1) {
                 videoRepository.deleteAllUserShorts(uid = "uid-1")
             }
+            verify(exactly = 1) { nightlifeRepository.clearNightlifeCaches() }
             verify(exactly = 1) { videoRepository.clearSessionCaches() }
             verify(exactly = 1) { userRepository.clearUserCaches() }
         }
@@ -261,6 +266,7 @@ class SettingsScreenInteractorTest {
         coVerify(exactly = 1) {
             videoRepository.deleteAllUserShorts(uid = "uid-1")
         }
+        verify(exactly = 1) { nightlifeRepository.clearNightlifeCaches() }
         verify(exactly = 1) { videoRepository.clearSessionCaches() }
         verify(exactly = 1) { userRepository.clearUserCaches() }
     }
@@ -321,6 +327,7 @@ class SettingsScreenInteractorTest {
         coVerify(exactly = 1) {
             videoRepository.deleteAllUserShorts(uid = "uid-google-1")
         }
+        verify(exactly = 1) { nightlifeRepository.clearNightlifeCaches() }
         verify(exactly = 1) { videoRepository.clearSessionCaches() }
         verify(exactly = 1) { userRepository.clearUserCaches() }
     }
@@ -331,6 +338,7 @@ class SettingsScreenInteractorTest {
             assertEquals(SettingsScreenResult.SignedOut, awaitItem())
             awaitComplete()
         }
+        verify(exactly = 1) { nightlifeRepository.clearNightlifeCaches() }
         verify(exactly = 1) { videoRepository.clearSessionCaches() }
         verify(exactly = 1) { userRepository.clearUserCaches() }
         verify(exactly = 1) { authRepository.signOut() }

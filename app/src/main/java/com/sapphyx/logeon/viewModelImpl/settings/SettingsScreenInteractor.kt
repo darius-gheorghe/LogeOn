@@ -2,6 +2,7 @@ package com.sapphyx.logeon.viewModelImpl.settings
 
 import com.sapphyx.logeon.data.repository.AccountSecurityResponse
 import com.sapphyx.logeon.data.repository.AuthenticationRepository
+import com.sapphyx.logeon.data.repository.NightLifeRepository
 import com.sapphyx.logeon.data.repository.ThemeRepository
 import com.sapphyx.logeon.data.repository.UserProfileState
 import com.sapphyx.logeon.data.repository.UserRepository
@@ -18,7 +19,8 @@ class SettingsScreenInteractor @Inject constructor(
     private val themeRepository: ThemeRepository,
     private val authRepository: AuthenticationRepository,
     private val userRepository: UserRepository,
-    private val videoRepository: VideoRepository
+    private val videoRepository: VideoRepository,
+    private val nightlifeRepository: NightLifeRepository,
 ) : BaseInteractor<SettingsScreenAction, SettingsScreenResult> {
 
     override fun initResults(): Flow<SettingsScreenResult> = merge(
@@ -75,6 +77,7 @@ class SettingsScreenInteractor @Inject constructor(
                 confirmDeleteAccountWithGoogle(action)
 
             is SettingsScreenAction.SignOutClick -> {
+                nightlifeRepository.clearNightlifeCaches()
                 videoRepository.clearSessionCaches()
                 userRepository.clearUserCaches()
                 authRepository.signOut()
@@ -139,6 +142,7 @@ class SettingsScreenInteractor @Inject constructor(
                 .orEmpty()
         videoRepository.deleteAllUserShorts(uid = uid)
         userRepository.deleteUserData(uid = uid, username = username)
+        nightlifeRepository.clearNightlifeCaches()
         videoRepository.clearSessionCaches()
         userRepository.clearUserCaches()
     }

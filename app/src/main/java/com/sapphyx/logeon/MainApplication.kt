@@ -6,6 +6,7 @@ import coil.ImageLoaderFactory
 import coil.decode.VideoFrameDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.google.android.libraries.places.api.Places
 import com.sapphyx.logeon.util.CountryProvider
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
@@ -21,9 +22,17 @@ class MainApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
 
-        //Pre-warming getSortedCountriesAsync()
         applicationScope.launch {
+            //Pre-warming getSortedCountriesAsync()
             CountryProvider.getSortedCountriesAsync()
+
+            //Initializing places api
+            if (!Places.isInitialized()) {
+                Places.initializeWithNewPlacesApiEnabled(
+                    applicationContext,
+                    BuildConfig.MAPS_API_KEY
+                )
+            }
         }
     }
 
