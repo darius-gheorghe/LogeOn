@@ -264,4 +264,13 @@
     <string name="profile_reposts_tab_title">Reposts</string>
     <string name="profile_reposts_empty">No reposts yet. Repost Shorts from Pulse to feature them here!</string>
     <string name="user_profile_reposts_empty">No reposts yet</string>
+
+    <!-- Home / Nightlife Map -->
+    <string name="home_nightlife_chip_label">Nightlife (%1$d)</string>
+    <string name="home_search_area">Search area</string>
+    <string name="home_center_on_location_cd">Center on my location</string>
+    <string name="home_close_venue_preview_cd">Close venue preview</string>
+    <string name="home_venue_category_night_club">Night Club</string>
+    <string name="home_venue_category_bar">Bar &amp; Lounge</string>
+    <string name="home_venue_category_default">Nightlife</string>
 </resources>

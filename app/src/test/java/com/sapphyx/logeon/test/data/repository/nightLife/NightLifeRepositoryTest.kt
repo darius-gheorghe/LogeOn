@@ -20,7 +20,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.sapphyx.logeon.data.model.NightLifeVenue
 import com.sapphyx.logeon.data.repository.NightLifeRepository
-import com.sapphyx.logeon.data.repository.NightlifeVenuesResponse
+import com.sapphyx.logeon.data.repository.NightLifeVenuesResponse
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
@@ -296,8 +296,8 @@ class NightLifeRepositoryTest {
         val snapshot = buildFirestoreCacheSnapshot(cachedAtMillis = fakeNowMs, venues = venues)
         every { cellDocRef.get() } returns Tasks.forResult(snapshot)
         repository.observeNearbyNightlifeFromUserLocation().test {
-            assertEquals(NightlifeVenuesResponse.Loading, awaitItem())
-            val success = awaitItem() as NightlifeVenuesResponse.Success
+            assertEquals(NightLifeVenuesResponse.Loading, awaitItem())
+            val success = awaitItem() as NightLifeVenuesResponse.Success
             assertEquals(NightLifeRepository.DEFAULT_CENTER, success.center)
             assertEquals(venues, success.venues)
             assertFalse(success.hasLocationPermission)
@@ -318,8 +318,8 @@ class NightLifeRepositoryTest {
         )
 
         repository.observeNearbyNightlifeAt(center = target).test {
-            assertEquals(NightlifeVenuesResponse.Loading, awaitItem())
-            val error = awaitItem() as NightlifeVenuesResponse.Error
+            assertEquals(NightLifeVenuesResponse.Loading, awaitItem())
+            val error = awaitItem() as NightLifeVenuesResponse.Error
             assertEquals("Places quota exceeded", error.message)
             assertEquals(target, error.center)
             assertTrue(error.hasLocationPermission)

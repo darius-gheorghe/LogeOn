@@ -142,8 +142,8 @@ class NightLifeRepository @Inject constructor(
     fun observeNearbyNightlifeFromUserLocation(
         radiusMeters: Double = DEFAULT_SEARCH_RADIUS_METERS,
         forceRefresh: Boolean = false
-    ): Flow<NightlifeVenuesResponse> = flow {
-        emit(NightlifeVenuesResponse.Loading)
+    ): Flow<NightLifeVenuesResponse> = flow {
+        emit(NightLifeVenuesResponse.Loading)
         val (center, hasPermission) = getCurrentOrFallbackLocation()
         try {
             val venues = getNearbyNightlife(
@@ -152,7 +152,7 @@ class NightLifeRepository @Inject constructor(
                 forceRefresh = forceRefresh
             )
             emit(
-                NightlifeVenuesResponse.Success(
+                NightLifeVenuesResponse.Success(
                     center = center,
                     venues = venues,
                     hasLocationPermission = hasPermission
@@ -163,7 +163,7 @@ class NightLifeRepository @Inject constructor(
         } catch (e: Exception) {
             Log.e(LOG_TAG, LOG_FETCH_NIGHTLIFE_ERROR, e)
             emit(
-                NightlifeVenuesResponse.Error(
+                NightLifeVenuesResponse.Error(
                     message = e.message ?: DEFAULT_NIGHTLIFE_ERROR,
                     center = center,
                     hasLocationPermission = hasPermission
@@ -176,8 +176,8 @@ class NightLifeRepository @Inject constructor(
         center: LatLng,
         radiusMeters: Double = DEFAULT_SEARCH_RADIUS_METERS,
         forceRefresh: Boolean = false
-    ): Flow<NightlifeVenuesResponse> = flow {
-        emit(NightlifeVenuesResponse.Loading)
+    ): Flow<NightLifeVenuesResponse> = flow {
+        emit(NightLifeVenuesResponse.Loading)
         val hasPermission = hasLocationPermission()
         try {
             val venues = getNearbyNightlife(
@@ -186,7 +186,7 @@ class NightLifeRepository @Inject constructor(
                 forceRefresh = forceRefresh
             )
             emit(
-                NightlifeVenuesResponse.Success(
+                NightLifeVenuesResponse.Success(
                     center = center,
                     venues = venues,
                     hasLocationPermission = hasPermission
@@ -197,7 +197,7 @@ class NightLifeRepository @Inject constructor(
         } catch (e: Exception) {
             Log.e(LOG_TAG, LOG_FETCH_NIGHTLIFE_ERROR, e)
             emit(
-                NightlifeVenuesResponse.Error(
+                NightLifeVenuesResponse.Error(
                     message = e.message ?: DEFAULT_NIGHTLIFE_ERROR,
                     center = center,
                     hasLocationPermission = hasPermission
@@ -406,17 +406,17 @@ class NightLifeRepository @Inject constructor(
     }
 }
 
-sealed interface NightlifeVenuesResponse {
-    data object Loading : NightlifeVenuesResponse
+sealed interface NightLifeVenuesResponse {
+    data object Loading : NightLifeVenuesResponse
     data class Success(
         val center: LatLng,
         val venues: List<NightLifeVenue>,
         val hasLocationPermission: Boolean
-    ) : NightlifeVenuesResponse
+    ) : NightLifeVenuesResponse
 
     data class Error(
         val message: String,
         val center: LatLng,
         val hasLocationPermission: Boolean
-    ) : NightlifeVenuesResponse
+    ) : NightLifeVenuesResponse
 }
